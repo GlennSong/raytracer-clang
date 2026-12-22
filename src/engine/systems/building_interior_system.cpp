@@ -487,8 +487,13 @@ void BuildingInteriorSystem::build(World& world, PhysicsWorld* phys,
             rd.material.opacity = 0.18f;
             rd.material.flags &= ~RenderMaterial::FLAG_FRONT_ONLY;
             rd.material.flags &= ~RenderMaterial::FLAG_EMISSIVE_VERTEX_TINT;
-        } else
+        } else {
             rd.material = materialFor(pid, r.params.wallColor);
+            if (r.params.facadeKit != 0) {   // a kit's bare brick and boards are a room's, their colour in the vertices
+                rd.material.flags |= RenderMaterial::FLAG_INDOOR;
+                if (pid == PartId::Brick) rd.material.albedo = Vec3(1, 1, 1);
+            }
+        }
         // Bind the baked surface texture set, like the loader does for the
         // merged city parts — the surface FLAG alone leaves the shader on
         // its procedural fallback (world-planar, no normal map): the black/

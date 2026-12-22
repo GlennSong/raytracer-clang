@@ -24,6 +24,7 @@ return {
     hospital      = { front = "office_entrance" },
     mall_complex  = { front = "office_entrance", inside = {} },   -- (a mall's shop fronts stand open)
     apartment_block = { front = "apartment_entrance" },
+    brick_loft    = { front = "shop_door" },
     terrace_condo = { front = "apartment_entrance" },
     pencil_tower  = { front = "apartment_entrance" },
   },

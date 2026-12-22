@@ -1,5 +1,7 @@
 #include "space_graph.h"   // cellUseName: a room kind's name (RT_ROOMS_DEBUG)
 #include "shape_grammar.h"
+#include "facade_kit.h"
+#include <nlohmann/json.hpp>
 #include "roads/lanes/geom2d.h"   // the Clipper offsets (tierArmsOk)
 #include "../../../proc_rng.h"
 #include "mass_stack.h"
@@ -955,6 +957,12 @@ static FacadeLayout facadeLayout(const Face& fr, FacadeMode mode,
             head = std::min(fh - 0.4, kShopHead);
         }
         margin = (bw - winW) * 0.5;
+    }
+    // A FACADE KIT states its own openings (facade_kits.lua): one wide window between two piers, a shopfront pier to pier
+    if (const FacadeKit* kit = facadeKit(p.facadeKit); kit != nullptr && mode != FacadeMode::Solid) {
+        const Real pier = L.retailish ? kit->shopPier : kit->pier;
+        margin = std::min(pier, bw * 0.6) * 0.5;
+        if (!L.retailish) { sill = kit->sill; head = fh - kit->headDrop; }
     }
     if (head <= sill) { head = fh * 0.75; sill = fh * 0.2; }
 
@@ -2244,7 +2252,7 @@ static void emitCrown(BuildingMesh& out, const Vec3& footOrigin, Real width,
         items.push_back({0, bw, bd, Real(2.4), Real(2.0)});
     }
     if (p.floors >= 3 && p.floors <= 20 && !p.curtainWall && width > 4 &&
-        depth > 4 && rng.next() < 0.65) {                   // water tanks: 1-2
+        depth > 4 && (rng.next() < 0.65 || (facadeKit(p.facadeKit) != nullptr && !facadeKit(p.facadeKit)->plant.empty()))) {                   // water tanks: 1-2
         const int nTank = (roofArea > 170.0 && rng.next() < 0.35) ? 2 : 1;
         for (int i = 0; i < nTank; ++i) {
             const Real tr = std::min(rng.in(1.2, 1.7),
@@ -2287,7 +2295,20 @@ static void emitCrown(BuildingMesh& out, const Vec3& footOrigin, Real width,
                 PartId::Detail, darkPanel);
         return bh;
     };
+    // a kit's own roof plant (facade_kits.lua `plant`): the named kind of its recipe, scaled to the cell
+    const FacadeKit* kit = facadeKit(p.facadeKit);
+    const bool kitPlant = kit != nullptr && !kit->plant.empty();
+    auto emitPlant = [&](const char* kind, Real u, Real v, Real w2, Real d2, Real size) {
+        const Vec3 at = footOrigin + r * (u + w2 * 0.5) + f * (v + d2 * 0.5);
+        appendKitPiece(out, kit->plant, {{"kind", kind}, {"size", std::round(size * 100.0) / 100.0}},
+                       KitFrame{Vec3(at.x, roofY, at.z), r, up, cross(r, up)});
+    };
     auto emitHvac = [&](Real u, Real v, Real aw, Real ad) -> Real {
+        if (kitPlant) {   // (the unit is 2.4 x 1.4 m at size 1)
+            const Real size = std::clamp(std::min(aw / 2.6, ad / 1.8), Real(0.7), Real(1.6));
+            emitPlant("hvac", u, v, aw, ad, size);
+            return 1.6 * size;
+        }
         const Real ah = rng.in(1.5, 2.1);
         const Vec3 casing = materialFor(PartId::Metal, p.wallColor).albedo;
         const Vec3 louvre(0.30, 0.31, 0.33);
@@ -2332,6 +2353,11 @@ static void emitCrown(BuildingMesh& out, const Vec3& footOrigin, Real width,
     };
     auto emitTank = [&](Real u, Real v, Real w2, Real d2) -> Real {
         const Real tr = std::max(Real(0.9), (std::min(w2, d2) - 1.0) * 0.5);
+        if (kitPlant) {   // (the tower's tank is 1.5 m in radius and its peak 6.7 m up at size 1)
+            const Real size = std::clamp(tr / 1.5, Real(0.7), Real(1.3));
+            emitPlant("water_tower", u, v, w2, d2, size);
+            return 6.7 * size;
+        }
         const Real th = rng.in(2.6, 3.4), legH = rng.in(1.6, 2.4);
         Vec3 tc = footOrigin + r * (u + w2 * 0.5) + f * (v + d2 * 0.5);
         tc.y = 0;
@@ -3539,17 +3565,24 @@ static void plankFrame(const Poly2& plan, Vec2& d, Vec2& perp) {
 
 }  // namespace
 
+// Which floor finish a building has (floorFinishFor's cases): its kit's (facade_kit.h), or one its seed picks.
+static uint32_t floorFinishIndex(const BuildingParams& params) {
+    if (const FacadeKit* kit = facadeKit(params.facadeKit); kit != nullptr && kit->floorFinish >= 0)
+        return static_cast<uint32_t>(kit->floorFinish);
+    // Bits 6-8 ONLY (& 7 before % 5): without the mask, %5 consumes every
+    // upper bit and the stair/paint picks LEAK into the floor pick (the
+    // stair-axis census caught the correlation). 8 values % 5 biases the
+    // woods 2:1 over marble/carpet -- accents, not defaults, by design.
+    return ((params.seed >> 6) & 7u) % 5u;
+}
+
 RenderMaterial floorFinishFor(const BuildingParams& params) {
     // Five finishes, seed-picked per building (device ask for variety,
     // then for MORE materials): two woods, stone tile, marble, carpet.
     RenderMaterial m = materialFor(PartId::InteriorFloor, params.wallColor);
     if (params.bigBox == 6) return materialFor(PartId::InteriorFloorMarble, params.wallColor);   // a mall's polished floors
     if (params.civicRooms == kGarageCivicRooms) return materialFor(PartId::InteriorFloorTile, params.wallColor);   // a garage's concrete
-    // Bits 6-8 ONLY (& 7 before % 5): without the mask, %5 consumes every
-    // upper bit and the stair/paint picks LEAK into the floor pick (the
-    // stair-axis census caught the correlation). 8 values % 5 biases the
-    // woods 2:1 over marble/carpet -- accents, not defaults, by design.
-    switch (((params.seed >> 6) & 7u) % 5u) {
+    switch (floorFinishIndex(params)) {
         case 0:   // dark walnut (the base recipe)
             break;
         case 1:   // light oak
@@ -3573,11 +3606,7 @@ RenderMaterial floorFinishFor(const BuildingParams& params) {
 PartId floorFinishPartFor(const BuildingParams& params) {
     if (params.bigBox == 6) return PartId::InteriorFloorMarble;   // (as floorFinishFor)
     if (params.civicRooms == kGarageCivicRooms) return PartId::InteriorFloorTile;
-    // Bits 6-8 ONLY (& 7 before % 5): without the mask, %5 consumes every
-    // upper bit and the stair/paint picks LEAK into the floor pick (the
-    // stair-axis census caught the correlation). 8 values % 5 biases the
-    // woods 2:1 over marble/carpet -- accents, not defaults, by design.
-    switch (((params.seed >> 6) & 7u) % 5u) {
+    switch (floorFinishIndex(params)) {
         case 2:  return PartId::InteriorFloorTile;
         case 3:  return PartId::InteriorFloorMarble;
         case 4:  return PartId::InteriorFloorCarpet;
@@ -3586,6 +3615,7 @@ PartId floorFinishPartFor(const BuildingParams& params) {
 }
 
 Vec3 interiorPaintFor(const BuildingParams& params) {
+    if (const FacadeKit* kit = facadeKit(params.facadeKit); kit != nullptr && kit->painted) return kit->paint;
     // THE STYLE'S OWN FIELD COLOUR, when the facade implies one (room_plan.h
     // interiorFinishFor: concrete is brutalist, stucco with round heads is
     // spanish, and so on). Only a painted facade, which implies nothing,
@@ -5145,6 +5175,124 @@ StoreyRooms storeyRooms(const Poly2& plan, const BuildingParams& params, Real ba
     return sr;
 }
 
+// BRICK COURSES on a wall's inside: level, at the wall texture's own scale, turning into the reveals.
+static void brickUV(RenderMesh& m, const Face& fr) {
+    const Real inv = 1.0 / surfaceWorldTileSize(RenderMaterial::Surface::Brick);
+    for (Vertex& v : m.vertices) {
+        const Vec3 d = v.position - fr.bl;
+        const Real along = dot(d, fr.h), out = dot(d, fr.n);
+        const bool jamb = std::fabs(dot(v.normal, fr.h)) > 0.7, flat = std::fabs(v.normal.y) > 0.7;
+        v.u = static_cast<float>((jamb ? out : along) * inv);
+        v.v = static_cast<float>((flat ? out : v.position.y) * inv);
+        v.tangent = jamb ? fr.n : fr.h;
+    }
+}
+
+// THE PARTS OF A PLAN LINE inside `room` and outside every hole: where a beam may run (distances along `d` from `o`).
+static std::vector<std::pair<Real, Real>> lineRuns(const Vec2& o, const Vec2& d, const Poly2& room, const std::vector<Poly2>& holes) {
+    std::vector<Real> cuts;
+    auto cutBy = [&](const Poly2& pl) {
+        for (std::size_t i = 0; i < pl.size(); ++i) {
+            const Vec2 a = pl[i] - o, b = pl[(i + 1) % pl.size()] - o;
+            const Real sa = cross(d, a), sb = cross(d, b);
+            if ((sa > 0) == (sb > 0)) continue;
+            cuts.push_back(dot(d, a) + (dot(d, b) - dot(d, a)) * sa / (sa - sb));
+        }
+    };
+    cutBy(room);
+    for (const Poly2& h : holes) cutBy(h);
+    std::sort(cuts.begin(), cuts.end());
+    std::vector<std::pair<Real, Real>> runs;
+    for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
+        if (cuts[i + 1] - cuts[i] < 0.15) continue;
+        const Vec2 mid = o + d * ((cuts[i] + cuts[i + 1]) * 0.5);
+        bool in = pointInPolygon(room, mid);
+        for (const Poly2& h : holes) in = in && !pointInPolygon(h, mid);
+        if (in) runs.push_back({cuts[i], cuts[i + 1]});
+    }
+    return runs;
+}
+
+// THE FRAME'S LINES on one storey's plan: its long axis, its rows of posts and the bays along them.
+struct KitGrid {
+    Vec2 u, v, c;     // along the rows, across them, the middle
+    Real hu = 0, hv = 0;
+    int rows = 1, bays = 1;
+    Vec2 rowStart(int r) const { return c + v * (-hv + 2 * hv * r / (rows + 1)); }   // rows 1..rows
+};
+static KitGrid kitGrid(const FacadeKit& kit, const BuildingParams& p, const Poly2& plan) {
+    const OBB2 ob = orientedBoundingBox(plan);
+    const int lng = ob.half[0] >= ob.half[1] ? 0 : 1;
+    KitGrid g;
+    g.u = ob.axis[lng];
+    g.v = Vec2(-g.u.y, g.u.x);
+    g.hu = ob.half[lng];
+    g.hv = ob.half[1 - lng];
+    g.c = ob.center;
+    g.rows = std::max(1, static_cast<int>(std::ceil(2 * g.hv / kit.rowMax)) - 1);
+    g.bays = std::max(1, static_cast<int>(std::lround(2 * g.hu / p.bayWidth)));
+    return g;
+}
+
+// WHERE THE FRAME'S POSTS STAND on a storey: on the facade's bay lines along each row, clear of the shafts and the
+// doorways. Worked out once, before the storey is furnished (RoomPlan::posts), and drawn from the same list.
+static std::vector<Vec2> kitPosts(const FacadeKit& kit, const BuildingParams& p, const Poly2& plan, const std::vector<Poly2>& shafts,
+                                  const std::vector<Doorway>& doors, Real floor) {
+    constexpr Real kShaftClear = 1.0, kDoorClear = 0.95;   // (a lift's door and a stair's need the floor before them)
+    std::vector<Vec2> posts;
+    if (kit.joist <= 0 || kit.post.empty()) return posts;
+    const Poly2 room = offsetPolygonEdges(plan, std::vector<Real>(plan.size(), -interiorInset(p)));
+    if (room.size() < 3) return posts;
+    std::vector<Poly2> keep;
+    for (const Poly2& s : shafts) keep.push_back(offsetPlan(s, -kShaftClear));
+    const KitGrid g = kitGrid(kit, p, plan);
+    for (int r = 1; r <= g.rows; ++r)
+        for (int k = 1; k < g.bays; ++k) {
+            const Vec2 at = g.rowStart(r) + g.u * (-g.hu + 2 * g.hu * k / g.bays);
+            bool clear = pointInPolygon(room, at);
+            for (const Poly2& s : keep) clear = clear && !pointInPolygon(s, at);
+            for (const Doorway& d : doors)
+                clear = clear && (std::fabs(d.at.y - floor) > 1.0 || (Vec2(d.at.x, d.at.z) - at).length() > kDoorClear);
+            if (clear) posts.push_back(at);
+        }
+    return posts;
+}
+
+// THE TIMBER FRAME of one storey (facade_kit.h): its posts, a girder along each row of them, the joists across over
+// those, all under the boards at `ceiling`. The grammar places; the kit's post and beam are the pieces.
+static void emitKitFrame(BuildingMesh& out, RenderMesh* collider, const FacadeKit& kit, const BuildingParams& p, const Poly2& plan,
+                         const std::vector<Poly2>& shafts, const std::vector<Vec2>& posts, Real floor, Real ceiling) {
+    if (kit.joist <= 0 || kit.beam.empty()) return;
+    const Poly2 room = offsetPolygonEdges(plan, std::vector<Real>(plan.size(), -interiorInset(p)));
+    if (room.size() < 3) return;
+    const KitGrid g = kitGrid(kit, p, plan);
+    std::vector<Poly2> keep;
+    for (const Poly2& s : shafts) keep.push_back(offsetPlan(s, -0.16));   // (the shaft's own walls)
+    auto mm = [](Real x) { return std::round(x * 1000.0) / 1000.0; };
+    const nlohmann::json col = {kit.timberColor.x, kit.timberColor.y, kit.timberColor.z};
+    auto beam = [&](const Vec2& a, const Vec2& d, Real len, Real w, Real h, Real top, const char* kind) {
+        const KitFrame f{Vec3(a.x, top, a.y), Vec3(d.x, 0, d.y), Vec3(0, 1, 0), cross(Vec3(d.x, 0, d.y), Vec3(0, 1, 0))};
+        appendKitPiece(out, kit.beam, {{"len", mm(len)}, {"w", w}, {"h", h}, {"kind", kind}, {"color", col}}, f, true);
+    };
+    const Real girderTop = ceiling - kit.joistH;
+    const int nj = static_cast<int>(2 * g.hu / kit.joist);
+    for (int i = 0; i <= nj; ++i) {
+        const Vec2 o = g.c + g.u * ((i - nj * 0.5) * kit.joist);
+        for (const auto& [a, b] : lineRuns(o, g.v, room, keep)) beam(o + g.v * a, g.v, b - a, kit.joistW, kit.joistH, ceiling, "joist");
+    }
+    for (int r = 1; r <= g.rows; ++r) {
+        const Vec2 o = g.rowStart(r);
+        for (const auto& [a, b] : lineRuns(o, g.u, room, keep)) beam(o + g.u * a, g.u, b - a, kit.girderW, kit.girderH, girderTop, "girder");
+    }
+    const Real h = girderTop - kit.girderH - floor;
+    for (const Vec2& at : posts) {
+        const KitFrame f{Vec3(at.x, floor, at.y), Vec3(g.u.x, 0, g.u.y), Vec3(0, 1, 0), cross(Vec3(g.u.x, 0, g.u.y), Vec3(0, 1, 0))};
+        appendKitPiece(out, kit.post, {{"h", mm(h)}, {"w", kit.postW}, {"girder", kit.girderW}, {"color", col}}, f, true);
+        if (collider)
+            MeshBuilder::emitBox(*collider, Scope::standing(at, floor, g.u, Vec3(kit.postW, h, kit.postW)).frame(), kit.timberColor);
+    }
+}
+
 BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
                           Real baseY, RenderMesh* colliderOut, int k0, int k1) {
     BuildingMesh out;
@@ -5187,6 +5335,13 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
                                Vec3(grainP.x, 0, grainP.y) * (1.0 / grainTile));
     };
 
+    // A KIT'S CEILING is the boards of the floor above, laid with the floor's own grain (facade_kits.lua plank_ceiling)
+    const FacadeKit* kit = facadeKit(params.facadeKit);
+    RenderMesh plankMesh;
+    auto plankUnderside = [&](const Poly2& pl, const std::vector<Poly2>& holes, Real yLow, Real yHigh) {
+        MeshBuilder::emitPlanPrism(plankMesh, pl, holes, yLow, yHigh, kit->plankColor, kFaceBottom);
+    };
+
     // --- floor slabs (top + underside; the underside IS the ceiling of the
     // storey below; the top storey's ceiling is the roof slab's underside,
     // which the exterior grow always emits) ------------------------------
@@ -5211,7 +5366,8 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
         const std::size_t w0 = floorMesh.vertices.size();
         MeshBuilder::emitPlanPrism(floorMesh, storeys[k].plan, holes, yb, yTop, wcol, kFaceTop);
         grainUV(w0);
-        MeshBuilder::emitPlanPrism(mesh, storeys[k].plan, holes, yb, yTop, icol, kFaceBottom);
+        if (kit != nullptr && kit->plankCeiling && k >= 2) plankUnderside(storeys[k].plan, holes, yb, yTop);   // (storey 1's underside is the shops' ceiling)
+        else MeshBuilder::emitPlanPrism(mesh, storeys[k].plan, holes, yb, yTop, icol, kFaceBottom);
         if (colliderOut) MeshBuilder::emitPlanPrism(*colliderOut, storeys[k].plan, holes, yb, yTop, icol, kFaceTop);
     }
 
@@ -5235,7 +5391,8 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
         // ...except where the core's stairs rise through it to the roof (the roof exit, core_plan.h).
         const std::vector<Poly2> topHoles =
             (core.valid && coreReachesRoof(params)) ? coreRoofHoles(core) : std::vector<Poly2>{};
-        MeshBuilder::emitPlanPrism(mesh, topSp.plan, topHoles, cy2, cy2 + 0.25, icol, kFaceBottom);
+        if (kit != nullptr && kit->plankCeiling) plankUnderside(topSp.plan, topHoles, cy2, cy2 + 0.25);
+        else MeshBuilder::emitPlanPrism(mesh, topSp.plan, topHoles, cy2, cy2 + 0.25, icol, kFaceBottom);
     }
 
     // --- inner-wall COLLIDERS (all storeys, ground included): planes at
@@ -5361,10 +5518,17 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
                 }
                 emitInnerCurtainGrid(out, fr, skin, band, ics);
             } else {
-                emitInnerWallRect(out, fr, facadeLayout(fr, upMode, upperP),
+                const bool brick = kit != nullptr && kit->brickInside;
+                BuildingMesh own;   // (a kit's bare brick wall is re-parted: gathered apart first)
+                emitInnerWallRect(brick ? own : out, fr, facadeLayout(fr, upMode, upperP),
                                   interiorInset(params), params.wallColor,
-                                  spk.plan, interiorPaintFor(params), params.curtainWall, false,
+                                  spk.plan, brick ? kit->insideColor : interiorPaintFor(params), params.curtainWall, false,
                                   params.windowInset);
+                for (RenderMesh& part : own.parts) {
+                    const PartId id = static_cast<PartId>(part.materialIndex);
+                    if (id == PartId::Interior) brickUV(part, fr);
+                    appendToPart(out, id == PartId::Interior ? PartId::Brick : id, part);
+                }
             }
         }
     }
@@ -5531,6 +5695,13 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
     // behind masonry (room_plan.h) — with or without a core.
     // From kA, not from storey 1: a house's GROUND floor is living space,
     // and the ring pass returns nothing for a lobby anyway.
+    std::vector<std::vector<Vec2>> framePosts(storeys.size());   // a kit's posts, by storey
+    auto kitShafts = [&](int ki) {                               // what no beam or post may stand in
+        std::vector<Poly2> shafts;
+        if (core.valid) shafts = coreSlabHoles(core);
+        else if (const StairRun* ar = runArriving(runs, ki)) shafts.push_back(ar->il.well);
+        return shafts;
+    };
     for (int ki = kA; ki < kB; ++ki) {
         const StoreyPlan& spk = storeys[static_cast<std::size_t>(ki)];
         if (mechanicalStorey(params, ki)) continue;   // the plant room: no partitions
@@ -5595,6 +5766,11 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
         // FURNITURE (buildings M4b): every named room gets the kit's pieces, placed for instanced drawing.
         // the ceiling's underside: the next storey's floor slab is 0.25 m deep
         const std::size_t firstPiece = out.furniture.size();
+        if (kit != nullptr && ki > 0) {
+            rp.posts = kitPosts(*kit, params, spk.plan, kitShafts(ki), out.doorways, baseY + spk.y0 + 0.05);
+            framePosts[static_cast<std::size_t>(ki)] = rp.posts;
+            for (const Vec2& at : rp.posts) out.framePosts.push_back(Vec3(at.x, baseY + spk.y0 + 0.05, at.y));
+        }
         // (the furniture stands on the FINISHED floor, the slab's top 5 cm over the storey's level: stood at the level
         // itself, every piece was sunk 5 cm into the floor, which hid a stool's base and a desk's feet. Glenn,
         // 2026-11-21: "the bases of those objects are under the floor")
@@ -5656,6 +5832,16 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
         appendToPart(out, stairFinishPartFor(params), cm.stair);
     }
 
+    if (kit != nullptr) {
+        const Real inv = 1.0 / surfaceWorldTileSize(RenderMaterial::Surface::WoodSiding);
+        MeshBuilder::projectUV(plankMesh, 0, Vec3(grainOrigin.x, 0, grainOrigin.y), Vec3(grainD.x, 0, grainD.y) * inv, Vec3(grainP.x, 0, grainP.y) * inv);
+        for (Vertex& v : plankMesh.vertices) v.tangent = Vec3(grainD.x, 0, grainD.y);
+        appendToPart(out, PartId::Wood, plankMesh);
+        for (int ki = std::max(1, kA); ki < kB; ++ki) {
+            const StoreyPlan& sk = storeys[static_cast<std::size_t>(ki)];
+            emitKitFrame(out, colliderOut, *kit, params, sk.plan, kitShafts(ki), framePosts[static_cast<std::size_t>(ki)], baseY + sk.y0 + 0.05, baseY + sk.y0 + sk.h - (ki + 1 < nS ? 0.20 : 0.25));
+        }
+    }
     appendToPart(out, PartId::Interior, mesh);
     appendToPart(out, floorFinishPartFor(params), floorMesh);
     // THE AMERICAN MALL'S WAYS UP (bigBox 6): glass balustrades round the upper level's atria, the ESCALATORS through
@@ -6277,6 +6463,54 @@ bool garageWaysOf(const Poly2& plan, const BuildingParams& params, Real baseY, V
     return true;
 }
 
+// ONE FACE OF ONE STOREY IN A FACADE KIT (facade_kit.h): the layout's bays, each the kit's piece at its exact size. The
+// grammar keeps what the rest of the engine reads: the panes (lit at night, a room behind them) and the door's place.
+static void emitKitFace(BuildingMesh& out, const Face& fr, FacadeMode mode, const BuildingParams& p, const FacadeKit& kit,
+                        const Vec3& wallColor, const KitStorey& ks) {
+    const FacadeLayout L = facadeLayout(fr, mode, p);
+    auto mm = [](Real v) { return std::round(v * 1000.0) / 1000.0; };   // (one piece for every bay of one size)
+    RenderMesh glass, glassLit;
+    const Real paneIn = ks.full ? p.windowInset : 0.02;
+    for (std::size_t b = 0; b < L.open.size(); ++b) {
+        const BayOpening& o = L.open[b];
+        const bool blank = !o.entrance && o.head - o.sill < 1e-3;
+        const Real w = o.x1 - o.x0;
+        const char* kind = blank ? "blank" : o.shopDoor ? "shop_door" : o.backDoor ? "back_door" : o.entrance ? "door"
+                                 : L.retailish ? "shop" : "window";
+        // (the bays run right to left as the street sees them: the first is the right-hand end)
+        const bool rightEnd = b == 0, leftEnd = b + 1 == L.open.size();
+        nlohmann::json args = {{"w", mm(w)}, {"h", mm(fr.height)}, {"kind", kind},
+                               {"x0", mm(o.x1 - o.wx1)}, {"x1", mm(o.x1 - o.wx0)}, {"sill", mm(o.sill)}, {"head", mm(o.head)},
+                               {"rise", mm(o.rise)}, {"inset", mm(p.windowInset)}, {"depth", mm(interiorInset(p))},
+                               {"storey", ks.storey}, {"storeys", ks.storeys}, {"full", ks.full},
+                               {"left_end", leftEnd}, {"right_end", rightEnd},
+                               {"left", mm(leftEnd ? ks.mitreLeft : 0)}, {"right", mm(rightEnd ? ks.mitreRight : 0)},
+                               {"color", {mm(wallColor.x), mm(wallColor.y), mm(wallColor.z)}},
+                               {"trim", {mm(p.trimColor.x), mm(p.trimColor.y), mm(p.trimColor.z)}},
+                               {"variant", static_cast<int>(positionHash(fr.at((o.x0 + o.x1) * 0.5, 0)) % 4u)}};
+        appendKitPiece(out, kit.bay, args, kitFrameOf(fr, fr.width - o.x1));
+        if (o.entrance) {
+            out.attaches.push_back({fr.at((o.wx0 + o.wx1) * 0.5, 0), fr.n,
+                                    o.shopDoor ? "shopdoor" : o.backDoor ? "backdoor" : "entrance", o.wx1 - o.wx0, o.head});
+            continue;
+        }
+        if (blank) continue;
+        const bool lit = litWindow(fr.at(o.wx0, o.sill));
+        RenderMesh& pane = lit ? glassLit : glass;
+        const std::size_t v0 = pane.vertices.size();
+        const Vec3 col = lit ? litPaneColour(glassGrey(), fr.at(o.wx0, o.sill), false) : glassGrey();
+        const Vec3 in = fr.n * -paneIn;
+        Vec2 arc[13], centre;
+        const int narc = openingArc(o, arc, 12, &centre);
+        const Real top = o.head - o.rise;
+        MeshBuilder::emitQuad(pane, fr.at(o.wx0, o.sill) + in, fr.at(o.wx1, o.sill) + in, fr.at(o.wx1, top) + in, fr.at(o.wx0, top) + in, fr.n, col);
+        for (int k = 0; k + 1 < narc; ++k)
+            MeshBuilder::emitTri(pane, fr.at(centre.x, top) + in, fr.at(arc[k].x, arc[k].y) + in, fr.at(arc[k + 1].x, arc[k + 1].y) + in, fr.n, col);
+        roomUV(pane, v0, fr);
+    }
+    appendGlassParts(out, glass, glassLit, ks.clearPanes);
+}
+
 BuildingMesh growSectionBuilding(const Section& section, const BuildingParams& params, Real baseY, FacadeDetail detail) {
     return growPlanBuilding(section.tessellate(), params, baseY, detail);
 }
@@ -6309,6 +6543,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
     std::vector<ShopRoomRect> shopRooms;   // (the shop rooms, once, for their walls' paint)
     bool shopRoomsDone = false;
 
+    const FacadeKit* kit = facadeKit(params.facadeKit);   // (null: the grammar draws its own bays)
     // Swept cornice: three stepped courses following the CURRENT plan outline.
     auto sweptCornice = [&](const Poly2& pl, Real yTop, Real scale) {
         struct Tier { Real grow, h; };
@@ -6337,7 +6572,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
     // (the floorplan counterpart of the box path's quoined arris). With quoins
     // on, the post alternates block heights like a quoin stack.
     auto cornerPosts = [&](const Poly2& pl, Real y0, Real h) {
-        if (params.solidFacade) return;
+        if (params.solidFacade || kit != nullptr) return;   // (a kit's bays turn the corner themselves)
         for (std::size_t i = 0; i < pl.size(); ++i) {
             Vec2 P = pl[i];
             Vec2 pPrev = pl[(i + pl.size() - 1) % pl.size()];
@@ -6490,7 +6725,11 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         const bool clearLobby = full && params.openDoorway;
         // A glass tower's STOREFRONT edges are shopfronts (the shops' glazing and doors), its other ground edges
         // its curtain wall.
-        if (params.curtainWall && mode != FacadeMode::Entrance && mode != FacadeMode::Retail)
+        if (kit != nullptr) {
+            KitStorey ks{0, params.floors + 1, 0, 0, full, clearLobby};
+            kitMitres(plan, i, ks.mitreLeft, ks.mitreRight);
+            emitKitFace(out, Face::ofEdge(plan, i, y, gh), mode, params, *kit, wallColor, ks);
+        } else if (params.curtainWall && mode != FacadeMode::Entrance && mode != FacadeMode::Retail)
             emitCurtainWallRect(out, Face::ofEdge(plan, i, y, gh), wallColor, detail, clearLobby, curtainStyleOf(params));
         else if (full)
             emitFacadeRect(out, Face::ofEdge(plan, i, y, gh), mode, params, wallColor, clearLobby);
@@ -6819,6 +7058,15 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
                     if (ld.edge == e) { emitLinkDoorway(out, Face::ofEdge(cur, e, y, fh), ld, params, wallColor, detail); drawn = true; }
                 if (drawn) continue;
             }
+            if (kit != nullptr && !params.curtainWall) {
+                const StairRun* sr = params.openDoorway ? runOn(stairs, i + 1) : nullptr;
+                if (!(sr && sr->sides == cur.size() && e == sr->il.edge)) {   // (not the stair's blank wall: below)
+                    KitStorey ks{i + 1, params.floors + 1, 0, 0, full, false};
+                    kitMitres(cur, e, ks.mitreLeft, ks.mitreRight);
+                    emitKitFace(out, Face::ofEdge(cur, e, y, fh), FacadeMode::Residential, upper, *kit, wallColor, ks);
+                    continue;
+                }
+            }
             if (params.curtainWall)
                 emitCurtainWallRect(out, edgeFace(e), wallColor,
                                     detail, false, curtainStyleOf(params));
@@ -7045,7 +7293,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
             CoreMeshes bk;
             emitCoreBulkhead(bk, nullptr, ecore, y + 0.05, params, true);
             appendToPart(out, PartId::Interior, bk.drywall);
-            appendToPart(out, PartId::Trim, bk.shell);
+            appendToPart(out, kit != nullptr ? params.wallPart : PartId::Trim, bk.shell);
         } else {
             emitPlanSlab(out, cur, y + 0.05, 0.2, PartId::Roof,
                          materialFor(PartId::Roof, wallColor).albedo);
@@ -7059,8 +7307,21 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
                             plainLip ? materialFor(PartId::Trim, wallColor).albedo
                                      : wallColor,
                             plainLip ? PartId::Trim : params.wallPart,
-                            materialFor(PartId::Trim, wallColor).albedo * 0.9);
+                            kit != nullptr ? params.trimColor * 0.85 : materialFor(PartId::Trim, wallColor).albedo * 0.9);
         }
+        if (kit != nullptr && !kit->crown.empty())   // the kit's cornice, edge by edge, mitred at the corners
+            for (std::size_t e = 0; e < cur.size(); ++e) {
+                const Face cf = Face::ofEdge(cur, e, y, 1.0);
+                Real left = 0, right = 0;
+                kitMitres(cur, e, left, right);
+                auto mm = [](Real v) { return std::round(v * 1000.0) / 1000.0; };
+                appendKitPiece(out, kit->crown,
+                               {{"w", mm(cf.width)}, {"bay", mm(cf.width / std::max(1, static_cast<int>(std::lround(cf.width / params.bayWidth))))},
+                                {"parapet", mm(params.parapet)}, {"left", mm(left)}, {"right", mm(right)}, {"full", full},
+                                {"color", {mm(wallColor.x), mm(wallColor.y), mm(wallColor.z)}},
+                                {"trim", {mm(params.trimColor.x), mm(params.trimColor.y), mm(params.trimColor.z)}}},
+                               kitFrameOf(cf));
+            }
         // NIGHT DRESSING of a tall roof (skyscrapers v2 M4, step 2): the
         // things that give a real skyline its colours after dark. All of it
         // is lit glass with a per-building TINT in the vertex colour

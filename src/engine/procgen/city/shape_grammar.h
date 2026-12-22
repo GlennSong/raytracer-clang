@@ -303,6 +303,7 @@ struct BuildingMesh {
     std::vector<RenderMesh> parts;     // one per non-empty PartId, materialIndex set
     std::vector<PlacedPiece> furniture;   // the interior's pieces (growInterior only)
     std::vector<RoomLight> roomLights;    // the ceiling fittings' lights (growInterior only)
+    std::vector<Vec3> framePosts;         // the feet of its frame's posts (growInterior only, a kit with a frame)
     std::vector<Doorway> doorways;        // the doorways between rooms (growInterior only)
     std::vector<FurnishedUnit> units;     // the shop rooms among them (PlacedPiece::unit)
     std::vector<AttachPoint> attaches;
@@ -745,6 +746,9 @@ struct BuildingParams {
     // set) -- a floor program's name, which the room planner lays, or a planner's (a house, a hotel, a civic building).
     // RUNTIME ONLY like officeUse: set from the recipe by the architect and the interior system, never in the lot cache.
     uint8_t floorUse = 0;
+    // THE FACADE KIT (facade_kit.h, facade_kits.lua): the Lua pieces its bays, crown and timber frame are built of
+    // (0: the grammar's own drawing). RUNTIME ONLY like floorUse, set from the recipe beside it, never in the lot cache.
+    uint8_t facadeKit = 0;
     // A CIVIC BUILDING'S OWN ROOMS (Glenn, the same day): off the campus, a university is a teaching hall (1), a library
     // its reading room and stacks (2), a museum its galleries (4), a school its classrooms (5) -- campusPlan's corridor
     // floor, by these numbers (the campus field's, plus 4 and 5) -- and a hospital its wards (6, hospitalPlan); a

@@ -223,6 +223,7 @@ add_library(engine_core STATIC
     src/engine/procgen/city/road_offset.cpp
     src/engine/procgen/city/architect.cpp
     src/engine/procgen/city/building_uses.cpp
+    src/engine/procgen/city/facade_kit.cpp
     src/engine/procgen/city/building_collider.cpp
     src/engine/procgen/city/city_lots.cpp
     src/engine/procgen/city/structure_set.cpp
@@ -1138,6 +1139,7 @@ if(RT_ENABLE_SCRIPTING)
         tests/test_model_store.cpp      # the model store and the list of named models (#191)
         tests/test_prefab.cpp           # the prefab list, a model's draws by distance, stamping one entity (#191)
         tests/test_prefab_use.cpp       # what a person can do to a stamped prefab: uses read, written and done (#191)
+        tests/test_facade_kit.cpp       # a building in a facade kit: its pieces, its frame, its open floors (#308)
         tests/test_openings.cpp         # openings.lua: a hole through a wall with a frame and a pane (#191)
         tests/test_script_modules.cpp
         tests/test_script_system.cpp

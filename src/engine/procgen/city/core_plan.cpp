@@ -344,7 +344,8 @@ void emitCoreBulkhead(CoreMeshes& out, RenderMesh* colliderOut, const CorePlan& 
                       const BuildingParams& params, bool walls) {
     if (!core.valid) return;
     const Vec3 paint = interiorPaintFor(params);
-    const Vec3 shellCol = params.trimColor * 0.85;   // the crown's old access box wore this
+    // (the crown's old access box wore the trim; a kit building's stair head is its own walls carried up)
+    const Vec3 shellCol = params.facadeKit != 0 ? params.wallColor : params.trimColor * 0.85;
     const Real floorTone = 0.85 + 0.45 * (((params.seed >> 4) & 0xffu) / 255.0);
     const Vec3 floorCol = floorFinishFor(params).albedo * floorTone;
     const Vec3 stairCol = stairFinishFor(params).albedo * floorTone;

@@ -1,5 +1,6 @@
 #include "building_uses.h"
 
+#include "facade_kit.h"
 #include "architect.h"   // civicRoomsFor
 #include "../../script_assets.h"
 #include "../../../log.h"
@@ -168,6 +169,7 @@ std::string floorUseName(uint8_t id) {
 void applyFloorUse(BuildingParams& p, const std::string& recipe, const std::string& placeType) {
     const std::string use = floorUseFor(recipe, placeType);
     p.floorUse = internFloorUse(use);
+    p.facadeKit = facadeKitFor(recipe);
     p.officeUse = use == "office" && !p.residential;   // (homes over a shop are homes: the recipe says so)
 }
 

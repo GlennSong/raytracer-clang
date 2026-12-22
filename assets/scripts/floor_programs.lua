@@ -98,6 +98,34 @@ floor_programs = {
     },
   },
 
+  -- A LOFT FLOOR (building_uses.lua `lofts`): one home to a storey, open from the windows to the lifts -- the frame's
+  -- posts stand in the room. The sitting room takes the corners, the kitchen is by the core; only the bedrooms and the
+  -- bath are walled off. Each open part has its own furniture program (furniture_rooms.lua) and pendant lamps.
+  lofts = {
+    workplace = false,
+    lots = { window_depth = 6.2, aisle = 0.0, street = 1.8, lot_width = 4.6, interior_lot = 20, min_side = 2.6,
+             min_access = 1.2, min_lot_area = 14.0 },
+    fill = "floor",
+    shallow = "landing", shallow_depth = 2.4,
+    zones = {
+      { tag = "living", kind = "living", sites = {"corner", "window"}, count = 2, near = "far", area = {20, 1e9},
+        finish = { furnish = "loft_living", light = "loft_pendant", fitting = "pendant", lights = "middle" } },
+      { tag = "bath", kind = "bath", sites = {"interior", "window"}, count = 1, near = "far", enclosed = true, walls = "drywall",
+        area = {5, 32} },
+      { tag = "bedroom", kind = "bed", sites = {"window", "corner"}, count = 2, near = "far", enclosed = true,
+        walls = "drywall", area = {14, 60}, min_depth = 3.2 },
+      { tag = "kitchen", kind = "kitchen", sites = {"window", "interior"}, count = 1, near = "core", area = {14, 1e9},
+        finish = { furnish = "loft_kitchen", light = "loft_pendant", fitting = "pendant", lights = "grid" } },
+      { tag = "dining", kind = "living", sites = {"window"}, count = 1, near = "core", area = {14, 1e9},
+        finish = { furnish = "loft_dining", light = "loft_pendant", fitting = "pendant", lights = "middle" } },
+      { tag = "studio", kind = "living", sites = {"window"}, count = 1, area = {14, 1e9},
+        finish = { furnish = "loft_studio", light = "loft_pendant", fitting = "pendant", lights = "middle" } },
+      { tag = "floor", kind = "living",
+        finish = { furnish = "loft_floor", light = "loft_pendant", fitting = "pendant", lights = "middle" } },
+      { tag = "landing", kind = "hall", walls = "drywall" },
+    },
+  },
+
   -- A DEPARTMENT STORE'S FLOOR (a tower's first storeFloors storeys, a mall's anchor): one department a floor, its
   -- sales floor open over the glass and the court; the tills by the lifts, the fitting rooms (fashion floors) and the
   -- stockroom against the core

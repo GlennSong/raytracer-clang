@@ -1,0 +1,142 @@
+// A FACADE KIT'S BUILDING (facade_kit.h, facade_kits.lua; the brick loft): its pieces are sound at every size the
+// grammar asks for, they stand in the openings the layout cut, and the frame's posts keep out of doorways and furniture.
+#include "test_framework.h"
+
+#include "../src/engine/mesh_audit.h"
+#include "../src/engine/procgen/city/architect.h"
+#include "../src/engine/procgen/city/building_uses.h"
+#include "../src/engine/procgen/city/facade_kit.h"
+#include "../src/engine/procgen/city/floor_zones.h"
+#include "../src/engine/procgen/city/furniture.h"
+#include "../src/engine/procgen/city/shape_grammar.h"
+#include "../src/engine/procgen/furniture_library.h"
+#include "../src/engine/scripting/furniture_library_lua.h"
+
+#include <cmath>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace engine;
+
+#ifdef RT_ENABLE_SCRIPTING
+namespace {
+
+std::string script(const char* name) {
+    std::ifstream in(std::string(RT_SOURCE_DIR) + "/assets/scripts/" + name);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+// The shipped furniture and floor programs as the process-wide ones for one test
+struct UseShippedRooms {
+    FurnitureLibrary furniture = FurnitureLibrary::global();
+    FloorProgramBook floors = FloorProgramBook::global();
+    UseShippedRooms() {
+        std::string err;
+        FurnitureLibrary lib;
+        CHECK(loadFurnitureLibrarySource(script("furniture_library.lua") + "\n" + script("furniture_rooms.lua"), lib, &err));
+        FurnitureLibrary::global() = lib;
+        FloorProgramBook book;
+        CHECK(loadFloorProgramsSource(script("floor_programs.lua"), book, &err));
+        if (!err.empty()) std::printf("    %s\n", err.c_str());
+        FloorProgramBook::global() = book;
+    }
+    ~UseShippedRooms() {
+        FurnitureLibrary::global() = furniture;
+        FloorProgramBook::global() = floors;
+    }
+};
+
+BuildingParams loftParams(uint32_t seed) {
+    BuildingRecipe r;
+    CHECK(architectRecipeByName("brick_loft", seed, 0.25, 20.0, 560.0, r));
+    applyFloorUse(r.params, "brick_loft", r.placeType);
+    r.params.walkableGround = true;
+    r.params.openDoorway = true;
+    return r.params;
+}
+
+const Poly2 kCorner = {{0, 0}, {28, 0}, {28, 20}, {0, 20}};
+const Poly2 kSkewed = {{0, 0}, {26, 3}, {24, 22}, {-2, 18}};
+
+long badTris(const BuildingMesh& m, const char* what) {
+    long bad = 0;
+    for (const RenderMesh& part : m.parts) {
+        const MeshAudit a = auditMesh(part);
+        if (a.inward + a.nonFinite + a.badNormals > 0) {
+            std::printf("    %s part %d: %ld inward, %ld not finite, %ld bad normals, first at (%.2f %.2f %.2f)\n", what, part.materialIndex,
+                        a.inward, a.nonFinite, a.badNormals, a.where.x, a.where.y, a.where.z);
+            ++bad;
+        }
+    }
+    return bad;
+}
+
+}  // namespace
+
+TEST_CASE(facade_kit_belongs_to_its_recipe_only) {
+    CHECK(facadeKitFor("brick_loft") != 0);
+    CHECK(facadeKitFor("apartments") == 0);
+    CHECK(facadeKit(0) == nullptr);
+    CHECK(loftParams(3).facadeKit == facadeKitFor("brick_loft"));
+}
+
+TEST_CASE(facade_kit_pieces_are_sound_on_any_plan) {
+    for (uint32_t seed : {1u, 7u, 23u})
+        for (const Poly2& plan : {kCorner, kSkewed})
+            for (int lod : {0, 1}) {
+                const BuildingMesh m = growPlanBuilding(plan, loftParams(seed), 0.0, lod == 0 ? FacadeDetail::Full : FacadeDetail::Flat);
+                CHECK(!m.parts.empty());
+                CHECK(badTris(m, lod == 0 ? "full" : "flat") == 0);
+            }
+}
+
+TEST_CASE(facade_kit_frame_keeps_out_of_doors_and_furniture) {
+    const UseShippedRooms shipped;
+    const FacadeKit* kit = facadeKit(facadeKitFor("brick_loft"));
+    CHECK(kit != nullptr);
+    if (!kit) return;
+    long posts = 0;
+    for (uint32_t seed : {1u, 7u, 23u}) {
+        RenderMesh collider;
+        const BuildingMesh m = growInterior(kCorner, loftParams(seed), 0.0, &collider, 0, -1);
+        CHECK(badTris(m, "interior") == 0);
+        posts += static_cast<long>(m.framePosts.size());
+        for (const Vec3& p : m.framePosts) {
+            for (const Doorway& d : m.doorways)
+                if (std::fabs(d.at.y - p.y) < 1.0) CHECK((Vec2(d.at.x, d.at.z) - Vec2(p.x, p.z)).length() > 0.9);
+            for (const PlacedPiece& f : m.furniture) {
+                const FurniturePiece& piece = furniturePiece(static_cast<Piece>(f.piece), f.variant);
+                const Vec3 o = instanceCentre(f.xform, Vec3(0, 0, 0));
+                if (std::fabs(o.y - p.y) > 0.3 || piece.size.y < 0.1) continue;   // (another storey's, or a rug)
+                const Vec3 x = instanceCentre(f.xform, Vec3(1, 0, 0)) - o, z = instanceCentre(f.xform, Vec3(0, 0, 1)) - o;
+                const double u = dot(p - o, x), w = dot(p - o, z);
+                CHECK(!(std::fabs(u) < piece.size.x * 0.5 && w > 0 && w < piece.size.z));
+            }
+        }
+    }
+    CHECK(posts > 12);
+}
+
+// Two zones of an open floor can stand along one wall: each hangs its pictures, and none through another's.
+TEST_CASE(open_floor_pictures_do_not_overlap) {
+    const UseShippedRooms shipped;
+    long pictures = 0;
+    for (uint32_t seed = 1; seed <= 12; ++seed) {
+        const BuildingMesh m = growInterior(kCorner, loftParams(seed), 0.0, nullptr, 1, -1);
+        std::vector<Vec3> at, face;
+        for (const PlacedPiece& f : m.furniture) {
+            if (static_cast<Piece>(f.piece) != Piece::Picture) continue;
+            const Vec3 o = instanceCentre(f.xform, Vec3(0, 0, 0)), n = instanceCentre(f.xform, Vec3(0, 0, 1)) - o;
+            for (std::size_t i = 0; i < at.size(); ++i) CHECK(!((at[i] - o).length() < 0.6 && dot(face[i], n) > 0.5));
+            at.push_back(o);
+            face.push_back(n);
+        }
+        pictures += static_cast<long>(at.size());
+    }
+    CHECK(pictures > 12);
+}
+#endif

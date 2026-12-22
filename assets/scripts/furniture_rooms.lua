@@ -593,6 +593,70 @@ furniture_rooms.dorm = {
 -- (a DORM is its own room kind and program, apart from a home's bedroom: its pieces are picked by the "dorm" tag --
 -- singles, not the double; a wardrobe each -- so the two can change independently)
 
+-- A LOFT'S OPEN FLOOR (floor_programs.lua `lofts`): the furniture stands in groups out on the floor, not round walls.
+furniture_rooms.loft_living = {
+  -- a sofa under the windows, a rug, a low table, an armchair facing it from across the rug
+  { wall = { 2.4, 2.9 }, sides = { 0, 1, 3, 2 },
+    set = {
+      { pick = "rug", x = 1.2, z = 0.7 },
+      { pick = "sofa", x = 1.2, z = 0.0 },
+      { pick = "coffee_table", x = 1.2, z = 1.25 },
+      { pick = "lounge_chair", x = 1.2, z = 2.9, faces = "wall" },
+    } },
+  { wall = { 0.9, 0.9 }, sides = { 1, 3, 0 }, pick = "planter" },
+  { wall = { 1.6, 0.42 }, sides = { 2, 1, 3 }, clear = 0.8, pick = "tv_unit" },
+}
+furniture_rooms.loft_dining = {
+  -- a long table: two put end to end, six chairs
+  { grid = { 2.9, 2.0 }, from = 1.6, to = 0.4, rows = 1, aisle = { 3.0, 9.0 },
+    set = {
+      { pick = "dining_table", x = 0.75, z = 0.55 },
+      { pick = "dining_table", x = 2.15, z = 0.55 },
+      { pick = "dining_chair", x = 0.45, z = 0.0 },
+      { pick = "dining_chair", x = 1.45, z = 0.0 },
+      { pick = "dining_chair", x = 2.45, z = 0.0 },
+      { pick = "dining_chair", x = 0.45, z = 1.95, faces = "wall" },
+      { pick = "dining_chair", x = 1.45, z = 1.95, faces = "wall" },
+      { pick = "dining_chair", x = 2.45, z = 1.95, faces = "wall" },
+    } },
+  { wall = { 0.9, 0.9 }, sides = { 0 }, pick = "planter" },
+}
+furniture_rooms.loft_kitchen = {
+  -- an island with stools at it, the run of units on the wall behind
+  { counter = "kitchen", wall = { 0, 0.64 }, sides = { 2, 1, 3 }, tall = true, clear = 1.0,
+    base = "kitchen_base", sink = "kitchen_sink", hob = "kitchen_hob", tall_unit = "kitchen_tall" },
+  { grid = { 2.4, 1.3 }, from = 1.6, to = 1.6, rows = 1, aisle = { 9.0, 9.0 },
+    set = {
+      { pick = "kitchen_base", x = 0.3, z = 1.25, faces = "wall" },
+      { pick = "kitchen_base", x = 0.9, z = 1.25, faces = "wall" },
+      { pick = "kitchen_base", x = 1.5, z = 1.25, faces = "wall" },
+      { pick = "kitchen_base", x = 2.1, z = 1.25, faces = "wall" },
+      { pick = "bar_stool", x = 0.5, z = 0.1 },
+      { pick = "bar_stool", x = 1.2, z = 0.1 },
+      { pick = "bar_stool", x = 1.9, z = 0.1 },
+    } },
+}
+furniture_rooms.loft_floor = {   -- the open floor between them: a chair by a window, a plant
+  { wall = { 0.9, 0.9 }, sides = { 0, 1, 3 }, pick = "planter" },
+  { wall = { 0.84, 0.84 }, sides = { 0, 1, 3 }, pick = "lounge_chair" },
+}
+furniture_rooms.loft_studio = {
+  -- somebody's work corner: a desk at the glass, an armchair and its books, a piano
+  { wall = { 1.6, 1.6 }, sides = { 0, 1, 3 },
+    set = {
+      { pick = "desk", x = 0.8 },
+      { pick = "monitor", x = 0.8, z = 0.12, y = 0.75 },
+      { pick = "office_chair", x = 0.8, z = 1.55, faces = "wall" },
+    } },
+  { wall = { 1.5, 0.61 }, sides = { 2, 1, 3 }, clear = 0.9, pick = "upright_piano" },
+  { grid = { 2.4, 1.6 }, from = 2.2, to = 0.6, rows = 1, aisle = { 9.0, 9.0 },
+    set = {
+      { pick = "bookcase", x = 0.6, z = 0.0 },
+      { pick = "bookcase", x = 1.8, z = 0.0 },
+      { pick = "lounge_chair", x = 1.2, z = 0.75 },
+    } },
+}
+
 -- PREFAB PIECES IN ROOMS (#191, "One catalog"; Glenn, 2026-11-22: "I want to see new prefabs used and integrated").
 -- Steps added to the programs above, each naming a prefab piece (furniture_library.lua, "PREFAB PIECES"): a thing
 -- with moving parts that a person can use, stood as a prefab where the planner places it. They are added at the

@@ -1,0 +1,163 @@
+#include "facade_kit.h"
+
+#include "../../../log.h"
+#ifdef RT_ENABLE_SCRIPTING
+#include "../../scripting/model_recipes.h"
+#endif
+#include "../proc_model.h"
+
+#include <nlohmann/json.hpp>
+
+#include <cmath>
+#include <map>
+#include <mutex>
+#include <set>
+#include <vector>
+
+namespace engine {
+
+namespace {
+
+struct KitBook {
+    std::vector<FacadeKit> kits;              // the id is the index + 1
+    std::map<std::string, uint8_t> byRecipe;
+};
+
+Vec3 colourOr(const nlohmann::json& j, const char* key, const Vec3& other) {
+    if (!j.contains(key) || !j[key].is_array() || j[key].size() != 3) return other;
+    return Vec3(j[key][0].get<double>(), j[key][1].get<double>(), j[key][2].get<double>());
+}
+
+KitBook readBook() {
+    KitBook book;
+#ifdef RT_ENABLE_SCRIPTING
+    nlohmann::json list;
+    std::string error;
+    if (!readScriptList("facade_kits.lua", std::string(), list, &error)) {
+        LOG_WARN << "[facade kits] facade_kits.lua: " << error;
+        return book;
+    }
+    for (const auto& [name, j] : list.items()) {
+        if (book.kits.size() >= 255) break;
+        FacadeKit k;
+        k.name = name;
+        k.bay = j.value("bay", std::string());
+        k.crown = j.value("crown", std::string());
+        k.post = j.value("post", std::string());
+        k.beam = j.value("beam", std::string());
+        k.pier = j.value("pier", k.pier);
+        k.sill = j.value("sill", k.sill);
+        k.headDrop = j.value("head_drop", k.headDrop);
+        k.shopPier = j.value("shop_pier", k.shopPier);
+        k.joist = j.value("joist", k.joist);
+        k.joistW = j.value("joist_w", k.joistW);
+        k.joistH = j.value("joist_h", k.joistH);
+        k.girderW = j.value("girder_w", k.girderW);
+        k.girderH = j.value("girder_h", k.girderH);
+        k.postW = j.value("post_w", k.postW);
+        k.rowMax = j.value("row_max", k.rowMax);
+        k.brickInside = j.value("brick_inside", false);
+        k.plankCeiling = j.value("plank_ceiling", false);
+        k.plant = j.value("plant", std::string());
+        k.painted = j.contains("paint");
+        k.paint = colourOr(j, "paint", k.paint);
+        if (j.contains("floor")) {
+            static const char* const kFinishes[] = {"walnut", "oak", "tile", "marble", "carpet"};   // (floorFinishFor's order)
+            for (int f = 0; f < 5; ++f)
+                if (j["floor"] == kFinishes[f]) k.floorFinish = f;
+        }
+        k.insideColor = colourOr(j, "inside_color", k.insideColor);
+        k.plankColor = colourOr(j, "plank_color", k.plankColor);
+        k.timberColor = colourOr(j, "timber_color", k.timberColor);
+        book.kits.push_back(k);
+        if (j.contains("recipes"))
+            for (const auto& r : j["recipes"]) book.byRecipe[r.get<std::string>()] = static_cast<uint8_t>(book.kits.size());
+    }
+#endif
+    return book;
+}
+
+const KitBook& book() {
+    static const KitBook b = readBook();   // read once: ids stay what they were while the program runs
+    return b;
+}
+
+// The building part a kit's material becomes.
+PartId kitPartNamed(const std::string& name, bool indoors) {
+    static const std::map<std::string, PartId> parts = {
+        {"brick", PartId::Brick}, {"wall", PartId::Wall}, {"trim", PartId::Trim}, {"detail", PartId::Detail},
+        {"concrete", PartId::Concrete}, {"roof", PartId::Roof}, {"door", PartId::Door}, {"wood", PartId::FurnitureWood},
+        {"metal", PartId::FurnitureMetal}, {"lit", PartId::LitBand}, {"glass", PartId::GlassClear}};
+    if (!indoors && name == "wood") return PartId::Wood;
+    if (!indoors && name == "metal") return PartId::Detail;
+    const auto it = parts.find(name);
+    return it == parts.end() ? PartId::Trim : it->second;
+}
+
+}  // namespace
+
+uint8_t facadeKitFor(const std::string& recipe) {
+    const auto it = book().byRecipe.find(recipe);
+    return it == book().byRecipe.end() ? uint8_t(0) : it->second;
+}
+
+const FacadeKit* facadeKit(uint8_t id) {
+    return id == 0 || id > book().kits.size() ? nullptr : &book().kits[id - 1u];
+}
+
+KitFrame kitFrameOf(const Face& fr, Real xFromLeft) {
+    return KitFrame{fr.at(fr.width - xFromLeft, 0), fr.h * -1.0, fr.v, fr.n};
+}
+
+bool appendKitPiece(BuildingMesh& out, const std::string& recipe, const nlohmann::json& args, const KitFrame& at, bool indoors) {
+#ifdef RT_ENABLE_SCRIPTING
+    std::string error;
+    const std::shared_ptr<const ProcModel> model = obtainRecipeModel(recipe, args.dump(), std::string(), &error);
+    if (!model) {
+        static std::mutex m;
+        static std::set<std::string> told;
+        const std::lock_guard<std::mutex> lock(m);
+        if (told.insert(recipe).second) LOG_WARN << "[facade kits] " << recipe << " " << args.dump() << ": " << error;
+        return false;
+    }
+    auto turn = [&](const Vec3& v) { return at.x * v.x + at.y * v.y + at.z * v.z; };
+    for (const ProcPart& part : model->parts) {
+        if (part.level != 0 || part.mesh.vertices.empty()) continue;
+        RenderMesh placed = part.mesh;
+        const ProcFrame node = model->nodeFrame(part.node);   // (a fan on its hub, a lid on its hinge: where it rests)
+        for (Vertex& v : placed.vertices) {
+            v.position = at.o + turn(node.point(v.position));
+            v.normal = turn(node.rotation.rotate(v.normal));
+            v.tangent = turn(node.rotation.rotate(v.tangent));
+        }
+        const std::size_t mi = static_cast<std::size_t>(part.material);
+        const PartId id = kitPartNamed(mi < model->materials.size() ? model->materials[mi].name : std::string(), indoors);
+        RenderMesh* into = nullptr;
+        for (RenderMesh& p : out.parts)
+            if (p.materialIndex == static_cast<int>(id)) into = &p;
+        if (into == nullptr) {
+            out.parts.emplace_back();
+            into = &out.parts.back();
+            into->materialIndex = static_cast<int>(id);
+        }
+        MeshBuilder::append(*into, placed);
+    }
+    return true;
+#else
+    (void)out; (void)recipe; (void)args; (void)at;
+    return false;
+#endif
+}
+
+void kitMitres(const Poly2& plan, std::size_t e, Real& left, Real& right) {
+    const std::size_t n = plan.size();
+    auto dir = [&](std::size_t i) { return normalize(plan[(i + 1) % n] - plan[i % n]); };
+    auto tanHalf = [](const Vec2& a, const Vec2& b) {
+        const Real c = dot(a, b), s = cross(a, b);
+        return 1.0 + c < 1e-3 ? Real(0) : s / (1.0 + c);   // tan(half the turn)
+    };
+    right = tanHalf(dir(e + n - 1), dir(e));   // the edge's start is the right end seen from outside
+    left = tanHalf(dir(e), dir(e + 1));
+}
+
+}  // namespace engine

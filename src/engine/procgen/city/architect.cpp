@@ -1321,6 +1321,35 @@ void recipeCornellHouse(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     out.name = "cornell_house";
 }
 
+// The BRICK LOFT (facade_kits.lua `brick_iron_loft`): a corner warehouse of about 1900 -- a cast-iron shopfront, broad
+// brick piers with one wide arched window between each pair, a bracketed cornice; posts, beams and bare brick inside.
+// Its bays, crown and frame are the kit's Lua pieces. A debug building until Glenn has looked at it: placed only by a
+// level's recipe, never rolled (building_uses.lua `debug = true`).
+void recipeBrickLoft(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
+    BuildingParams& p = out.params;
+    p.floors = 5;
+    p.groundRetail = true;
+    dress(p, FacadeStyle::Brick, rng);
+    p.wallColor = Vec3(0.33, 0.150, 0.105);
+    p.trimColor = Vec3(0.60, 0.55, 0.47);
+    p.floorHeight = 3.9;
+    p.groundHeight = 4.8;
+    p.bayWidth = 4.2;
+    p.windowInset = 0.24;
+    p.window.head = OpeningStyle::Head::Segmental;
+    p.window.archRise = 0.13;
+    p.window.hood = OpeningStyle::Hood::None;
+    p.quoins = false;
+    p.stringCourse = false;
+    p.baseCourse = false;
+    p.awning = false;
+    p.windowGroup = 1;
+    p.verticals = false;
+    p.retailStreetOnly = false;
+    out.placeType = "home";
+    out.name = "brick_loft";
+}
+
 // The GARDEN condo: a low balconied walk-up on planted grounds.
 void recipeGardenCondo(BuildingRecipe& out, ProcRng& rng, RecipeCtx& cx) {
     BuildingParams& p = out.params;
@@ -1846,6 +1875,7 @@ const NamedRecipe kRecipeRegistry[] = {
     {"mixed_use", recipeMixedUse},
     {"high_school", recipeHighSchool},
     {"cornell_house", recipeCornellHouse},
+    {"brick_loft", recipeBrickLoft},
 };
 constexpr int kRecipeRegistryCount =
     static_cast<int>(sizeof(kRecipeRegistry) / sizeof(kRecipeRegistry[0]));

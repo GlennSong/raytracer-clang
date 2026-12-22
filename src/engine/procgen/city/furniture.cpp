@@ -339,6 +339,16 @@ struct Furnisher {
                 bool clear = true;
                 for (const Box2& b : doorways) if (overlaps(fp, b, 0.05)) clear = false;
                 for (const Box2& b : tall) if (overlaps(fp, b, 0.05)) clear = false;
+                // (nor over a picture that is up already: two zones of an open floor can share one wall)
+                const Vec2 at = f.world(c.roomAt(w * 0.5, 0).x, c.roomAt(w * 0.5, 0).y);
+                const Vec2 face = f.world(c.roomAt(w * 0.5, 1).x, c.roomAt(w * 0.5, 1).y) - at;
+                for (const PlacedPiece& other : out) {
+                    if (other.piece != static_cast<uint8_t>(what)) continue;
+                    const Vec3 o = instanceCentre(other.xform, Vec3(0, 0, 0));
+                    const Vec3 n = instanceCentre(other.xform, Vec3(0, 0, 1)) - o;
+                    const Real gap = (furniturePiece(what, other.variant).size.x + w) * 0.5 + 0.1;
+                    if (std::fabs(o.y - y0) < 1.0 && n.x * face.x + n.z * face.y > 0.5 && (Vec2(o.x, o.z) - at).length() < gap) clear = false;
+                }
                 if (!clear) continue;
                 const uint32_t keep = variant;
                 variant = artVariant;
@@ -764,6 +774,12 @@ void emitFurniture(std::vector<PlacedPiece>& out, RenderMesh* colliderOut, const
         F.f.u = du * (1.0 / F.f.W); F.f.v = dv * (1.0 / F.f.D);
         F.learnWalls(rp.walls);
         F.learnOpenings(rp.openings);
+        for (const Vec2& post : rp.posts) {   // (a frame's post, and room to pass it)
+            constexpr Real kPostClear = 0.22;
+            const Vec2 l = F.f.local(post);
+            if (l.x > -kPostClear && l.x < F.f.W + kPostClear && l.y > -kPostClear && l.y < F.f.D + kPostClear)
+                F.taken.push_back({l.x - kPostClear, l.y - kPostClear, l.x + kPostClear, l.y + kPostClear});
+        }
         for (const Vec2& dp : doors) {
             const Vec2 l = F.f.local(dp);
             if (l.x < -0.4 || l.x > F.f.W + 0.4 || l.y < -0.4 || l.y > F.f.D + 0.4) continue;
@@ -1078,8 +1094,12 @@ void emitFurniture(std::vector<PlacedPiece>& out, RenderMesh* colliderOut, const
             auto hangAt = [&](Real a, Real b, int kind) {
                 if (fin && fin->fitting >= 0) kind = fin->fitting;
                 const bool alongV = F.f.D > F.f.W;
+                // (a pendant over an open floor lights past its own zone: there is no wall at the zone's edge, and its
+                // shadows stop it at the walls there are)
+                constexpr Real kOpenReach = 9.0;
+                const Real past = room.open && kind == 2 ? kOpenReach : 0.0;
                 hangFitting(out, lightsOut, F.f.world(a, b), alongV ? F.f.v : F.f.u, kind, ceilingY, hr,
-                            RoomBox{F.f.world(F.f.W * 0.5, F.f.D * 0.5), F.f.u, F.f.W * 0.5, F.f.D * 0.5, y0},
+                            RoomBox{F.f.world(F.f.W * 0.5, F.f.D * 0.5), F.f.u, F.f.W * 0.5 + past, F.f.D * 0.5 + past, y0},
                             fin ? fin->light : std::string(), static_cast<int>(&room - rp.rooms.data()), rp.rooms.size(),
                             static_cast<int>(room.kind));
             };

@@ -33722,3 +33722,34 @@ the file passes 4/4 for the first time since ADR-0671.
 
 **Not changed (owed).** The drawing: at such a drop each lane's car still steps sideways about 1.9 m in no distance
 where 804/805 end and 811 begins. A real lane drop tapers; drawing one is a road-build change of its own.
+
+## ADR-0761 — A building's front, frame and roof can be modelled pieces: the facade kit, and a brick loft built with it
+
+**Why.** Glenn asked for one building, outside and in, that looks real, grown by the building grammar and not by a second
+system. The grammar already decides where every bay, window, door, floor and stair goes. What it draws there is mostly
+flat: a rectangle of wall, a rectangle of glass. So the shapes are what changed, not the plan.
+
+**What a facade kit is.** A kit (`assets/scripts/facade_kits.lua`) names the Lua recipes that draw a building's parts: a bay
+(window, shop, door or blank), the crown, the timber posts and the beams. The grammar says where a part goes and how big
+it is, as it always did (`facadeLayout`); the recipe draws it (`facade_kit.h`, `appendKitPiece`). A building use picks its
+kit, so a second kit is a data edit. With no kit a building takes the same code path as before.
+
+**The brick loft** (`brick_loft`, about 1900). Outside: brick piers with recessed bays, segmental arches with stone
+keystones and sills, three-sash windows with roller blinds, a cast-iron shopfront, an iron cornice, a brick bulkhead and a
+water tower. Inside: timber posts with iron shoes and caps, beams and joists under a plank ceiling, bare brick, a plank
+floor, and one open loft a storey (`lofts` in floor_programs.lua) with sitting, dining, kitchen, studio, two bedrooms and
+a bath. The sizes are estimates, not measured from a reference.
+
+**Fixes that reach other buildings.**
+- *Open floors share one grid of light probes.* Each zone of an open floor had its own, and the strips between zones, too
+  narrow for a probe, read the light outdoors: bright lines across the floor. `Room::open` marks a zone without walls, and
+  the storey's open-space grid lights it (`room_grids.cpp`). That grid also keeps probes nearer to walls.
+- *A zone's own `finish` is honoured on floors cut into lots* (`floor_zones.cpp`); it was dropped.
+- *Two pictures no longer hang on one stretch of wall* (`furniture.cpp`).
+- *A pendant over an open floor lights past its own zone,* up to 9 m; it used to stop in mid-floor at a hard edge.
+
+**Not done.** The loft is a debug building: no district rolls it, and the lots tag is unchanged. Rolling it into a city needs
+a tag bump and a re-bake, and its cost at city scale has not been measured.
+
+**Try it.** `assets/levels/labs/brick_loft_lab.json`: the loft, with today's `loft_block` across the avenue. Tests:
+`test_facade_kit.cpp`.
