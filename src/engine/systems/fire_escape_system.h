@@ -12,7 +12,8 @@ class PhysicsSystem;
 class PhysicsWorld;
 struct CityBuildings;
 
-// THE FIRE ESCAPES round the player, solid: treads, landings and rails (shape_grammar.h fireEscapeCollider), whether or
+// THE FIRE ESCAPES AND THE BALCONIES round the player, solid: treads, landings, floors and rails (shape_grammar.h
+// fireEscapeCollider, balconyCollider), whether or
 // not their building's interior is streamed. Compiled with the physics hosts (CMakeLists.txt RT_PHYSICS_HOST_SOURCES).
 // It was part of the LadderSystem under #ifdef RT_ENABLE_PHYSICS, in a library that never defines it: compiled out of
 // every build, so the player walked through the stairs (Glenn, 2026-12-22: "you can't climb them").

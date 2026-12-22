@@ -2,6 +2,8 @@
 // real character can climb — around the well, up the next flight — and the
 // build-on-approach / release-on-leave lifecycle. Walked, not asserted.
 #include "test_framework.h"
+#include "../src/engine/procgen/city/building_collider.h"
+#include "../src/engine/procgen/city/architect.h"
 #include "../src/engine/systems/fire_escape_system.h"
 #include <unordered_map>
 #include "../src/engine/asset_manager.h"
@@ -655,6 +657,77 @@ TEST_CASE(character_climbs_the_fire_escape_from_the_yard) {
     std::printf("    [escape] flight 2 end x=%.2f y=%.2f z=%.2f\n", pos.x, pos.y, pos.z);
     CHECK_APPROX(pos.y, st[2].y0 + 1.1, 0.25);
     world.shutdown();
+}
+
+// OUT ONTO THE BALCONY AND BACK (Glenn, 2026-12-22: "There are some buildings with balconies that you can't enter ... can
+// you fix them so you can enter them and go to the rooms and out onto the balcony"): every condo of every size and seed
+// is one people can climb, and through each balcony door a character walks out, is held by the railing, and comes in again.
+TEST_CASE(character_walks_out_onto_every_balcony_and_back) {
+    int doors = 0, decks = 0, failed = 0;
+    for (const char* name : {"garden_condo", "terrace_condo", "condo_tower"})
+        for (const Vec2& size : {Vec2(9, 10), Vec2(11, 17), Vec2(15, 20), Vec2(20, 29)})
+            for (uint32_t seed : {3u, 8u, 21u}) {
+                BuildingRecipe r;
+                if (!architectRecipeByName(name, seed, 0.5, size.x, size.x * size.y, r)) continue;
+                const Poly2 plan = {{-size.x / 2, -size.y / 2}, {size.x / 2, -size.y / 2}, {size.x / 2, size.y / 2}, {-size.x / 2, size.y / 2}};
+                BuildingParams p = r.params;
+                p.openDoorway = true;
+                const bool climbs = coreFor(plan, p, entranceEdgeFor(plan, p)).valid || stairReachesTop(plan, p);
+                if (!climbs) { std::printf("    [balcony] %s %gx%g seed %u, %d floors: no way up\n", name, size.x, size.y, seed, p.floors); ++failed; continue; }
+                const std::vector<BalconyDoor> bal = balconyDoors(plan, p, 0.0);
+                if (bal.empty()) { std::printf("    [balcony] %s %gx%g seed %u: no balcony doors\n", name, size.x, size.y, seed); ++failed; continue; }
+                PhysicsWorld world;
+                world.initialize();
+                auto solid = [&](std::vector<Vec3> v, std::vector<uint32_t> idx) {
+                    const std::size_t one = idx.size();
+                    for (std::size_t i = 0; i + 2 < one; i += 3) { idx.push_back(idx[i]); idx.push_back(idx[i + 2]); idx.push_back(idx[i + 1]); }
+                    world.addMesh(v, idx, Vec3(), 0.85);
+                };
+                RenderMesh in;
+                growInterior(plan, p, 0.0, &in);
+                std::vector<Vec3> verts;
+                for (const Vertex& v : in.vertices) verts.push_back(v.position);
+                solid(verts, in.indices);
+                std::vector<Vec3> V;
+                std::vector<uint32_t> I;
+                if (!appendBuildingTiers(V, I, plan, p, 0.0, 0.0, {}, {}, {})) {   // (a pitched roof: the one prism, as the loader does)
+                    const std::vector<WallCut> cuts = balconyCuts(plan, bal);
+                    appendBuildingPrism(V, I, plan, -0.5, p.groundHeight + p.floors * p.floorHeight, 0.05, {}, 0.0, {}, &cuts);
+                }
+                solid(V, I);
+                CityBuildings city;
+                city.records.emplace_back();
+                city.records[0].plan = plan;
+                city.records[0].params = p;
+                std::unordered_map<std::size_t, uint64_t> bodies;
+                syncFireEscapes(world, city, Vec3(0, 1, 0), bodies);
+                world.optimizeBroadPhase();
+                const std::size_t step = std::max<std::size_t>(1, bal.size() / 6);
+                for (std::size_t i = seed % step; i < bal.size(); i += step) {
+                    const BalconyDoor& d = bal[i];
+                    const Vec2 m = (d.a + d.b) * 0.5, from = m - d.n * (interiorWallInset(p) + 0.9);
+                    CharacterId c = world.addCharacter(0.8, 0.3, Vec3(from.x, d.y0 + 1.2, from.y));
+                    walk(world, c, Vec3(), 30);
+                    walk(world, c, Vec3(d.n.x, 0, d.n.y) * 1.2, 260);   // (out, and on against the railing)
+                    const Vec3 out = world.characterPosition(c);
+                    const Real far = dot(Vec2(out.x, out.z) - m, d.n);
+                    walk(world, c, Vec3(d.n.x, 0, d.n.y) * -1.2, 125);   // (2.5 m: in at the door, short of the stairs)
+                    const Vec3 back = world.characterPosition(c);
+                    const Real home = dot(Vec2(back.x, back.z) - m, d.n);
+                    const bool ok = far > 0.5 && (d.deep <= 0 || far < d.deep) && std::fabs(out.y - (d.y0 + 1.1)) < 0.35 && home < -0.5 &&
+                                    std::fabs(back.y - (d.y0 + 1.1)) < 0.35;
+                    if (!ok) std::printf("    [balcony] %s %gx%g seed %u storey %d deep %.1f: out %.2f at y %.2f, back %.2f at y %.2f (floor %.2f)\n", name, size.x, size.y, seed,
+                                         d.storey, d.deep, far, out.y, home, back.y, d.y0);
+                    failed += !ok;
+                    ++doors;
+                    decks += d.deep <= 0;
+                    world.removeCharacter(c);
+                }
+                world.shutdown();
+            }
+    std::printf("    [balcony] %d doors walked through, %d of them onto a roof\n", doors, decks);
+    CHECK(doors > 60);
+    CHECK(failed == 0);
 }
 
 // A CAMPUS BUILDING'S STAIR, WALKED (Glenn, 2026-10-03: "The stairwells are inaccessible the way they are"): from the

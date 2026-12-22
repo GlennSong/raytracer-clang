@@ -43,7 +43,7 @@ struct FacadeKit {
     // The openings the layout cuts, so every reader (outside, inside, furniture) sees the same ones:
     Real pier = 1.0;       // the wall between two upper windows (m)
     Real sill = 0.75;      // an upper window's sill over its floor
-    Real balconySill = 0;  // where a building has balconies, the sill of its windows toward the street (0: as the others)
+    Real balcony = 0;     // where a building has balconies, how deep they are: its upper windows toward the street are doors onto them
     Real headDrop = 0.7;   // its head under the storey's top
     Real windowMax = 100;  // the tallest an upper window gets
     Real roundMax = 100;   // the widest a round-headed one gets (its arch rises half its width)
@@ -79,10 +79,12 @@ KitFrame kitFrameOf(const Face& fr, Real xFromLeft = 0);
 
 // Run `recipe` with `args` and lay it into `out`'s parts at `at`: its wood and metal a room's own (`indoors`) or the
 // weathered ones outside. False, logged once a recipe, when it fails.
+long kitPiecesFailed();   // pieces whose recipe failed so far: each is a hole in a wall
 bool appendKitPiece(BuildingMesh& out, const std::string& recipe, const nlohmann::json& args, const KitFrame& at, bool indoors = false);
 
 // One face of one storey in the kit: every bay's piece, its pane, its door's attach point.
-struct KitStorey { int storey = 0, storeys = 1; Real mitreLeft = 0, mitreRight = 0; bool full = true; bool clearPanes = false; };
+struct KitStorey { int storey = 0, storeys = 1; Real mitreLeft = 0, mitreRight = 0; bool full = true; bool clearPanes = false;
+                   const Poly2* below = nullptr; };   // (the outline of the storey below)
 
 // How far a moulding `z` out from the wall runs past each end of plan edge `e` to meet its neighbour's in a mitre,
 // per metre of z: tan(half the corner's turn), as seen from outside (left, right).

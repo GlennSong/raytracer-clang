@@ -16,7 +16,7 @@
 -- post, beam     the frame indoors: one post, and one beam (a girder or a joist)
 -- pier           metres of wall between two upper windows;  shop_pier  between two shopfronts
 -- sill, head_drop   an upper window's sill over its floor, and its head under the storey's top
--- balcony_sill   the sill of the windows toward the street where the building has balconies: glass doors onto them
+-- balcony        where the building has balconies, how deep: its upper windows toward the street are glass doors onto them
 -- window_max     the tallest an upper window gets (a tall ground storey of flats keeps a window, not a glass wall)
 -- round_max      the widest a round-headed window gets
 -- by_storey      false: its upper storeys are all built alike (many fewer pieces to build for a whole town)
@@ -110,7 +110,7 @@ return {
   flats = {
     recipes = { "garden_condo", "terrace_condo", "condo_tower" },
     bay = "flats_bay", crown = "modern_crown", eaves = "house_eaves",
-    pier = 1.5, shop_pier = 0.44, sill = 0.80, balcony_sill = 0.12, head_drop = 0.60, window_max = 2.5, by_storey = false,
+    pier = 1.5, shop_pier = 0.44, sill = 0.80, balcony = 1.3, head_drop = 0.60, window_max = 2.5, by_storey = false,
     looks = {
       { style = "render", course = false, head = "flat", wall = "stucco", walls = { { 0.82, 0.81, 0.78 }, { 0.72, 0.70, 0.66 }, { 0.78, 0.71, 0.60 }, { 0.60, 0.62, 0.62 } },
         trims = { { 0.62, 0.62, 0.60 } }, roofs = { { 0.55, 0.56, 0.58 } } },

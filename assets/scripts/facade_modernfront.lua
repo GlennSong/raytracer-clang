@@ -28,8 +28,12 @@ local function pane(xa, xb, y0, y1)                  -- a fixed light in its fra
   if xb - xa < 0.12 or y1 - y0 < 0.12 then return end
   local t = 0.045
   S.quad("pane", { xa, y0, 0.012 }, { xb, y0, 0.012 }, { xb, y1, 0.012 }, { xa, y1, 0.012 }, { 0, 0, 1 }, { 0.10, 0.12, 0.13 })
-  B.bar("detail", xa, xa + t, y0, y1, 0, 0.05, METAL); B.bar("detail", xb - t, xb, y0, y1, 0, 0.05, METAL)
-  B.bar("detail", xa + t, xb - t, y0, y0 + t, 0, 0.05, METAL, true); B.bar("detail", xa + t, xb - t, y1 - t, y1, 0, 0.05, METAL, true)
+  for _, y in ipairs{ y0, y1 - t } do B.bar("detail", xa, xb, y, y + t, 0, 0.05, METAL) end
+  for _, x in ipairs{ xa, xb - t } do   -- (the sides, with no top or foot of their own: the rails cover them)
+    S.quad("detail", { x, y0 + t, 0.05 }, { x + t, y0 + t, 0.05 }, { x + t, y1 - t, 0.05 }, { x, y1 - t, 0.05 }, { 0, 0, 1 }, METAL)
+    S.quad("detail", { x, y0 + t, 0 }, { x, y0 + t, 0.05 }, { x, y1 - t, 0.05 }, { x, y1 - t, 0 }, { -1, 0, 0 }, METAL)
+    S.quad("detail", { x + t, y0 + t, 0 }, { x + t, y0 + t, 0.05 }, { x + t, y1 - t, 0.05 }, { x + t, y1 - t, 0 }, { 1, 0, 0 }, METAL)
+  end
 end
 if k.door then
   B.leaf(-math.min(o.depth, 0.18), shade(METAL, 1.6))

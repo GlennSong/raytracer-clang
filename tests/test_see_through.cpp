@@ -10,6 +10,7 @@
 #include "../src/engine/procgen/city/core_plan.h"
 #include "../src/engine/procgen/city/polygon.h"
 #include "../src/engine/procgen/city/shape_grammar.h"
+#include "../src/engine/mesh_builder.h"
 #include "../src/triangle_bvh.h"
 
 #include <algorithm>
@@ -154,6 +155,14 @@ TEST_CASE(no_surface_of_a_building_is_seen_from_behind) {
             World w;
             for (const RenderMesh& m : ex.parts) w.add(m);
             for (const RenderMesh& m : in.parts) w.add(m);
+            for (const BalconyDoor& d : balconyDoors(plan, p, 0.0)) {   // (a door stands in every one, shut or swung)
+                RenderMesh leaf;
+                leaf.materialIndex = static_cast<int>(PartId::Door);
+                const Vec2 a = d.a - d.n * p.windowInset, b = d.b - d.n * p.windowInset;
+                const Vec3 A(a.x, d.y0, a.y), B(b.x, d.y0, b.y), up(0, d.h, 0), n(d.n.x, 0, d.n.y);
+                for (const Vec3& to : {n, n * -1.0}) MeshBuilder::emitQuad(leaf, A, B, B + up, A + up, to, Vec3(1, 1, 1));
+                w.add(leaf);
+            }
             for (Half& hf : w.half) hf.bvh.build(hf.tris);
             std::vector<Eye> eyes = eyesOf(plan, p, in, ex);
             const std::size_t step = std::max<std::size_t>(1, eyes.size() / 90);

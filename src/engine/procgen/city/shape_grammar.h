@@ -943,6 +943,24 @@ std::size_t rearEdgeOf(const Poly2& plan, const BuildingParams& params);
 // A building's FIRE ESCAPE as a walker meets it: its treads, landings and rails, world space (empty: none). The
 // FireEscapeSystem keeps it round the player, so the stair climbs whether the building's interior is streamed or not.
 RenderMesh fireEscapeCollider(const Poly2& plan, const BuildingParams& params, Real baseY);
+// THE DOORS ONTO THE BALCONIES (facade_kits.lua `balcony`) of a building people can go into, from the same layout as its
+// windows: the pair of glass doors from `a` to `b` on the wall's outer face, its floor `y0`, its head `h` above it, `n`
+// outward; the balcony `deep` metres out (0: it opens onto the roof of the storey below), from `deck0` to `deck1`.
+struct BalconyDoor {
+    int storey = 0;
+    Vec2 a, b, n, deck0, deck1;
+    Real y0 = 0, h = 0, deep = 0;
+    WallCut cut() const { WallCut c; c.a = a; c.b = b; c.y0 = y0; c.y1 = y0 + h; return c; }   // (its edge is the reader's to find)
+};
+std::vector<BalconyDoor> balconyDoors(const Poly2& plan, const BuildingParams& params, Real baseY);
+RenderMesh balconyCollider(const Poly2& plan, const BuildingParams& params, Real baseY);   // their floors and railings
+// A DOORWAY SHUT, as it stands while a building's rooms are not there: two leaves in a frame, seen from outside (+z), on
+// y = 0, kClosedDoorW x kClosedDoorH and stretched to fit. All it may be, a part each: Glass, GlassLit or Door, in Detail.
+constexpr Real kClosedDoorW = 2.0, kClosedDoorH = 2.6;
+BuildingMesh closedDoor();
+bool litAtNight(const Vec3& at);   // the window at `at` is one of the lit ones
+// Its plain stair climbs to the top storey: every floor can be reached without a lift.
+bool stairReachesTop(const Poly2& plan, const BuildingParams& params);
 bool fireEscapeFits(const Poly2& plan, const BuildingParams& params);   // the rear wall has room for one (fireEscape set)
 // Where a ladder goes on from its top balcony: a point on the wall at that floor, the wall's outward normal, and the
 // way its flights rise along the wall. False: no fire escape.

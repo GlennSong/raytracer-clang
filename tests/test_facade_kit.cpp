@@ -132,6 +132,7 @@ TEST_CASE(town_kit_is_sound_and_light_in_every_look) {
         std::printf("    %s: at most %.0f triangles a storey (%.0f without the kit)\n", name, worst, plain);
         CHECK(worst < (std::string(name).rfind("oldtown", 0) == 0 ? 11000 : 9500));   // (few storeys share a roof and its rafters)
     }
+    CHECK(kitPiecesFailed() == 0);
 }
 
 // A KIT'S LOOKS (ADR-0775): every one of them turns up, a building keeps its own however often it is dressed, and its

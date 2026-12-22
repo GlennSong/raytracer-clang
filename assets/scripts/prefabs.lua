@@ -592,6 +592,8 @@ return {
     uses = { { at = "handle_*", say = "open", back = "close", move = { ["door_*"] = 100 }, speed = 120, sound = "door" } } },
   office_entrance = { model = "office_entrance", physics = { body = "static" }, draw = { class = "structure" },
     uses = { { at = "handle_*", say = "open", back = "close", move = { ["door_*"] = 100 }, speed = 120, sound = "door" } } },
+  balcony_door = { model = "balcony_door", physics = { body = "static" }, draw = { class = "structure" },
+    uses = { { at = "handle_*", say = "open", back = "close", move = { ["door_*"] = 100 }, speed = 120, sound = "door" } } },
   school_entrance = { model = "school_entrance", physics = { body = "static" }, draw = { class = "structure" },
     uses = { { at = "handle_*", say = "open", back = "close", move = { ["door_*"] = 100 }, speed = 120, sound = "door" } } },
   civic_entrance = { model = "civic_entrance", physics = { body = "static" }, draw = { class = "structure" },

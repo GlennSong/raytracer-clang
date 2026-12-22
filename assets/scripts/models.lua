@@ -242,6 +242,7 @@ return {
   shop_door = { recipe = "hinged_door", args = { glazed = "glass", finish = "white" } },
   apartment_entrance = { recipe = "hinged_door", args = { leaves = 2, glazed = "window", finish = "grey" } },
   office_entrance = { recipe = "hinged_door", args = { leaves = 2, glazed = "glass", finish = "grey", kind = "push_bar" } },
+  balcony_door = { recipe = "hinged_door", args = { leaves = 2, glazed = "glass", finish = "grey" } },
   school_entrance = { recipe = "hinged_door", args = { leaves = 2, glazed = "window", finish = "red", kind = "push_bar" } },
   civic_entrance = { recipe = "hinged_door", args = { leaves = 2, finish = "wood", wood = "oak" } },
   -- a kitchen's 0.6 m modules with doors that open, the size of the furniture kit's own (kitchen_base, kitchen_wall),

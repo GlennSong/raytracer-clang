@@ -4,8 +4,8 @@
 --   render   smooth pale render, a coloured panel beside each window, glass balconies
 --   timber   render and boarding by turns, balconies of flat bars
 --   brick    brick walls, black windows, balconies of thin uprights
--- `balcony`: this bay has one: its window is a pair of glass doors (`sill` near the floor). A tall window without a balcony
--- gets a rail across it. A balcony bay is kept under 700 triangles.
+-- `opens`: the opening is a pair of glass doors; `balcony`: the depth of the balcony they open onto (0: a roof is there), its
+-- ends `balcony_side` in from the bay's. A door people use (`leaf` false) is hung, not drawn. Under 700 triangles a bay.
 local F = require "facade_shapes"
 local a = args or {}
 local w, h = a.w or 3.5, a.h or 3.2
@@ -13,6 +13,7 @@ local kind, full = a.kind or "window", a.full ~= false
 local style, wallMat = a.style or "render", a.wall or "stucco"
 local WALL, STONE = a.color or { 0.8, 0.78, 0.74 }, a.trim or { 0.6, 0.6, 0.6 }
 local look = a.look or 0
+local DEEP, SIDE = a.balcony or 0, a.balcony_side or 0.35
 local tone = math.floor(look / 4) % 5
 local S, shade = F.maker(), F.shade
 local o = { w = w, h = h, x0 = a.x0 or 0.75, x1 = a.x1 or (w - 0.75), sill = a.sill or 0.8, head = a.head or 2.6, rise = 0,
@@ -42,7 +43,7 @@ if not full then
   if doorish then o.sill = 0 end
   B.wall(wallMat, WALL, flat)
   if kind == "window" then strip() end
-  if a.balcony then S.slab("concrete", 0.35, w - 0.35, -0.12, 0.06, 0, 1.3, STONE) end
+  if DEEP > 0 then S.slab("concrete", SIDE, w - SIDE, -0.12, 0.06, 0, DEEP, STONE) end
   return S.model()
 end
 if kind == "blank" then S.quad(wallMat, { 0, 0, 0 }, { w, 0, 0 }, { w, h, 0 }, { 0, h, 0 }, { 0, 0, 1 }, WALL); return S.model() end
@@ -60,13 +61,15 @@ end
 B.wall(wallMat, WALL, flat)
 B.reveals(style == "brick" and wallMat or "detail", style == "brick" and shade(WALL, 0.86) or METAL, flat, w / 2, -1e6, inset)
 strip()
+if not a.opens or a.leaf then
 -- the window: two lights, a slim frame, a metal sill
 local zb, zf, f, cx = -inset, -inset * 0.4, 0.055, (x0 + x1) / 2
 bar("detail", x0, x0 + f, sill, head, zb, zf, METAL); bar("detail", x1 - f, x1, sill, head, zb, zf, METAL)
 bar("detail", x0 + f, x1 - f, sill, sill + f, zb, zf, METAL, true); bar("detail", x0 + f, x1 - f, head - f, head, zb, zf, METAL, true)
 bar("detail", cx - 0.04, cx + 0.04, sill + f, head - f, zb, zf, METAL)
+end
 if style == "brick" then bar("concrete", x0 - 0.10, x1 + 0.10, head, head + 0.20, 0, 0.03, STONE) end
-if sill > 0.4 then bar("detail", x0 - 0.04, x1 + 0.04, sill - 0.05, sill, zb, 0.06, METAL) end
+if not a.opens then bar("detail", x0 - 0.04, x1 + 0.04, sill - 0.05, sill, -inset, 0.06, METAL) end
 
 -- A RAILING along the points { {x, z}, ... } from y0 up: glass in a rail, flat bars, or thin uprights
 local function railing(pts, y0)
@@ -101,12 +104,10 @@ local function railing(pts, y0)
     end
   end
 end
-if a.balcony then
-  local l, r, out = 0.35, w - 0.35, 1.30
+if DEEP > 0 then
+  local l, r, out = SIDE, w - SIDE, DEEP
   S.slab("concrete", l, r, -0.12, 0.06, 0, out, STONE)
   S.quad("wood", { l + 0.03, 0.064, 0 }, { r - 0.03, 0.064, 0 }, { r - 0.03, 0.064, out - 0.03 }, { l + 0.03, 0.064, out - 0.03 }, { 0, 1, 0 }, shade(WOOD, 0.9))
   railing({ { l + 0.05, 0 }, { l + 0.05, out - 0.05 }, { r - 0.05, out - 0.05 }, { r - 0.05, 0 } }, 0.06)
-elseif sill < 0.4 and (a.storey or 1) > 0 then
-  railing({ { x0 + 0.02, 0.05 }, { x1 - 0.02, 0.05 } }, sill)
 end
 return S.model()

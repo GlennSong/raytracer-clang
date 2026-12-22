@@ -55,7 +55,8 @@
 #include "procgen/city/trades.h"     // one place per shop unit, of its trade (storefronts stage 1)
 #include "procgen/city/shop_signs.h"  // ...its name on its fascia (stage 2)
 #include "procgen/city/shape_grammar.h"   // shopFrontsOf
-#include "procgen/city/building_collider.h"  // prism + door notches (ADR-0080)
+#include "procgen/city/building_collider.h"
+#include "procgen/city/building_uses.h"  // prism + door notches (ADR-0080)
 #include "procgen/city/core_plan.h"          // coreReachesRoof / coreRoofHoles (the roof exit)
 #include "procgen/city/building_records.h"   // CityBuildings runtime records (ADR-0080)
 #include "procgen/city/roads/road_entity.h"
@@ -7162,6 +7163,9 @@ bool LevelLoader::load(const std::string& path,
                     // stays drawn; TECH_DEBT: the lot pass should re-pick
                     // the entrance edge instead).
                     std::vector<engine::BuildingUnit> units = lb.units;
+                    // (the baked lots do not hold a unit's use nor its facade kit: found once here, for its collider, its
+                    // record and all that read them)
+                    for (engine::BuildingUnit& u : units) engine::applyFloorUse(u.params, u.recipe.empty() ? lb.recipe : u.recipe, lb.type);
                     for (engine::BuildingUnit& u : units) {
                         if (!u.enterable) continue;
                         bool clear = true;
@@ -7229,11 +7233,16 @@ bool LevelLoader::load(const std::string& path,
                                                              u.params, u.baseY, lb.groundY, doorCuts, deckHoles,
                                                              roofHoles);
                     }
-                    if (!garage && !tiered)
-                    engine::appendBuildingPrism(
-                        buildingsMc.vertices, buildingsMc.indices, lb.plan,
-                        base, top, lb.baseY + 0.05, doorCuts,
-                        lb.baseY - lb.groundY);
+                    if (!garage && !tiered) {
+                        std::vector<engine::WallCut> cuts;   // (under a pitched roof: the balcony doors)
+                        for (const engine::BuildingUnit& u : units)
+                            if (u.params.balconies)
+                                for (const engine::WallCut& c : engine::balconyCuts(lb.plan, engine::balconyDoors(u.plan, u.params, u.baseY))) cuts.push_back(c);
+                        engine::appendBuildingPrism(
+                            buildingsMc.vertices, buildingsMc.indices, lb.plan,
+                            base, top, lb.baseY + 0.05, doorCuts,
+                            lb.baseY - lb.groundY, {}, cuts.empty() ? nullptr : &cuts);
+                    }
                     // A HOUSE'S GARAGE (ADR-0731): a unit outside the lot's plan, its own prism at its own height, its bay
                     // the gap a car drives in by
                     for (const engine::BuildingUnit& u : units)

@@ -63,7 +63,7 @@ void BuildingInteriorSystem::fixedUpdate(FrameContext& ctx) {
         });
     if (!found) return;
     step(ctx.world, &physics_->physicsWorld(), ctx.assets, &ctx.renderer,
-         player);
+         player, &ctx.view.camera.position);
 
     // Room lights (ADR-0080, ADR-0365), published on the light board for LightSystem's rooms pool: every resident's
     // ceiling fittings, each a light of its fitting's kind kept to its own room's box, floor to ceiling (the walls and
@@ -121,7 +121,7 @@ void BuildingInteriorSystem::fixedUpdate(FrameContext& ctx) {
 
 void BuildingInteriorSystem::step(World& world, PhysicsWorld* phys,
                                   AssetManager& assets, Renderer* renderer,
-                                  const Vec3& player) {
+                                  const Vec3& player, const Vec3* camera) {
     ++stepCount_;
     const CityBuildings* cb = nullptr;
     world.each<CityBuildings>(
@@ -137,6 +137,8 @@ void BuildingInteriorSystem::step(World& world, PhysicsWorld* phys,
             for (const auto& kv : resident_) keys.push_back(kv.first);
             for (std::size_t key : keys) release(world, phys, key);
         }
+        openAllDoors(world, assets);
+        balconies_.clear();
         if (!freeQueue_.empty() && stepCount_ - lastFree_ >= FREE_EVERY) {
             assets.releaseMesh(freeQueue_.back());
             freeQueue_.pop_back();
@@ -194,6 +196,17 @@ void BuildingInteriorSystem::step(World& world, PhysicsWorld* phys,
                 const Vec2 toP = xz - (ld.a + ld.b) * 0.5;
                 const Real feet = player.y - 0.7;
                 if (toP.length() < APPROACH_M + ld.len && dot(toP, ld.n) > 0 && feet > ld.y0 - 1.0 && feet < ld.y0 + ld.h) {
+                    approaching = true;
+                    aloft.push_back(key);
+                    break;
+                }
+            }
+        // ...or a BALCONY's doors, stood on that balcony (or on the roof they open onto)
+        if (!inside && !approaching && r->params.balconies)
+            for (const BalconyDoor& d : balconiesOf(*r, key)) {
+                const Vec2 toP = xz - (d.a + d.b) * 0.5;
+                const Real feet = player.y - 0.7;
+                if (toP.length() < APPROACH_M && dot(toP, d.n) > 0 && feet > d.y0 - 1.0 && feet < d.y0 + d.h) {
                     approaching = true;
                     aloft.push_back(key);
                     break;
@@ -263,6 +276,8 @@ void BuildingInteriorSystem::step(World& world, PhysicsWorld* phys,
         build(world, phys, assets, renderer, cb->records[key], key, k0, k1);
         builtThisStep = true;
     }
+
+    shutDoors(world, assets, *cb, camera != nullptr ? Vec2(camera->x, camera->z) : xz);
 
     // Release: resident, not desired, and beyond RELEASE_M from every door
     // (hysteresis — desired only reaches APPROACH_M).
@@ -337,6 +352,7 @@ void BuildingInteriorSystem::readDoors(const std::string& file) {
     auto choice = [&](const nlohmann::json& row, DoorChoice base) {
         names(row, "front", base.front); names(row, "back", base.back);
         names(row, "inside", base.inside); names(row, "inside_glass", base.insideGlass);
+        names(row, "balcony", base.balcony);
         return base;
     };
     if (list.contains("default")) doorDefault_ = choice(list["default"], DoorChoice());
@@ -347,7 +363,7 @@ void BuildingInteriorSystem::readDoors(const std::string& file) {
         for (nlohmann::json::const_iterator it = list["recipes"].begin(); it != list["recipes"].end(); ++it) {
             DoorChoice c;
             // a name of "-" marks a key the row did not state
-            c.front = c.back = c.inside = c.insideGlass = std::vector<std::string>{"-"};
+            c.front = c.back = c.inside = c.insideGlass = c.balcony = std::vector<std::string>{"-"};
             doorByRecipe_[it.key()] = choice(it.value(), c);
         }
     LOG_INFO << "[interior] doors '" << file << "': " << doorByType_.size() << " kinds of building, " << doorByRecipe_.size() << " recipes";
@@ -676,6 +692,12 @@ void BuildingInteriorSystem::build(World& world, PhysicsWorld* phys,
             const Vec2 foot = d.foot - d.normal * (inset * Real(0.5));   // in the middle of the wall's depth
             if (standDoor(world, res.holder, name, Vec3(foot.x, r.baseY + 0.05, foot.y), d.normal, d.width, d.height - Real(0.05))) ++hung;
         }
+        if (const std::string name = one(&DoorChoice::balcony); !name.empty())
+            for (const BalconyDoor& d : balconiesOf(r, key)) {
+                if (d.storey < k0 || (k1 >= 0 && d.storey >= k1)) continue;
+                const Vec2 m = (d.a + d.b) * 0.5 - d.n * r.params.windowInset;
+                if (standDoor(world, res.holder, name, Vec3(m.x, d.y0 + 0.06, m.y), d.n, (d.b - d.a).length(), d.h - Real(0.06))) ++hung;
+            }
         for (const Doorway& w : bm.doorways) {
             const std::string name = one(w.glass ? &DoorChoice::insideGlass : &DoorChoice::inside);
             if (name.empty()) continue;
@@ -779,12 +801,103 @@ void BuildingInteriorSystem::release(World& world, PhysicsWorld* phys,
              << " freeQueue=" << freeQueue_.size();
 }
 
+const std::vector<BalconyDoor>& BuildingInteriorSystem::balconiesOf(const BuildingRecord& r, std::size_t key) {
+    const std::unordered_map<std::size_t, std::vector<BalconyDoor>>::const_iterator it = balconies_.find(key);
+    if (it != balconies_.end()) return it->second;
+    return balconies_.emplace(key, r.params.balconies ? balconyDoors(r.plan, r.params, r.baseY) : std::vector<BalconyDoor>{}).first->second;
+}
+
+std::vector<BuildingInteriorSystem::Shut> BuildingInteriorSystem::doorsShutIn(const BuildingRecord& r, std::size_t key) {
+    std::vector<Shut> out;
+    auto add = [&](const Vec3& at, const Vec2& n, Real w, Real h, int part) {
+        Transform t;
+        t.position = at;
+        t.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(n.x, n.y));
+        t.scale = Vec3(w / kClosedDoorW, h / kClosedDoorH, 1);
+        out.push_back({t.matrix(), part});
+    };
+    const Real inset = outsideWallDepth(r.params) * 0.5;
+    for (const DoorSpec& d : r.doors) {
+        if (d.open) continue;
+        const Vec2 foot = d.foot - d.normal * inset;
+        const bool glazed = r.type != "home" && !d.back;
+        add(Vec3(foot.x, r.baseY + 0.05, foot.y), d.normal, d.width, d.height - Real(0.05), static_cast<int>(glazed ? PartId::Glass : PartId::Door));
+    }
+    for (const BalconyDoor& d : balconiesOf(r, key)) {
+        const Vec2 m = (d.a + d.b) * 0.5 - d.n * r.params.windowInset;
+        const Vec3 at(m.x, d.y0, m.y);
+        add(at, d.n, (d.b - d.a).length(), d.h, static_cast<int>(litAtNight(at) ? PartId::GlassLit : PartId::Glass));
+    }
+    return out;
+}
+
+void BuildingInteriorSystem::shutDoors(World& world, AssetManager& assets, const CityBuildings& city, const Vec2& at) {
+    // which buildings: looked at now and then, and at once when one's rooms have come or gone
+    bool changed = false;
+    for (const std::pair<const std::size_t, Resident>& kv : resident_) changed = shut_.erase(kv.first) > 0 || changed;
+    if (!changed && stepCount_ % 10 != 1) return;
+    std::vector<const BuildingRecord*> near;
+    city.near(at, SHUT_M, near);
+    std::vector<std::size_t> keys;   // (in order)
+    for (const BuildingRecord* r : near)
+        if (r->params.openDoorway && r->plan.size() >= 3) keys.push_back(static_cast<std::size_t>(r - city.records.data()));
+    for (std::map<std::size_t, std::vector<Shut>>::iterator it = shut_.begin(); it != shut_.end();) {
+        if (std::binary_search(keys.begin(), keys.end(), it->first)) { ++it; continue; }
+        it = shut_.erase(it);
+        changed = true;
+    }
+    int made = 0;
+    for (std::size_t key : keys) {
+        if (shut_.count(key) || resident_.count(key)) continue;
+        shut_[key] = doorsShutIn(city.records[key], key);
+        changed = true;
+        if (++made >= 24) break;
+    }
+    if (!changed) return;
+    if (shutGroups_.empty())
+        for (const RenderMesh& part : closedDoor().parts) {
+            if (part.indices.empty()) continue;
+            InstanceGroup g;
+            g.mesh = assets.acquireMesh(part);
+            g.material = materialFor(static_cast<PartId>(part.materialIndex), Vec3(1, 1, 1));
+            g.material.flags &= ~RenderMaterial::FLAG_EMISSIVE_VERTEX_TINT;   // (its light is the glow's own colour)
+            g.drawClass = DrawClass::Structure;
+            g.drawDistance = SHUT_M;
+            const Entity e = world.create();
+            world.add<InstanceGroup>(e, std::move(g));
+            if (part.materialIndex == static_cast<int>(PartId::GlassLit))   // (as the city's lit panes, without the room behind)
+                world.add<NightGlow>(e, NightGlow{Vec3(1.0, 0.72, 0.42) * 0.10, 1.0f, Vec3(1.0, 0.72, 0.42), -1.0f, lightGlowNits("window_pane")});
+            shutGroups_.push_back({part.materialIndex, e});
+        }
+    for (const std::pair<int, Entity>& pg : shutGroups_) {
+        InstanceGroup* g = world.get<InstanceGroup>(pg.second);
+        if (g == nullptr) continue;
+        g->transforms.clear();
+        for (const std::pair<const std::size_t, std::vector<Shut>>& kv : shut_)
+            for (const Shut& d : kv.second)
+                if (d.part == pg.first || pg.first == static_cast<int>(PartId::Detail)) g->transforms.push_back(d.at);
+        g->boundsCenter = Vec3(at.x, 0, at.y);
+        g->boundsRadius = SHUT_M + 400;   // (a building's far doors, and its height)
+    }
+}
+
+void BuildingInteriorSystem::openAllDoors(World& world, AssetManager& assets) {
+    for (const std::pair<int, Entity>& pg : shutGroups_) {
+        if (!world.alive(pg.second)) continue;
+        if (const InstanceGroup* g = world.get<InstanceGroup>(pg.second)) assets.releaseMesh(g->mesh);
+        world.destroy(pg.second);
+    }
+    shutGroups_.clear();
+    shut_.clear();
+}
+
 void BuildingInteriorSystem::onStop(FrameContext& ctx) {
     ctx.view.lights.channel(LightChannel::Rooms).clear();
     PhysicsWorld* phys = physics_ ? &physics_->physicsWorld() : nullptr;
     std::vector<std::size_t> keys;
     for (const auto& kv : resident_) keys.push_back(kv.first);
     for (std::size_t key : keys) release(ctx.world, phys, key);
+    openAllDoors(ctx.world, ctx.assets);
     for (MeshHandle mh : freeQueue_) ctx.assets.releaseMesh(mh);
     freeQueue_.clear();
 }

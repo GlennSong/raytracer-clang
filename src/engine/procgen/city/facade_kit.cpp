@@ -6,6 +6,7 @@
 #endif
 #include "../proc_model.h"
 
+#include <atomic>
 #include <nlohmann/json.hpp>
 
 #include <cmath>
@@ -75,7 +76,7 @@ KitBook readBook() {
         k.beam = j.value("beam", std::string());
         k.pier = j.value("pier", k.pier);
         k.sill = j.value("sill", k.sill);
-        k.balconySill = j.value("balcony_sill", k.balconySill);
+        k.balcony = j.value("balcony", k.balcony);
         k.headDrop = j.value("head_drop", k.headDrop);
         k.windowMax = j.value("window_max", k.windowMax);
         k.roundMax = j.value("round_max", k.roundMax);
@@ -168,11 +169,15 @@ KitFrame kitFrameOf(const Face& fr, Real xFromLeft) {
     return KitFrame{fr.at(fr.width - xFromLeft, 0), fr.h * -1.0, fr.v, fr.n};
 }
 
+static std::atomic<long> g_failed{0};
+long kitPiecesFailed() { return g_failed; }
+
 bool appendKitPiece(BuildingMesh& out, const std::string& recipe, const nlohmann::json& args, const KitFrame& at, bool indoors) {
 #ifdef RT_ENABLE_SCRIPTING
     std::string error;
     const std::shared_ptr<const ProcModel> model = obtainRecipeModel(recipe, args.dump(), std::string(), &error);
     if (!model) {
+        ++g_failed;
         static std::mutex m;
         static std::set<std::string> told;
         const std::lock_guard<std::mutex> lock(m);

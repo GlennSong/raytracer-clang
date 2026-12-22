@@ -4,6 +4,7 @@
 #include "../../mesh_builder.h"   // triangulate
 #include "shape_grammar.h"   // colliderTiers
 #include <algorithm>
+#include <cmath>
 
 namespace engine {
 
@@ -16,6 +17,29 @@ void planCap(std::vector<Vec3>& V, std::vector<uint32_t>& I, const Poly2& plan, 
     for (const Poly2& hole : holes) for (const Vec2& q : hole) V.push_back(Vec3(q.x, y, q.y));
     for (const std::array<int, 3>& tri : MeshBuilder::triangulate(plan, holes))
         I.insert(I.end(), {s + static_cast<uint32_t>(tri[0]), s + static_cast<uint32_t>(tri[1]), s + static_cast<uint32_t>(tri[2])});
+}
+// A wall from `a` along `u` for `len`, `y0` to `y1`, with holes in it, any of them above another.
+struct WallHole { Real t0, t1, y0, y1; };
+template <class Quad>
+void wallRound(const Quad& quad, const Vec2& a, const Vec2& u, Real len, Real y0, Real y1, const std::vector<WallHole>& holes) {
+    std::vector<Real> ts{0, len};
+    for (const WallHole& h : holes)
+        for (const Real t : {h.t0, h.t1})
+            if (t > 0 && t < len) ts.push_back(t);
+    std::sort(ts.begin(), ts.end());
+    for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
+        if (ts[i + 1] - ts[i] < 1e-6) continue;
+        const Real mid = (ts[i] + ts[i + 1]) * 0.5;
+        std::vector<std::pair<Real, Real>> open;
+        for (const WallHole& h : holes) if (h.t0 < mid && h.t1 > mid) open.push_back({h.y0, h.y1});
+        std::sort(open.begin(), open.end());
+        Real y = y0;
+        for (const std::pair<Real, Real>& o : open) {
+            quad(a + u * ts[i], a + u * ts[i + 1], y, std::min(y1, o.first));
+            y = std::max(y, o.second);
+        }
+        quad(a + u * ts[i], a + u * ts[i + 1], y, y1);
+    }
 }
 }  // namespace
 
@@ -42,8 +66,7 @@ void appendBuildingPrism(std::vector<Vec3>& V, std::vector<uint32_t>& I,
         const Vec2 u = d * (1.0 / len);
         // Doors on this edge: the foot's nearest projection within 0.3 m -- and the LINK DOORWAYS above the ground
         // (cells.h, ADR-0179), each a hole from its storey's floor (`sill`) to its head.
-        struct Span { Real t0, t1, sill, head; };
-        std::vector<Span> spans;
+        std::vector<WallHole> spans;
         for (const DoorSpec& ds : doors) {
             const Real t = dot(ds.foot - a, u);
             if (t < -0.3 || t > len + 0.3) continue;
@@ -61,17 +84,7 @@ void appendBuildingPrism(std::vector<Vec3>& V, std::vector<uint32_t>& I,
                 spans.push_back({std::max(Real(0), std::min(t0, t1)), std::min(len, std::max(t0, t1)),
                                  std::max(base, c.y0), std::min(top, c.y1)});
             }
-        std::sort(spans.begin(), spans.end(),
-                  [](const Span& x, const Span& y) { return x.t0 < y.t0; });
-        Real cur = 0;
-        for (const Span& sp : spans) {
-            if (sp.t0 > cur)
-                quad(a + u * cur, a + u * sp.t0, base, top);  // wall before it
-            quad(a + u * sp.t0, a + u * sp.t1, base, sp.sill);  // plinth face (a link door: the wall under its sill)
-            quad(a + u * sp.t0, a + u * sp.t1, sp.head, top);  // lintel + above
-            cur = std::max(cur, sp.t1);
-        }
-        if (cur < len) quad(a + u * cur, a + u * len, base, top);
+        wallRound(quad, a, u, len, base, top, spans);
     }
     // Roof cap (as before) and the FLOOR CAP (the missing collider: the
     // drawn Ground slab had no physics, so anything inside stood on the
@@ -100,6 +113,22 @@ void appendBuildingPrism(std::vector<Vec3>& V, std::vector<uint32_t>& I,
     }
 }
 
+std::vector<WallCut> balconyCuts(const Poly2& walls, const std::vector<BalconyDoor>& doors) {
+    std::vector<WallCut> cuts;
+    for (const BalconyDoor& d : doors)
+        for (std::size_t e = 0; e < walls.size(); ++e) {
+            const Vec2 a = walls[e], w = walls[(e + 1) % walls.size()] - a;
+            const Real len = w.length();
+            if (len < 1e-6) continue;
+            const Vec2 u = w * (1.0 / len), m = (d.a + d.b) * 0.5 - a;
+            if (std::fabs(dot(m, d.n)) > 0.05 || std::fabs(dot(u, d.n)) > 0.01 || dot(m, u) < 0 || dot(m, u) > len) continue;
+            cuts.push_back(d.cut());
+            cuts.back().edge = e;
+            break;
+        }
+    return cuts;
+}
+
 bool appendBuildingTiers(std::vector<Vec3>& V, std::vector<uint32_t>& I, const Poly2& plan,
                          const BuildingParams& params, Real baseY, Real groundY,
                          const std::vector<DoorSpec>& doors, const std::vector<Poly2>& deckHoles,
@@ -115,6 +144,13 @@ bool appendBuildingTiers(std::vector<Vec3>& V, std::vector<uint32_t>& I, const P
         V.push_back(Vec3(a.x, y1, a.y));
         I.insert(I.end(), {s, s + 1, s + 2, s, s + 2, s + 3});
     };
+    // the cuts in one tier's walls: its links and wide openings, and the balcony doors that stand on one of its edges
+    const std::vector<BalconyDoor> balconies = balconyDoors(plan, params, baseY);
+    auto cutsOf = [&](const Poly2& tier) {
+        std::vector<WallCut> cuts = wallCuts(tier, params, baseY);
+        for (const WallCut& c : balconyCuts(tier, balconies)) cuts.push_back(c);
+        return cuts;
+    };
     for (std::size_t t = 0; t < tiers.size(); ++t) {
         const ColliderTier& ct = tiers[t];
         const bool last = t + 1 == tiers.size();
@@ -123,7 +159,7 @@ bool appendBuildingTiers(std::vector<Vec3>& V, std::vector<uint32_t>& I, const P
         if (t == 0) {
             // The ground tier: the prism as before -- door notches, floor cap, threshold steps -- capped at ITS deck;
             // the link doorways on it (a one-tier tower's bridge door) cut like the doors, at their storey.
-            const std::vector<WallCut> cuts0 = wallCuts(ct.plan, params, baseY);
+            const std::vector<WallCut> cuts0 = cutsOf(ct.plan);
             appendBuildingPrism(V, I, ct.plan, baseY - 0.5, baseY + ct.y1, baseY + 0.05, doors,
                                 baseY - groundY, holes, cuts0.empty() ? nullptr : &cuts0);
         } else {
@@ -133,7 +169,7 @@ bool appendBuildingTiers(std::vector<Vec3>& V, std::vector<uint32_t>& I, const P
             const bool ruled = !ct.deck && !last && tiers[t + 1].plan.size() == ct.plan.size();
             // THE CUTS (shape_grammar.h wallCuts; ADR-0179 link doorways, ADR-0180 wide openings) on an edge within
             // this tier: the wall in pieces round each -- either side full height, the sill below it, the header over.
-            const std::vector<WallCut> cuts = ruled ? std::vector<WallCut>{} : wallCuts(ct.plan, params, baseY);
+            const std::vector<WallCut> cuts = ruled ? std::vector<WallCut>{} : cutsOf(ct.plan);
             for (std::size_t i = 0; i < ct.plan.size(); ++i) {
                 if (!ruled) {
                     const Vec2 a = ct.plan[i], b = ct.plan[(i + 1) % ct.plan.size()];
@@ -142,22 +178,13 @@ bool appendBuildingTiers(std::vector<Vec3>& V, std::vector<uint32_t>& I, const P
                     const Real len = d.length();
                     if (len < 1e-6) continue;
                     const Vec2 u = d * (1.0 / len);
-                    struct Span { Real t0, t1, sill, head; };
-                    std::vector<Span> spans;
+                    std::vector<WallHole> spans;
                     for (const WallCut& c : cuts) {
                         if (c.edge != i || c.y1 <= y0 || c.y0 >= y1) continue;
                         const Real t0 = dot(c.a - a, u), t1 = dot(c.b - a, u);
                         spans.push_back({std::max(Real(0), std::min(t0, t1)), std::min(len, std::max(t0, t1)), std::max(y0, c.y0), std::min(y1, c.y1)});
                     }
-                    std::sort(spans.begin(), spans.end(), [](const Span& x, const Span& y) { return x.t0 < y.t0; });
-                    Real cur = 0;
-                    for (const Span& sp : spans) {
-                        if (sp.t0 > cur) quad(a + u * cur, a + u * sp.t0, y0, y1);
-                        quad(a + u * sp.t0, a + u * sp.t1, y0, sp.sill);
-                        quad(a + u * sp.t0, a + u * sp.t1, sp.head, y1);
-                        cur = std::max(cur, sp.t1);
-                    }
-                    if (cur < len) quad(a + u * cur, a + u * len, y0, y1);
+                    wallRound(quad, a, u, len, y0, y1, spans);
                     continue;
                 }
                 const Poly2& up = tiers[t + 1].plan;

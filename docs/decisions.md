@@ -34075,3 +34075,31 @@ through as a ragged dark strip. A kit building's ledge is of its own wall.
 
 **Cost.** At most 6300 triangles a storey close up for offices and flats. **Owed:** nobody can walk on the balconies yet: they
 have no collision, and the glass doors do not open.
+
+## ADR-0778 — Every building with balconies opens, and you can walk out onto them
+
+**Why.** Glenn, 2026-12-22: "There are some buildings with balconies that you can't enter for some reason. Why is that? And can
+you fix them so you can enter them and go to the rooms and out onto the balcony." A building got a real front door only if it
+had three upper storeys or fewer, a lift core that fits, or a shop on the ground floor. A tall narrow condo has none of these,
+so its door was painted on. Its balconies had no floor or railing you could touch (owed since ADR-0777).
+
+**Which buildings open.** Also any whose plain stair climbs to the top storey (`stairReachesTop`). In ci_town 200 of 205
+buildings open, up from 185.
+
+**A balcony is a doorway.** `balcony` in facade_kits.lua (its depth; it replaces `balcony_sill`) makes the wide street windows
+of the upper storeys openings down to the floor. `balconyDoors` is the one list of them. The room walls, the outside collider,
+the furniture and the doors all read it, and `balconyCollider` gives the floor and railings. A window onto a setback's roof is
+a door too, with no balcony.
+
+**Doors seen from outside.** A building's rooms exist only while the player is near. Until then its doorways were holes you
+could see through, street doors included. `BuildingInteriorSystem::shutDoors` draws a plain closed door in each, for every
+building within 320 m of the camera, as four instanced groups. When the rooms arrive the real doors take over.
+
+**The kit is found once.** The baked lots do not hold a building's facade kit, so the loader now works it out once
+(`applyFloorUse`) for the collider, the record and everything after. Without it a real town had no balcony doors at all,
+though every unit test passed.
+
+**The rooms.** A narrow condo was planned as the bedroom floors of a house: beds and a bath, no living room, and the bath at
+the street end behind the balcony. Now each storey of a small block of flats is a whole flat. The living room looks onto
+the street, the bath is furthest from it, and the front door opens into the hall or the living room (houses too). **Owed:** in wide condos about 2 balconies in 100 still
+open off a bathroom (#443).

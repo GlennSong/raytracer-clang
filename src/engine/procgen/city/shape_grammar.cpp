@@ -891,6 +891,7 @@ struct BayOpening {
                               // sill..head box is the arch's bounding box.
     bool entrance = false;    // this opening is the door
     bool shopDoor = false;    // ...a SHOP's own street door (buildings: shops), not the building's entrance
+    bool balcony = false;     // a pair of glass doors onto a balcony (balconyDoors)
     bool backDoor = false;    // ...the building's rear service door (FacadeMode::Rear)
 };
 // A SHOP on a storefront face (Glenn, 2026-10-01: "I'm still waiting to see these small shops"): bays b0..b1
@@ -961,16 +962,15 @@ static FacadeLayout facadeLayout(const Face& fr, FacadeMode mode,
         }
         margin = (bw - winW) * 0.5;
     }
+    bool balconied = false;   // (this face's windows are doors onto balconies)
     // A FACADE KIT states its own openings (facade_kits.lua): one wide window between two piers, a shopfront pier to pier
     if (const FacadeKit* kit = facadeKit(p.facadeKit); kit != nullptr && mode != FacadeMode::Solid) {
         const Real pier = L.retailish ? kit->shopPier : kit->pier;
         margin = std::min(pier, bw * 0.6) * 0.5;
         if (!L.retailish && p.window.head == OpeningStyle::Head::Round) margin = std::max(margin, (bw - kit->roundMax) * 0.5);
-        if (!L.retailish) {
-            const bool onto = kit->balconySill > 0 && p.balconies && fr.n.x * p.faceDir.x + fr.n.z * p.faceDir.z > 0.3;
-            sill = onto ? kit->balconySill : kit->sill;
-        }
-        if (!L.retailish) { head = std::min(fh - kit->headDrop, kit->sill + kit->windowMax); }
+        balconied = kit->balcony > 0 && p.balconies && fr.upper && mode == FacadeMode::Residential &&
+                    fr.n.x * p.faceDir.x + fr.n.z * p.faceDir.z > 0.3;
+        if (!L.retailish) { sill = kit->sill; head = std::min(fh - kit->headDrop, kit->sill + kit->windowMax); }
     }
     if (head <= sill) { head = fh * 0.75; sill = fh * 0.2; }
 
@@ -1053,7 +1053,8 @@ static FacadeLayout facadeLayout(const Face& fr, FacadeMode mode,
             o.wx0 = o.x0 + (first ? outer : 0.08);
             o.wx1 = o.x1 - (last ? outer : 0.08);
         }
-        o.sill = o.entrance ? 0.0 : sill;
+        o.balcony = balconied && !o.entrance && o.wx1 - o.wx0 >= 1.0;
+        o.sill = o.entrance || o.balcony ? 0.0 : sill;
         o.head = o.entrance ? std::min(human::DOOR_HEIGHT, fh - 0.3) : head;
         if (o.entrance) {
             Real dw = std::min(human::DOOR_WIDTH, bw - 0.4);
@@ -1069,6 +1070,7 @@ static FacadeLayout facadeLayout(const Face& fr, FacadeMode mode,
         if (!o.entrance && (blind || fr.width < 1.2 || o.wx1 - o.wx0 < 0.55 || p.bigBox || stairDoor || partyDoor)) {
             const Real mid = (o.x0 + o.x1) * 0.5;
             o.wx0 = o.wx1 = mid;
+            o.balcony = false;
             o.sill = o.head = fh * 0.5;
             o.rise = 0;
             L.open.push_back(o);
@@ -1338,6 +1340,7 @@ static Face groundFace(const Poly2& plan, const BuildingParams& params, std::siz
 }
 static Face upperFace(const Poly2& plan, const StairRun* on, std::size_t e, Real y, Real h) {
     Face fr = Face::ofEdge(plan, e, y, h);
+    fr.upper = true;
     if (on != nullptr && on->sides == plan.size() && on->il.edge == e) blindAtStair(fr, on->il);
     return fr;
 }
@@ -1571,7 +1574,7 @@ void emitInnerWallRect(BuildingMesh& out, const Face& fr,
             const std::size_t pv0 = pane.vertices.size();
             const Vec3 pcol = lit ? litPaneColour(glassGrey(), fr.at(o.wx0, o.sill), curtainWall)
                                   : glassGrey();
-            q(pane, o.wx0, o.sill, o.wx1, narc > 0 ? ysp : o.head, pcol, in + fr.n * 0.02);
+            if (!o.balcony) q(pane, o.wx0, o.sill, o.wx1, narc > 0 ? ysp : o.head, pcol, in + fr.n * 0.02);   // (a balcony's doors are hung, not drawn)
             if (narc > 0) {
                 const Vec3 off = in + fr.n * 0.02;
                 const Vec3 S = fr.at(arcC.x, ysp) + off;
@@ -5456,7 +5459,7 @@ std::vector<WallOpening> storeyOpenings(const Poly2& splan, const BuildingParams
                                            : facadeLayout(fr, upMode, upperP);
         for (const BayOpening& o : L.open) {
             if (!o.entrance && o.head - o.sill < 1e-3) continue;   // a blank bay: wall
-            out.push_back({at(o.wx0), at(o.wx1), o.sill, o.head, o.entrance});
+            out.push_back({at(o.wx0), at(o.wx1), o.sill, o.head, o.entrance || o.balcony});
         }
     }
     // A VEHICLE-BAY front's ground floor is its bays (emitBayFront), not the facade layout's: each a door to keep clear
@@ -5779,7 +5782,8 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
     // bridge's door).
     if (colliderOut) {
         const Real inset = interiorInset(params);
-        const std::vector<WallCut> cuts = wallCuts(plan, params, baseY);
+        std::vector<WallCut> cuts = wallCuts(plan, params, baseY);
+        for (const BalconyDoor& bd : balconyDoors(plan, params, baseY)) cuts.push_back(bd.cut());
         for (int ki = kA; ki < kB; ++ki) {
             const std::size_t k = static_cast<std::size_t>(ki);
             const StoreyPlan& spk = storeys[k];
@@ -6841,6 +6845,13 @@ bool garageWaysOf(const Poly2& plan, const BuildingParams& params, Real baseY, V
     return true;
 }
 
+// How far a balcony keeps from each side of its bay.
+static constexpr Real kBalconySide = 0.35;
+// The storey below runs on in front of this opening (a setback): it opens onto that roof, and needs no balcony.
+static bool ontoDeck(const Poly2* below, const Face& fr, const BayOpening& o) {
+    const Vec3 q = fr.at((o.wx0 + o.wx1) * 0.5, 0) + fr.n * 0.7;
+    return below != nullptr && pointInPolygon(*below, Vec2(q.x, q.z));
+}
 // ONE FACE OF ONE STOREY IN A FACADE KIT (facade_kit.h): the layout's bays, each the kit's piece at its exact size. The
 // grammar keeps what the rest of the engine reads: the panes (lit at night, a room behind them) and the door's place.
 static void emitKitFace(BuildingMesh& out, const Face& fr, FacadeMode mode, const BuildingParams& p, const FacadeKit& kit,
@@ -6862,7 +6873,7 @@ static void emitKitFace(BuildingMesh& out, const Face& fr, FacadeMode mode, cons
                                {"rise", kitMm(o.rise)}, {"inset", kitMm(p.windowInset)}, {"depth", kitMm(interiorInset(p))},
                                {"quoins", p.quoins},
                                {"leaf", !p.openDoorway}, {"front", fr.n.x * p.faceDir.x + fr.n.z * p.faceDir.z > 0.5}, {"retail", L.retailish},
-                               {"balcony", p.balconies && ks.storey >= 2 && kind == std::string("window") && fr.n.x * p.faceDir.x + fr.n.z * p.faceDir.z > 0.3},
+                               {"opens", o.balcony}, {"balcony", o.balcony && !ontoDeck(ks.below, fr, o) ? kitMm(kit.balcony) : 0}, {"balcony_side", kitMm(kBalconySide)},
                                {"storey", kit.byStorey ? ks.storey : std::min(ks.storey, 1)}, {"storeys", kit.byStorey ? ks.storeys : 2}, {"full", ks.full},
                                {"left_end", leftEnd}, {"right_end", rightEnd},
                                {"left", kitMm(leftEnd ? ks.mitreLeft : 0)}, {"right", kitMm(rightEnd ? ks.mitreRight : 0)},
@@ -6874,6 +6885,7 @@ static void emitKitFace(BuildingMesh& out, const Face& fr, FacadeMode mode, cons
                                     o.shopDoor ? "shopdoor" : o.backDoor ? "backdoor" : "entrance", o.wx1 - o.wx0, o.head});
             continue;
         }
+        if (o.balcony && ks.full && p.openDoorway) continue;   // (its doors are hung: closedDoors, or a prefab's once its rooms are there)
         const bool lit = litWindow(fr.at(o.wx0, o.sill));
         RenderMesh& pane = lit ? glassLit : glass;
         const std::size_t v0 = pane.vertices.size();
@@ -7443,6 +7455,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
             }
             if (kit != nullptr && !params.curtainWall) {
                 KitStorey ks{i + 1, params.floors + 1, 0, 0, full, false};
+                ks.below = &storeys[static_cast<std::size_t>(i)].plan;
                 kitMitres(cur, e, ks.mitreLeft, ks.mitreRight);
                 emitKitFace(out, wallFace(e), FacadeMode::Residential, upper, *kit, wallColor, ks);
                 continue;
@@ -7841,6 +7854,91 @@ std::vector<std::pair<Vec2, Vec2>> vehicleBayDoors(const Poly2& planIn, const Bu
     }
     return doors;
 }
+
+bool stairReachesTop(const Poly2& planIn, const BuildingParams& params) {
+    Poly2 plan = planIn;
+    if (plan.size() < 3) return false;
+    ensureCCW(plan);
+    const std::vector<StoreyPlan> storeys = storeyPlans(plan, params);
+    const std::vector<StairRun> runs = stairRuns(plan, params, entranceEdgeFor(plan, params), storeys);
+    return !runs.empty() && runs.back().k1 + 1 >= static_cast<int>(storeys.size());
+}
+
+std::vector<BalconyDoor> balconyDoors(const Poly2& planIn, const BuildingParams& params, Real baseY) {
+    std::vector<BalconyDoor> out;
+    const FacadeKit* kit = facadeKit(params.facadeKit);
+    if (kit == nullptr || kit->balcony <= 0 || !params.balconies || params.curtainWall || params.solidFacade || !params.openDoorway || planIn.size() < 3) return out;
+    Poly2 plan = planIn;
+    ensureCCW(plan);
+    const std::vector<StoreyPlan> storeys = storeyPlans(plan, params);
+    const std::vector<StairRun> runs = stairRuns(plan, params, entranceEdgeFor(plan, params), storeys);
+    BuildingParams upper = params;
+    upper.pilasters = false;
+    for (std::size_t k = 1; k < storeys.size(); ++k) {
+        const int storey = static_cast<int>(k);
+        if (mechanicalStorey(params, storey)) continue;
+        for (std::size_t e = 0; e < storeys[k].plan.size(); ++e) {
+            if (partyEdge(storeys[k].plan, params, e, storey)) continue;
+            const Face fr = upperFace(storeys[k].plan, runOn(runs, storey), e, baseY + storeys[k].y0, storeys[k].h);
+            if (fr.width < 1e-6) continue;
+            auto at = [&](Real x) { const Vec3 q = fr.at(x, 0); return Vec2(q.x, q.z); };
+            for (const BayOpening& o : facadeLayout(fr, FacadeMode::Residential, upper).open) {
+                if (!o.balcony) continue;
+                BalconyDoor d;
+                d.storey = storey;
+                d.a = at(o.wx0);
+                d.b = at(o.wx1);
+                d.n = Vec2(fr.n.x, fr.n.z);
+                d.y0 = fr.bl.y;
+                d.h = o.head;
+                d.deep = ontoDeck(&storeys[k - 1].plan, fr, o) ? Real(0) : kit->balcony;
+                d.deck0 = at(o.x0 + kBalconySide);
+                d.deck1 = at(o.x1 - kBalconySide);
+                out.push_back(d);
+            }
+        }
+    }
+    return out;
+}
+
+RenderMesh balconyCollider(const Poly2& plan, const BuildingParams& params, Real baseY) {
+    RenderMesh col;
+    const Vec3 c(1, 1, 1);
+    for (const BalconyDoor& d : balconyDoors(plan, params, baseY)) {
+        if (d.deep <= 0) continue;
+        const Vec2 o = d.n * d.deep;
+        const Vec2 q[4] = {d.deck0, d.deck1, d.deck1 + o, d.deck0 + o};
+        auto p = [&](int i, Real y) { return Vec3(q[i].x, d.y0 + y, q[i].y); };
+        MeshBuilder::emitQuad(col, p(0, 0.06), p(1, 0.06), p(2, 0.06), p(3, 0.06), Vec3(0, 1, 0), c);
+        MeshBuilder::emitQuad(col, p(0, -0.12), p(1, -0.12), p(2, -0.12), p(3, -0.12), Vec3(0, -1, 0), c);
+        const Vec3 n(d.n.x, 0, d.n.y), u = normalize(p(1, 0) - p(0, 0));
+        MeshBuilder::emitQuad(col, p(3, -0.12), p(2, -0.12), p(2, 1.11), p(3, 1.11), n, c);   // (the railings, shut to the floor)
+        MeshBuilder::emitQuad(col, p(0, -0.12), p(3, -0.12), p(3, 1.11), p(0, 1.11), u * -1.0, c);
+        MeshBuilder::emitQuad(col, p(1, -0.12), p(2, -0.12), p(2, 1.11), p(1, 1.11), u, c);
+    }
+    return col;
+}
+
+BuildingMesh closedDoor() {
+    BuildingMesh out;
+    RenderMesh glass, glassLit, frame, leaf;
+    const Vec3 metal(0.09, 0.095, 0.10);
+    auto quad = [](RenderMesh& m, Real x0, Real x1, Real y0, Real y1, Real z, const Vec3& col) {
+        MeshBuilder::emitQuad(m, Vec3(x0, y0, z), Vec3(x1, y0, z), Vec3(x1, y1, z), Vec3(x0, y1, z), Vec3(0, 0, 1), col);
+    };
+    const Real w = kClosedDoorW * 0.5, h = kClosedDoorH, t = 0.07;
+    quad(glass, -w, w, 0, h, 0, glassGrey());
+    quad(glassLit, -w, w, 0, h, 0, glassGrey());
+    quad(leaf, -w, w, 0, h, 0, materialFor(PartId::Door, Vec3(1, 1, 1)).albedo);
+    for (const Real x : {-w, -t * 0.5, w - t}) quad(frame, x, x + t, 0, h, 0.02, metal);
+    for (const Real y : {Real(0), h - t}) quad(frame, -w, w, y, y + t, 0.021, metal);
+    appendGlassParts(out, glass, glassLit, false);
+    appendToPart(out, PartId::Detail, frame);
+    appendToPart(out, PartId::Door, leaf);
+    return out;
+}
+
+bool litAtNight(const Vec3& at) { return litWindow(at); }
 
 RenderMesh fireEscapeCollider(const Poly2& plan, const BuildingParams& params, Real baseY) {
     RenderMesh col;

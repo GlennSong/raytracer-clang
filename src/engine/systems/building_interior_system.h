@@ -48,11 +48,12 @@ public:
     // dependencies (no clock; renderer nullable — without it, surface maps
     // stay unbound and parts shade flat).
     void step(World& world, PhysicsWorld* phys, AssetManager& assets,
-              Renderer* renderer, const Vec3& player);
+              Renderer* renderer, const Vec3& player, const Vec3* camera = nullptr);   // (`camera`: where doors are seen from)
 
     std::size_t residentCount() const { return resident_.size(); }
 
     static constexpr double APPROACH_M = 6.0;   // build when this near a door
+    static constexpr double SHUT_M = 320.0;   // (past the distance full facades are drawn to)
     static constexpr double RELEASE_M = 40.0;   // free when this far from all
     static constexpr std::size_t MAX_RESIDENT = 5;
     static constexpr std::uint64_t FREE_EVERY = 120;   // steps between GPU frees
@@ -91,6 +92,17 @@ private:
     void release(World& world, PhysicsWorld* phys, std::size_t key);
 
     PhysicsSystem* physics_ = nullptr;
+    // THE DOORS SHUT (shape_grammar.h closedDoor): what stands in a building's doorways, street and balcony, while its
+    // rooms are not there -- else its walls have holes to see through. Within SHUT_M, all of them one group a part.
+    struct Shut { Mat4 at; int part; };   // a door, and what fills it: Glass, GlassLit or Door
+    void shutDoors(World& world, AssetManager& assets, const struct CityBuildings& city, const Vec2& at);
+    std::vector<Shut> doorsShutIn(const struct BuildingRecord& r, std::size_t key);
+    void openAllDoors(World& world, AssetManager& assets);
+    std::map<std::size_t, std::vector<Shut>> shut_;   // by record
+    std::vector<std::pair<int, Entity>> shutGroups_;  // a part, and its group
+    // The balcony doors of a record (they are its layout's: worked out once).
+    const std::vector<BalconyDoor>& balconiesOf(const struct BuildingRecord& r, std::size_t key);
+    std::unordered_map<std::size_t, std::vector<BalconyDoor>> balconies_;
     std::unordered_map<std::size_t, Resident> resident_;   // key: record index
     // Baked surface texture sets (WoodSiding, Concrete, ...), one per surface
     // id, session-lived like the loader's SurfaceTexCache. Without this bind
@@ -112,7 +124,7 @@ private:
     void readSwaps(const std::string& file);
     // DOORS IN THE DOORWAYS (CityBuildings::prefabDoors, building_doors.lua): which door prefab hangs where. Each
     // entry is a list of prefab names a building picks one of; an empty list leaves the doorway open.
-    struct DoorChoice { std::vector<std::string> front, back, inside, insideGlass; };
+    struct DoorChoice { std::vector<std::string> front, back, inside, insideGlass, balcony; };
     void readDoors(const std::string& file);
     const std::vector<std::string>& doorsFor(const struct BuildingRecord& r, std::vector<std::string> DoorChoice::* which) const;
     // One copy of door prefab `name`, its recipe run to fill an opening `width` x `height` (the recipe's fill_width

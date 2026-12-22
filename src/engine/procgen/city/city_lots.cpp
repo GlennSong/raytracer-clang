@@ -3938,6 +3938,9 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // and a curtain wall is as enterable as any other (its entrance
             // bay is a real aperture; the leaf is the DoorSystem's).
             if (wantsCore(bp) && coreFor(uplan, bp, entranceEdgeFor(uplan, bp)).valid) return true;
+            // ...and where none fits, a WALK-UP: the plain stair climbs to its top floor (Glenn, 2026-12-22: "There are
+            // some buildings with balconies that you can't enter")
+            if (!bp.curtainWall && stairReachesTop(uplan, bp)) return true;
             // ITS SHOPS, whatever stands above them: a ground-floor shop is a room of its own behind its own door, no
             // stair needed (storefronts plan, stage 5; Glenn: "What about the interior does it look like a shop would
             // look?" -- it had never been seen: a tower over shops with no core never streamed its interior, so the

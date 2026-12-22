@@ -789,21 +789,53 @@ static RoomPlan housePlan(const Poly2& planIn, const BuildingParams& params, con
     // The front door, when it lands in a band rather than at the hall's end:
     // no partition may cross it.
     Real doorA = -1;
+    int doorBand = 0;   // the band it lands in: -1 the low one, 1 the high one, 0 the hall
     if (entranceEdge < plan.size()) {
         const Vec2 m = (plan[entranceEdge] + plan[(entranceEdge + 1) % plan.size()]) * 0.5;
         const Real b = dot(m - origin, axB);
-        if (b < hall0 - 0.05 || b > hall1 + 0.05) doorA = dot(m - origin, axA);
+        if (b < hall0 - 0.05 || b > hall1 + 0.05) {
+            doorA = dot(m - origin, axA);
+            doorBand = b < hall0 ? -1 : 1;
+        }
     }
 
     // Balance the program across the two bands by weight, respecting how
     // many minimum widths a band can actually hold.
     std::vector<ProgramEntry> lo, hi;
     Real wLo = 0, wHi = 0, mLo = 0, mHi = 0;
-    for (const ProgramEntry& e : houseProgram(storey, params.floors, LA * LB)) {
+    // A FLAT A FLOOR in a small block of flats (a narrow condo, homes over a shop): each storey is a whole home, as a
+    // one-storey house is, not the bedrooms over somebody's living room
+    const bool flat = storey >= 1 && params.residential && floorUseName(params.floorUse) != "house";
+    for (const ProgramEntry& e : houseProgram(flat ? 0 : storey, flat ? 0 : params.floors, LA * LB)) {
         const bool preferLo = bandLo && (!bandHi || wLo <= wHi);
         if (preferLo && mLo + e.minW <= LA) { lo.push_back(e); wLo += e.weight; mLo += e.minW; }
         else if (bandHi && mHi + e.minW <= LA) { hi.push_back(e); wHi += e.weight; mHi += e.minW; }
         else if (bandLo && mLo + e.minW <= LA) { lo.push_back(e); wLo += e.weight; mLo += e.minW; }
+    }
+
+    // THE STREET END IS THE GOOD END (Glenn, 2026-12-22: "go to the rooms and out onto the balcony"; a narrow condo's
+    // balcony opened off its bathroom): the living room looks onto the street, the bath is furthest from it, and a front
+    // door that opens into a room opens into the living room.
+    {
+        const Real alongA = params.faceDir.x * axA.x + params.faceDir.z * axA.y;
+        const Real alongB = params.faceDir.x * axB.x + params.faceDir.z * axB.y;
+        auto privacy = [](const ProgramEntry& e) {
+            return e.kind == RoomKind::Living ? 0 : e.kind == RoomKind::Bed ? 1 : e.kind == RoomKind::Kitchen ? 2 : 3;
+        };
+        auto has = [](const std::vector<ProgramEntry>& es, RoomKind k) {
+            return std::any_of(es.begin(), es.end(), [k](const ProgramEntry& e) { return e.kind == k; });
+        };
+        const bool both = !lo.empty() && !hi.empty();
+        if (both && storey == 0 && doorBand != 0 && has(doorBand > 0 ? lo : hi, RoomKind::Living)) std::swap(lo, hi);
+        if (std::fabs(alongA) >= std::fabs(alongB)) {   // the bands run back from the street
+            for (std::vector<ProgramEntry>* es : {&lo, &hi}) {
+                std::stable_sort(es->begin(), es->end(),
+                                 [&](const ProgramEntry& x, const ProgramEntry& y) { return privacy(x) < privacy(y); });
+                if (alongA > 0) std::reverse(es->begin(), es->end());
+            }
+        } else if (both && storey >= 1 && has(alongB > 0 ? hi : lo, RoomKind::Bath)) {   // one band has the street front
+            std::swap(lo, hi);
+        }
     }
 
     auto layBand = [&](const std::vector<ProgramEntry>& es, Real b0, Real b1, bool hallAbove) {

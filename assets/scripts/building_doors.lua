@@ -4,6 +4,7 @@
 -- fill_height). With `"prefabDoors": ""` a level has plain box leaves.
 --
 --   front        the street door            back          the rear service door
+--   balcony      the glass doors onto a balcony
 --   inside       a doorway between rooms    inside_glass  a doorway in a glass wall (an office front)
 --
 -- Each is one prefab's name or a list of them; a building picks one from a list by its own seed and uses it for
@@ -11,7 +12,7 @@
 -- Looked up by the building's recipe, then by its kind (home, shop, office, civic), then `default`; a row states
 -- only what differs.
 return {
-  default = { front = "apartment_entrance", back = "back_door", inside = "door", inside_glass = "door_glass" },
+  default = { front = "apartment_entrance", back = "back_door", inside = "door", inside_glass = "door_glass", balcony = "balcony_door" },
   types = {
     home   = { front = { "front_door_red", "front_door_green", "front_door_wood" } },
     shop   = { front = "shop_door", inside = "door" },

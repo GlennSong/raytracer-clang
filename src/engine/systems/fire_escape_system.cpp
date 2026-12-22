@@ -3,6 +3,7 @@
 #include "../components.h"
 #include "../procgen/city/building_records.h"
 #include "../procgen/city/shape_grammar.h"
+#include "../mesh_builder.h"
 #include "../world.h"
 #include "physics_system.h"
 #include <vector>
@@ -12,11 +13,12 @@ namespace engine {
 void syncFireEscapes(PhysicsWorld& world, const CityBuildings& city, const Vec3& pos, std::unordered_map<std::size_t, uint64_t>& bodies) {
     for (std::size_t i = 0; i < city.records.size(); ++i) {
         const BuildingRecord& r = city.records[i];
-        if (!r.params.fireEscape || r.plan.empty()) continue;
+        if ((!r.params.fireEscape && !r.params.balconies) || r.plan.empty()) continue;
         const Real away = (Vec2(r.plan[0].x, r.plan[0].y) - Vec2(pos.x, pos.z)).length();
         const std::unordered_map<std::size_t, uint64_t>::iterator it = bodies.find(i);
         if (away < FireEscapeSystem::NEAR_M && it == bodies.end()) {
-            const RenderMesh col = fireEscapeCollider(r.plan, r.params, r.baseY);
+            RenderMesh col = fireEscapeCollider(r.plan, r.params, r.baseY);
+            MeshBuilder::append(col, balconyCollider(r.plan, r.params, r.baseY));
             if (col.indices.empty()) { bodies.emplace(i, kNoEscape); continue; }
             std::vector<Vec3> verts;
             verts.reserve(col.vertices.size());

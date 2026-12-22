@@ -33,6 +33,9 @@ void appendBuildingPrism(std::vector<Vec3>& vertices,
                          const std::vector<Poly2>& roofHoles = {},
                          const std::vector<WallCut>* cuts = nullptr);   // the link doorways and wide openings (shape_grammar.h wallCuts), absolute y
 
+// The balcony doors that stand on these walls, each as a cut in its edge.
+std::vector<WallCut> balconyCuts(const Poly2& walls, const std::vector<struct BalconyDoor>& doors);
+
 // THE TIERED COLLIDER (architectural toolkit, issue #105, step 1): one prism per tier of a flat-roofed
 // building (shape_grammar.h colliderTiers), the ground tier with its door notches and floor cap, every tier
 // capped at its own roof deck with a parapet ring standing on it. Each setback deck is cut through by

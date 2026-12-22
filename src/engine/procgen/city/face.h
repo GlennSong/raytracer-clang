@@ -23,6 +23,7 @@ struct Face {
     // A stretch no opening may stand in (metres across): a stair climbs behind it. Empty: none. facadeLayout keeps it, so
     // the outside, the inside, the furniture and the far view leave the same bays blank.
     Real blind0 = 0, blind1 = 0;
+    bool upper = false;   // above the street storey: its windows may be doors onto balconies
 
     Vec3 at(Real x, Real y) const {
         if (!ruled || width < 1e-9 || height < 1e-9) return bl + h * x + v * y;
