@@ -492,9 +492,11 @@ std::vector<WallOpening> storeyOpenings(const Poly2& splan, const BuildingParams
 // The interior wall inset: the inner face of the exterior wall, where the room planner's rooms stop.
 Real interiorWallInset(const BuildingParams& p);
 
+// `furnitureSolid` false: the furniture is left out of the collider, for a caller that stands some of it as prefabs and
+// adds the rest itself (furniture.h appendPieceCollision).
 BuildingMesh growInterior(const Poly2& plan, const BuildingParams& params,
                           Real baseY, RenderMesh* colliderOut = nullptr,
-                          int k0 = 0, int k1 = -1);
+                          int k0 = 0, int k1 = -1, bool furnitureSolid = true);
 
 // Parameters for the mid-rise mixed-use hero (ADR-0038 §7) and its variants. All
 // lengths in metres. A skyscraper is just this with a big `floors` and setbacks.

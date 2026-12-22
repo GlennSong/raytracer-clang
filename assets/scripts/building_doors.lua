@@ -1,7 +1,7 @@
 -- WHICH DOOR HANGS IN A BUILDING'S DOORWAYS (#191, docs/model-record-design.md "Doors in the doorways").
--- A level names this list with `citysim.prefabDoors`; where it does, every doorway of a building the player is
+-- Every city uses this list (level_loader.cpp) unless its level's `citysim.prefabDoors` names another: every doorway of a building the player is
 -- near gets a door prefab (prefabs.lua), run at the size of the opening it fills (hinged_door.lua fill_width and
--- fill_height). Without the list a level has the plain box leaves it always had.
+-- fill_height). With `"prefabDoors": ""` a level has plain box leaves.
 --
 --   front        the street door            back          the rear service door
 --   inside       a doorway between rooms    inside_glass  a doorway in a glass wall (an office front)

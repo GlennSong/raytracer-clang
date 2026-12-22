@@ -106,6 +106,7 @@ private:
         std::string prefab;
         Real back = -1;
         Real turn = 0;         // degrees about +y, on top of the kit piece's own facing (a prefab that faces the other way)
+        Real widest = 0;       // > 0: a kit piece wider than this stays the kit's (a lecture hall's 4 m whiteboard)
         std::string surface;   // the prefab's marker that what stood on the kit piece now rides ("": nothing rides)
     };
     void readSwaps(const std::string& file);

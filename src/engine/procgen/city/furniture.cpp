@@ -54,6 +54,36 @@ struct Placement {
     }
 };
 
+}  // namespace
+
+void appendPieceCollision(const PlacedPiece& pp, RenderMesh& collider) {
+    const FurniturePiece& kit = furniturePiece(static_cast<Piece>(pp.piece), pp.variant);
+    if (!kit.solid) return;
+    auto q = [&](const Vec3& p0, const Vec3& p1, const Vec3& p2, const Vec3& p3) {
+        MeshBuilder::emitTri(collider, p0, p1, p2, normalize(cross(p1 - p0, p2 - p0)), Vec3(1, 1, 1));
+        MeshBuilder::emitTri(collider, p0, p2, p3, normalize(cross(p2 - p0, p3 - p0)), Vec3(1, 1, 1));
+    };
+    // a box x0..x1 by z0..z1 (piece space), from ya to yb over the piece's foot: its four sides and its top
+    auto block = [&](Real x0, Real x1, Real z0, Real z1, Real ya, Real yb) {
+        const Vec2 c[4] = {Vec2(x0, z0), Vec2(x1, z0), Vec2(x1, z1), Vec2(x0, z1)};
+        auto V = [&](int i, Real y) { return pp.xform.transformPoint(Vec3(c[i].x, y, c[i].y)); };
+        q(V(0, ya), V(1, ya), V(1, yb), V(0, yb)); q(V(1, ya), V(2, ya), V(2, yb), V(1, yb));
+        q(V(2, ya), V(3, ya), V(3, yb), V(2, yb)); q(V(3, ya), V(0, ya), V(0, yb), V(3, yb));
+        q(V(0, yb), V(1, yb), V(2, yb), V(3, yb));
+    };
+    if (!kit.colliders.empty()) {   // the parts that block (a cubicle's panels, a table's top)
+        for (const auto& b : kit.colliders)
+            block(b[0].x - b[1].x * 0.5, b[0].x + b[1].x * 0.5, b[0].z - b[1].z * 0.5, b[0].z + b[1].z * 0.5,
+                  std::max(Real(0), b[0].y - b[1].y * 0.5), b[0].y + b[1].y * 0.5);
+        return;
+    }
+    // The footprint box, the piece's height.
+    const Real hw = kit.size.x * 0.5;
+    block(-hw, hw, 0, kit.size.z, 0, kit.colliderH > 0 ? kit.colliderH : kit.size.y);
+}
+
+namespace {
+
 struct Furnisher {
     std::vector<PlacedPiece>& out;
     RenderMesh* collider;
@@ -186,32 +216,7 @@ struct Furnisher {
         M.m[0][3] = a.x; M.m[1][3] = y0 + yOff; M.m[2][3] = a.y;
         out.push_back(pp);
         dress(pc, M);
-        const FurniturePiece& kit = furniturePiece(pc, pp.variant);
-        if (!kit.solid || !collider) return;
-        auto W = [&](Real px, Real pz) {
-            return Vec3(a.x + X.x * px + Z.x * pz, 0, a.y + X.z * px + Z.z * pz);
-        };
-        auto q = [&](const Vec3& p0, const Vec3& p1, const Vec3& p2, const Vec3& p3) {
-            MeshBuilder::emitTri(*collider, p0, p1, p2, normalize(cross(p1 - p0, p2 - p0)), Vec3(1, 1, 1));
-            MeshBuilder::emitTri(*collider, p0, p2, p3, normalize(cross(p2 - p0, p3 - p0)), Vec3(1, 1, 1));
-        };
-        // a box x0..x1 by z0..z1 (piece space), from the floor + ya to + yb: its four sides and its top
-        auto block = [&](Real x0, Real x1, Real z0, Real z1, Real ya, Real yb) {
-            const Vec3 c[4] = {W(x0, z0), W(x1, z0), W(x1, z1), W(x0, z1)};
-            auto V = [&](int i, Real y) { return Vec3(c[i].x, y0 + yOff + y, c[i].z); };
-            q(V(0, ya), V(1, ya), V(1, yb), V(0, yb)); q(V(1, ya), V(2, ya), V(2, yb), V(1, yb));
-            q(V(2, ya), V(3, ya), V(3, yb), V(2, yb)); q(V(3, ya), V(0, ya), V(0, yb), V(3, yb));
-            q(V(0, yb), V(1, yb), V(2, yb), V(3, yb));
-        };
-        if (!kit.colliders.empty()) {   // the parts that block (a cubicle's panels, a table's top)
-            for (const auto& b : kit.colliders)
-                block(b[0].x - b[1].x * 0.5, b[0].x + b[1].x * 0.5, b[0].z - b[1].z * 0.5, b[0].z + b[1].z * 0.5,
-                      std::max(Real(0), b[0].y - b[1].y * 0.5), b[0].y + b[1].y * 0.5);
-            return;
-        }
-        // The footprint box, the piece's height.
-        const Real hw = kit.size.x * 0.5;
-        block(-hw, hw, 0, kit.size.z, 0, kit.colliderH > 0 ? kit.colliderH : kit.size.y);
+        if (collider) appendPieceCollision(pp, *collider);
     }
 
     // THE DRESSING (the furniture library, M3): every anchor the placed piece's description carries -- a desk's

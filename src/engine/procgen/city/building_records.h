@@ -34,13 +34,13 @@ struct BuildingRecord {
 
 struct CityBuildings {
     std::vector<BuildingRecord> records;
-    // PREFABS IN PLACE OF KIT PIECES (#191, "One catalog"): a level's `citysim.prefabSwaps`, the name of a list
+    // PREFABS IN PLACE OF KIT PIECES (#191, "One catalog"): the name of a list
     // (assets/scripts/prefab_swaps.lua) of kit pieces each to be stood as a prefab where the floor planner placed
-    // it. Empty: every piece is the kit's, as ever. BuildingInteriorSystem does the swap when an interior is built.
+    // it. A level's `citysim.prefabSwaps` names another, or "" for none: every piece the kit's. BuildingInteriorSystem does the swap when an interior is built.
     std::string prefabSwaps;
-    // DOORS IN THE DOORWAYS (#191): a level's `citysim.prefabDoors`, the name of a list (assets/scripts/
+    // DOORS IN THE DOORWAYS (#191): the name of a list (assets/scripts/
     // building_doors.lua) of which door prefab hangs in a building's street door, its back door and the doorways
-    // between its rooms, by recipe and by kind of building. Empty: open doorways, as ever.
+    // between its rooms, by recipe and by kind of building. A level's `citysim.prefabDoors` names another; "": plain leaves.
     std::string prefabDoors;
 
     // 24 m spatial hash over plan bboxes (the RoadDeckField pattern).

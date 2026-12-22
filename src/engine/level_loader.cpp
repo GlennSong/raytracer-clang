@@ -7840,9 +7840,10 @@ bool LevelLoader::load(const std::string& path,
                                   hp[2], hp[3], hp[4], hp[5], hp[6], hp[7]);
                     LOG_INFO << fin;
                 }
-                if (root.contains("citysim") && root["citysim"].is_object())
-                    cityB.prefabSwaps = root["citysim"].value("prefabSwaps", std::string());
-                    cityB.prefabDoors = root["citysim"].value("prefabDoors", std::string());
+                // every city stands the prefabs there are, unless its level names other lists
+                const nlohmann::json simJson = root.contains("citysim") && root["citysim"].is_object() ? root["citysim"] : nlohmann::json::object();
+                cityB.prefabSwaps = simJson.value("prefabSwaps", std::string("prefab_swaps.lua"));
+                cityB.prefabDoors = simJson.value("prefabDoors", std::string("building_doors.lua"));
                 world.add<engine::CityBuildings>(world.create(),
                                                 std::move(cityB));
             }

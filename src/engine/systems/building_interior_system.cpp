@@ -19,6 +19,7 @@
 #include "../model_spawn.h"      // ModelDresser
 #include "../prefab_batch.h"     // the prefabs in an interior: copies drawn in batches
 #include "../prefab_stamp.h"     // a kit piece stood as a prefab (CityBuildings::prefabSwaps)
+#include "../procgen/city/furniture.h"   // appendPieceCollision
 #include "../model_motion.h"     // rideMarker: what stood on a swapped piece rides the prefab
 #ifdef RT_ENABLE_SCRIPTING
 #include "../scripting/model_recipes.h"   // readScriptList
@@ -430,6 +431,7 @@ void BuildingInteriorSystem::readSwaps(const std::string& file) {
         s.back = it.value().value("back", -1.0);
         s.surface = it.value().value("surface", std::string());
         s.turn = it.value().value("turn", 0.0);
+        s.widest = it.value().value("widest", 0.0);
         if (!s.prefab.empty()) swaps_[it.key()] = s;
     }
     LOG_INFO << "[interior] prefab swaps '" << file << "': " << swaps_.size() << " kit pieces stand as prefabs";
@@ -443,7 +445,7 @@ void BuildingInteriorSystem::build(World& world, PhysicsWorld* phys,
     const auto t0 = std::chrono::steady_clock::now();
     RenderMesh collider;
     const BuildingParams params = interiorParamsFor(r);   // the runtime facts the lot cache does not hold
-    BuildingMesh bm = growInterior(r.plan, params, r.baseY, &collider, k0, k1);
+    BuildingMesh bm = growInterior(r.plan, params, r.baseY, &collider, k0, k1, false);   // (the furniture's own, below)
     const double growMs = msSince(t0);
 
     Resident res;
@@ -598,6 +600,7 @@ void BuildingInteriorSystem::build(World& world, PhysicsWorld* phys,
                 what = swap->second;
             }
             const Vec3 size = furniturePiece(static_cast<Piece>(pp.piece), pp.variant).size;
+            if (what.widest > 0 && size.x > what.widest) { rest.push_back(pp); continue; }
             std::string why;
             Prefab line;
             uint32_t e = kNoBatchCopy;
@@ -650,6 +653,8 @@ void BuildingInteriorSystem::build(World& world, PhysicsWorld* phys,
                                 << onTop.size() << " kit pieces stand on one, " << kept.size() << " stay the kit's";
         bm.furniture.swap(kept);
     }
+    // what is still the kit's is solid as the kit says; a prefab has its own shapes, and only those
+    for (const PlacedPiece& pp : bm.furniture) appendPieceCollision(pp, collider);
 
     // DOORS IN THE DOORWAYS (#191; a level's citysim.prefabDoors): a door prefab in the street door, the back door
     // and every doorway between rooms, each fitted to its opening. Which door is the list's (building_doors.lua),

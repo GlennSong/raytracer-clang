@@ -5569,7 +5569,7 @@ static void emitKitFrame(BuildingMesh& out, RenderMesh* collider, const FacadeKi
 }
 
 BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
-                          Real baseY, RenderMesh* colliderOut, int k0, int k1) {
+                          Real baseY, RenderMesh* colliderOut, int k0, int k1, bool furnitureSolid) {
     BuildingMesh out;
     // (the fire escape's treads and landings are the FireEscapeSystem's collider now, round the player whether the interior
     // is resident or not -- fireEscapeCollider; Glenn, 2026-10-13: "The fire escape stairwells aren't walkable")
@@ -6057,7 +6057,7 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
         // (the furniture stands on the FINISHED floor, the slab's top 5 cm over the storey's level: stood at the level
         // itself, every piece was sunk 5 cm into the floor, which hid a stool's base and a desk's feet. Glenn,
         // 2026-11-21: "the bases of those objects are under the floor")
-        emitFurniture(out.furniture, colliderOut, rp, baseY + spk.y0 + 0.05, params.seed, baseY + spk.y0 + spk.h - 0.25, &out.roomLights);
+        emitFurniture(out.furniture, furnitureSolid ? colliderOut : nullptr, rp, baseY + spk.y0 + 0.05, params.seed, baseY + spk.y0 + spk.h - 0.25, &out.roomLights);
         // which SHOP UNIT each new piece furnishes (the room it stands in): whose people sit and serve there
         {
             std::vector<int16_t> unitOf(rp.rooms.size(), -1);

@@ -43,7 +43,7 @@ return {
   office_chair_adjustable_navy = { recipe = "swivel_chair", args = { fabric = "navy", arms = "none" } },
   standing_desk = { recipe = "standing_desk" },
   standing_desk_wide = { recipe = "standing_desk", args = { width = 2.0, wood = "walnut", frame = "black" } },
-  filing_cabinet = { recipe = "drawer_cabinet" },
+  filing_cabinet = { recipe = "drawer_cabinet", args = { drawers = 3 } },   -- (the height of the kit's, 1.05 m)
   desk_pedestal = { recipe = "drawer_cabinet", args = { drawers = 3, width = 0.42, depth = 0.55, drawer = 0.18, finish = "white", casters = "casters" } },
   monitor_arm = { recipe = "monitor_arm" },
   desk_lamp = { recipe = "desk_lamp" },
@@ -53,7 +53,7 @@ return {
   stand_fan = { recipe = "fan", args = { kind = "stand", size = 0.22, finish = "black" } },
   ceiling_fan = { recipe = "fan", args = { kind = "ceiling", size = 0.6, blades = 4, finish = "walnut" } },
   wall_clock = { recipe = "wall_clock" },
-  wardrobe = { recipe = "cupboard", args = { rail = "rail", shelves = 1 } },
+  wardrobe = { recipe = "cupboard", args = { width = 1.2, rail = "rail", shelves = 1 } },
   kitchen_cupboard = { recipe = "cupboard", args = { width = 0.8, height = 0.88, depth = 0.58, shelves = 1, finish = "white" } },
   kitchen_wall_cupboard = { recipe = "cupboard", args = { width = 0.8, height = 0.7, depth = 0.33, shelves = 1, plinth = 0, finish = "white" } },
   store_cupboard = { recipe = "cupboard", args = { width = 0.9, height = 1.8, depth = 0.45, shelves = 4, finish = "steel" } },
@@ -246,7 +246,8 @@ return {
   civic_entrance = { recipe = "hinged_door", args = { leaves = 2, finish = "wood", wood = "oak" } },
   -- a kitchen's 0.6 m modules with doors that open, the size of the furniture kit's own (kitchen_base, kitchen_wall),
   -- so one stands in a kit module's place in a counter run without touching its neighbours (prefab_swaps.lua)
-  kitchen_base_unit = { recipe = "cupboard", args = { width = 0.6, height = 0.9, depth = 0.6, shelves = 1, finish = "white" } },
+  kitchen_base_unit = { recipe = "cupboard", args = { width = 0.6, height = 0.9, depth = 0.58, shelves = 1, finish = "white", top = "stone" } },
+  kitchen_sink_unit = { recipe = "cupboard", args = { width = 0.6, height = 0.9, depth = 0.58, shelves = 0, finish = "white", top = "stone", sink = true } },
   kitchen_wall_unit = { recipe = "cupboard", args = { width = 0.6, height = 0.7, depth = 0.36, shelves = 1, plinth = 0, finish = "white" } },
   -- lamp posts by the kind of place they light (lamp_posts.lua); each prefab gives its lamp a light that comes on at dusk
   park_lantern = { recipe = "lamp_posts", args = { kind = "lantern" } },

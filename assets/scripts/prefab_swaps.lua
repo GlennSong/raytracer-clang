@@ -1,5 +1,5 @@
--- PREFAB SWAPS: kit pieces that a level stands as prefabs where the floor planner placed them (#191, "One
--- catalog"; docs/model-record-design.md). A level opts in: "citysim": { "prefabSwaps": "prefab_swaps.lua" }.
+-- PREFAB SWAPS: kit pieces stood as prefabs where the floor planner placed them (#191, "One catalog";
+-- docs/model-record-design.md).
 --
 --   <a furniture kit piece's name> = { prefab = "<a name in prefabs.lua>" [, back = metres] [, surface = "<marker>"] }
 --
@@ -10,15 +10,18 @@
 -- prefab that many degrees more than the kit piece, for one that faces the other way.
 -- A prefab stands at the height the kit piece's own shape begins (a wall cupboard hangs), not always on the floor.
 --
--- This is the first, hand-made step of the swap: a list by name. When prefabs carry tags the room programs will
--- ask for a prefab directly and this file goes. Each copy is a full entity today, which is why only a level that
--- asks gets it (a floor of desks is hundreds of them, until many copies are drawn as a group).
+-- `widest`: a kit piece wider than this many metres stays the kit's.
+--
+-- Every city uses this list (level_loader.cpp) unless its level names another. When prefabs carry tags the room programs
+-- will ask for a prefab directly and this file goes. The copies are drawn in groups and one becomes an entity of its
+-- own only while it is used (prefab_batch.h). A counter somebody works behind (shop_counter, bar_counter, kitchen_pass,
+-- checkout) is not here: where its staff stand is part of the kit piece.
 return {
   -- offices
   office_chair   = { prefab = "office_chair_adjustable" },
   desk           = { prefab = "standing_desk", surface = "surface" },
   filing_cabinet = { prefab = "filing_cabinet" },
-  whiteboard     = { prefab = "wall_whiteboard" },   -- (the kit's hangs on a wall; the wheeled one is for a floor)
+  whiteboard     = { prefab = "wall_whiteboard", widest = 2.5 },   -- (the kit's hangs on a wall; the wheeled one is for a floor; a lecture hall's is 4 m)
   desk_lamp      = { prefab = "desk_lamp" },
   copier         = { prefab = "printer" },
   -- homes
@@ -26,9 +29,11 @@ return {
   kitchen_tall   = { prefab = "fridge" },
   kitchen_wall   = { prefab = "kitchen_wall_unit" },
   kitchen_base   = { prefab = "kitchen_base_unit" },
+  kitchen_sink   = { prefab = "kitchen_sink_unit" },
   kitchen_hob    = { prefab = "oven" },
   toilet         = { prefab = "toilet_lidded" },
   -- shops and bars
+  drinks_fridge  = { prefab = "drinks_fridge_single" },
   bar_stool      = { prefab = "bar_stool_swivel", turn = 180, back = 0.24 },   -- (the kit's stool faces its counter; the prefab's back is its -z)
   -- schools and clinics
   school_desk    = { prefab = "flip_desk" },

@@ -598,6 +598,8 @@ return {
     uses = { { at = "handle_*", say = "open", back = "close", move = { ["door_*"] = 100 }, speed = 120, sound = "door" } } },
   kitchen_base_unit = { model = "kitchen_base_unit", physics = { body = "static" },
     uses = { { at = "handle_*", say = "open", back = "close", move = { ["door_*"] = 110 }, speed = 120, sound = "cupboard" } } },
+  kitchen_sink_unit = { model = "kitchen_sink_unit", physics = { body = "static" },
+    uses = { { at = "handle_*", say = "open", back = "close", move = { ["door_*"] = 110 }, speed = 120, sound = "cupboard" } } },
   kitchen_wall_unit = { model = "kitchen_wall_unit", physics = { body = "static" },
     uses = { { at = "handle_*", say = "open", back = "close", move = { ["door_*"] = 110 }, speed = 120, sound = "cupboard" } } },
   -- lamp posts (lamp_posts.lua): each lights its own kind of pool from dusk (lights.lua)

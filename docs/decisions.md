@@ -33969,3 +33969,17 @@ the older, lower ground. The strip reads the sidewalk's height off the drawn sid
 street's height was 5 cm out near corners.
 
 Baked cities show this once their lots are baked again.
+
+## ADR-0772 — Every city uses the furniture prefabs
+
+**Why.** Glenn: "we should probably make sure we're using all of our prefabs for furniture." Only three test levels did: a level
+had to ask for them, and no city asked.
+
+**How.** `prefab_swaps.lua` and `building_doors.lua` are what every city uses unless its level names another list, or `""` for
+none. A swapped piece is solid as its prefab and nothing else; before, the old piece's box stayed round it
+(`appendPieceCollision` now adds only what is still the kit's). In an office with 375 of them the frame rate is the same.
+
+New: a kitchen sink unit, and worktops on the kitchen units (`cupboard.lua` `top`, `sink`). The wardrobe and the filing
+cabinet are now the size of what they replace, and a test measures every swap against its place.
+
+Counters that people work behind are still the old pieces: where the staff stand is part of them.
