@@ -33,7 +33,7 @@ Jolt (physics) and Lua (scripting) are git submodules and compile to wasm too.
 From the repository root:
 
 ```bash
-git submodule update --init --recursive
+git submodule update --init
 ```
 
 ## Step 2 — Install the Emscripten SDK (emsdk)

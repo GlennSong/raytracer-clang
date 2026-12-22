@@ -422,7 +422,7 @@ if(RT_ENABLE_IMGUI)
         if(GIT_FOUND AND EXISTS ${CMAKE_SOURCE_DIR}/.git)
             message(STATUS "Dear ImGui submodule missing — running 'git submodule update --init'")
             execute_process(
-                COMMAND ${GIT_EXECUTABLE} submodule update --init --recursive
+                COMMAND ${GIT_EXECUTABLE} submodule update --init
                         third_party/imgui
                 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
         endif()
@@ -430,7 +430,7 @@ if(RT_ENABLE_IMGUI)
     if(NOT EXISTS ${IMGUI_DIR}/imgui.cpp)
         message(FATAL_ERROR
             "Dear ImGui submodule not found at third_party/imgui.\n"
-            "Fetch it with:  git submodule update --init --recursive")
+            "Fetch it with:  git submodule update --init")
     endif()
     target_sources(engine_core PRIVATE
         ${IMGUI_DIR}/imgui.cpp
@@ -1262,7 +1262,7 @@ if(RT_ENABLE_PHYSICS)
         if(GIT_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.git)
             message(STATUS "Jolt submodule missing — running 'git submodule update --init'")
             execute_process(
-                COMMAND ${GIT_EXECUTABLE} submodule update --init --recursive
+                COMMAND ${GIT_EXECUTABLE} submodule update --init
                         third_party/JoltPhysics
                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
         endif()
@@ -1270,7 +1270,7 @@ if(RT_ENABLE_PHYSICS)
     if(NOT EXISTS ${JOLT_DIR}/Build/CMakeLists.txt)
         message(FATAL_ERROR
             "Jolt physics submodule not found at third_party/JoltPhysics.\n"
-            "Fetch it with:  git submodule update --init --recursive\n"
+            "Fetch it with:  git submodule update --init\n"
             "or configure with -DRT_ENABLE_PHYSICS=OFF to build without physics.")
     endif()
 

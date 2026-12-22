@@ -29,7 +29,7 @@ enforces (and the debugging playbook for "black view, clean logs"), read
 - The repo's submodules:
 
   ```bash
-  git submodule update --init --recursive
+  git submodule update --init
   ```
 
 - For the **simulator**: nothing else. No Apple account, no signing.

@@ -16,7 +16,7 @@ CDT are git submodules — fetch them first (re-run after pulling commits that
 add a new submodule; CMake also tries to auto-init them):
 
 ```bash
-git submodule update --init --recursive    # third_party/{JoltPhysics,imgui,lua,tracy,miniaudio,Clipper2,CDT}
+git submodule update --init    # third_party/{JoltPhysics,imgui,lua,tracy,miniaudio,Clipper2,CDT}
 cmake -S . -B build-viewer && cmake --build build-viewer
 ctest --test-dir build-viewer               # runs unit + physics tests
 ./build-viewer/viewer                       # the game (boots into play; --edit for edit mode)

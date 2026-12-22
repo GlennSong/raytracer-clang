@@ -124,7 +124,7 @@ glossary of terms (swapchain, HDR target, bind group, …) are all in
 - **CMake ≥ 3.16** and a build tool (`make` or Ninja) for the viewer.
 - **Git submodules** (Jolt, Dear ImGui, Lua):
   ```bash
-  git submodule update --init --recursive
+  git submodule update --init
   ```
 - **Per platform, for the `viewer`:**
   - **macOS:** Xcode command-line tools (Metal/MetalKit/Cocoa are part of the
@@ -172,7 +172,7 @@ python3 -m http.server --directory build-web 8000      # serve (WebGPU needs htt
 The **same commands on every platform**; CMake picks the GPU backend per OS
 (Metal on Apple, Vulkan elsewhere once it lands, `NullRenderer` as fallback):
 ```bash
-git submodule update --init --recursive
+git submodule update --init
 cmake -S . -B build-viewer
 cmake --build build-viewer
 ctest --test-dir build-viewer   # unit + physics tests
