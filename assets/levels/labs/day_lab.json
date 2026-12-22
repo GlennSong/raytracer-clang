@@ -419,7 +419,7 @@
   },
   "player": {
     "collider": {
-      "halfHeight": 0.8,
+      "halfHeight": 0.6,
       "radius": 0.3,
       "shape": "capsule"
     },
