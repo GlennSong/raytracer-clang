@@ -712,20 +712,24 @@ static simd_float4x4 toSimd(const Mat4& m) {
 }
 
 // A MODEL matrix: its bottom row is DATA (rt_math.h -- a grass clump's rank and ground, a signal's state, a vehicle's
-// lit-lamp mask), never a projective row, so it goes to the GPU as (0, 0, 0, 1). The lamp mask comes back through
-// lampMaskOf below.
+// lit-lamp mask), never a projective row, so it goes to the GPU as (0, 0, 0, 1). The data itself rides
+// GPUInstanceData::rowData.
 static simd_float4x4 toSimdModel(const Mat4& m) {
     simd_float4x4 r = toSimd(m);
     r.columns[0][3] = 0.0f; r.columns[1][3] = 0.0f; r.columns[2][3] = 0.0f; r.columns[3][3] = 1.0f;
     return r;
 }
-// The material flags as the shaders take them: a float, exact to 24 bits. A flag past bit 23 would round the low ones
-// away (a far tree card lost its alpha cut) or overflow int() into every flag at once (the sea's bit 31), and no Metal
-// shader reads one, so they stay on the CPU. A shader that needs one needs `flags` made a uint first.
-static float shaderFlags(uint32_t flags) { return static_cast<float>(flags & 0x00FFFFFFu); }
-static float lampMaskOf(const Mat4& m, uint32_t flags) {
-    return (flags & RenderMaterial::FLAG_LAMP_STATE) ? static_cast<float>(m.m[3][0]) : 0.0f;
-}
+// The shaders' names for the flags they read (shader_types.h) are the engine's bits.
+static_assert(MaterialFlag_Checkerboard == RenderMaterial::FLAG_CHECKERBOARD);
+static_assert(MaterialFlag_AlphaTest == RenderMaterial::FLAG_ALPHA_TEST);
+static_assert(MaterialFlag_Wind == RenderMaterial::FLAG_WIND);
+static_assert(MaterialFlag_EmissiveVertexTint == RenderMaterial::FLAG_EMISSIVE_VERTEX_TINT);
+static_assert(MaterialFlag_AlphaFromMap == RenderMaterial::FLAG_ALPHA_FROM_MAP);
+static_assert(MaterialFlag_FrontOnly == RenderMaterial::FLAG_FRONT_ONLY);
+static_assert(MaterialFlag_InteriorMap == RenderMaterial::FLAG_INTERIOR_MAP);
+static_assert(MaterialFlag_LampState == RenderMaterial::FLAG_LAMP_STATE);
+// ...and what only the instanced vertex stage does: a lone draw with one of these takes that path too, one instance
+static constexpr uint32_t kInstancedOnlyFlags = RenderMaterial::FLAG_WIND | RenderMaterial::FLAG_LAMP_STATE;
 
 static simd_float4x4 inverseTranspose(simd_float4x4 m) {
     return simd_transpose(simd_inverse(m));
@@ -1197,6 +1201,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     }
 
     MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
+    options.preserveInvariance = YES;   // (honours [[invariant]]: the foliage's depth-EQUAL lit pass)
     id<MTLLibrary> library = [impl->device newLibraryWithSource:shaderSource
                                                         options:options
                                                           error:&error];
@@ -3657,7 +3662,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                     matU.metallic = dc.material.metallic;
                     matU.roughness = dc.material.roughness;
                     matU.opacity = dc.material.opacity;
-                    matU.flags = shaderFlags(dc.material.flags);
+                    matU.flags = dc.material.flags;
                     matU.textureFlags = 0;
                     matU.emission = {static_cast<float>(dc.material.emission.x),
                                      static_cast<float>(dc.material.emission.y),
@@ -4158,17 +4163,16 @@ void MetalRenderer::endFrame() {
         inst.normalMatrix = inverseTranspose(inst.model);
         inst.albedo = {static_cast<float>(dc.material.albedo.x),
                        static_cast<float>(dc.material.albedo.y),
-                       static_cast<float>(dc.material.albedo.z), lampMaskOf(dc.transform, dc.material.flags)};
+                       static_cast<float>(dc.material.albedo.z), 0};
         inst.metallic = dc.material.metallic;
         inst.roughness = dc.material.roughness;
         inst.opacity = dc.material.opacity;
-        // (the lamp bit stripped: past bit 24 a float drops the low flags; the mask in albedo.w says it all)
-        inst.flags = shaderFlags(dc.material.flags);
+        inst.flags = dc.material.flags;
         inst.emission = {static_cast<float>(dc.material.emission.x),
                          static_cast<float>(dc.material.emission.y),
                          static_cast<float>(dc.material.emission.z), 0};
         inst.textureFlags = computeTextureFlags(dc.material);
-        inst._instPad[0] = inst._instPad[1] = inst._instPad[2] = 0;
+        for (int k = 0; k < 3; ++k) inst.rowData[k] = static_cast<float>(dc.transform.m[3][k]);
         return inst;
     };
 
@@ -4188,7 +4192,7 @@ void MetalRenderer::endFrame() {
         matUniforms.metallic = dc.material.metallic;
         matUniforms.roughness = dc.material.roughness;
         matUniforms.opacity = dc.material.opacity;
-        matUniforms.flags = shaderFlags(dc.material.flags);
+        matUniforms.flags = dc.material.flags;
         matUniforms.textureFlags = tf;
         matUniforms.emission = {static_cast<float>(dc.material.emission.x),
                                 static_cast<float>(dc.material.emission.y),
@@ -4277,8 +4281,7 @@ void MetalRenderer::endFrame() {
                 (int(drawCalls[batchStart].material.flags) & RenderMaterial::FLAG_ALPHA_TEST))
                 continue;
 
-            // (a vehicle with its lamps in its body draws instanced even alone: only that entry lights its lenses)
-            if (batchSize == 1 && !(drawCalls[batchStart].material.flags & RenderMaterial::FLAG_LAMP_STATE)) {
+            if (batchSize == 1 && !(drawCalls[batchStart].material.flags & kInstancedOnlyFlags)) {
                 [impl->currentEncoder setRenderPipelineState:singlePipeline];
                 issueSingleDraw(drawCalls[batchStart]);
                 continue;
@@ -4455,7 +4458,7 @@ void MetalRenderer::endFrame() {
             matU.metallic = tdc.material.metallic;
             matU.roughness = tdc.material.roughness;
             matU.opacity = tdc.material.opacity;
-            matU.flags = shaderFlags(tdc.material.flags);
+            matU.flags = tdc.material.flags;
             matU.textureFlags = tf;
             matU.emission = {static_cast<float>(tdc.material.emission.x),
                              static_cast<float>(tdc.material.emission.y),

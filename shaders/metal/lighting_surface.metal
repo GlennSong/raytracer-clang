@@ -7,7 +7,7 @@ struct SurfaceMaterial {
     float metallic;
     float roughness;
     float opacity;
-    float flags;
+    uint flags;
     float3 emission;
     uint textureFlags;
 };
@@ -68,7 +68,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // points leave the albedo untinted for it).
     // A LIT PANE packs its glass and its lit tint in the vertex colour -- mirrors mesh.frag (litPaneColour).
     float3 paneTint = geom.vertexColor;
-    if ((int(mat.flags) & 32) && (int(mat.flags) & 65536)) {
+    if ((mat.flags & MaterialFlag_EmissiveVertexTint) && (mat.flags & MaterialFlag_InteriorMap)) {
         int3 by = int3(round(clamp(geom.vertexColor, 0.0, 1.0) * 255.0));
         int li = (by.r & 1) | ((by.g & 1) << 1) | ((by.b & 1) << 2);
         if (li > 0) {
@@ -79,10 +79,10 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             albedo = float3(by & int3(~1)) / 255.0;
         }
     }
-    if (int(mat.flags) & 32) emit *= paneTint;
+    if (mat.flags & MaterialFlag_EmissiveVertexTint) emit *= paneTint;
     // FLAG_INTERIOR_MAP (bit 16): a virtual room behind the pane — mirrors
     // mesh.frag (see there for the layout of the room atlas in the albedo slot).
-    const bool interiorMap = (int(mat.flags) & 65536) != 0;
+    const bool interiorMap = (mat.flags & MaterialFlag_InteriorMap) != 0u;
     if (interiorMap) {
         float3 Ng = normalize(geom.worldNormal);
         float3 Tg = geom.worldTangent - Ng * dot(geom.worldTangent, Ng);
@@ -127,8 +127,8 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         float4 base = albedoMap.sample(texSampler, geom.texcoord);
         // Alpha-cut foliage (FLAG_ALPHA_TEST): drop fragments under the leaf
         // silhouette so cards stay crisp in the opaque pass.
-        if ((int(mat.flags) & 2) && base.a < 0.5) discard_fragment();
-        if (int(mat.flags) & 64) mapAlpha = base.a;
+        if ((mat.flags & MaterialFlag_AlphaTest) && base.a < 0.5) discard_fragment();
+        if (mat.flags & MaterialFlag_AlphaFromMap) mapAlpha = base.a;
         albedo *= base.rgb;
     }
     if (tf & 2u) {
@@ -138,12 +138,12 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     }
     if (tf & 8u) ao = aoMap.sample(texSampler, geom.texcoord).r;
     if (tf & 16u) emit *= emissiveMap.sample(texSampler, geom.texcoord).rgb;
-    if (!(tf & 1u) && (int(mat.flags) & 1)) albedo = applyCheckerboard(albedo, geom.worldPosition);
+    if (!(tf & 1u) && (mat.flags & MaterialFlag_Checkerboard)) albedo = applyCheckerboard(albedo, geom.worldPosition);
     // Procedural surface library: a Surface id packed into flag bits 8..15
     // (brick/concrete/asphalt/...) shades the facade in world space — but only
     // when there's no baked albedo map, so a textured material (which keeps the
     // flag as provenance for save/load) lets its textures drive the look.
-    uint surfId = (uint(mat.flags) >> 8) & 0xFFu;
+    uint surfId = (mat.flags >> 8) & 0xFFu;
     if (surfId != 0u && !(tf & 1u))
         albedo = applySurface(surfId, albedo, geom.worldPosition, normalize(geom.worldNormal),
                               geom.texcoord, camera.windTime);
@@ -161,7 +161,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                        camera.cameraPosition, normal, rough);
     float3 viewDir = normalize(camera.cameraPosition - geom.worldPosition);
     // FLAG_FRONT_ONLY (128): the back of this surface does not exist.
-    if ((int(mat.flags) & 128) && dot(normal, viewDir) < 0.0) discard_fragment();
+    if ((mat.flags & MaterialFlag_FrontOnly) && dot(normal, viewDir) < 0.0) discard_fragment();
     float NdotV = max(dot(normal, viewDir), 0.0);
 
     // Albedo debug view: output the final material color (after texture + tint),

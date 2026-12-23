@@ -25,5 +25,5 @@ while IFS= read -r f; do
     printf '\n' >> "$OUT"
 done <<< "$files"
 
-xcrun -sdk macosx metal -c "$OUT" -o /dev/null
+xcrun -sdk macosx metal -fpreserve-invariance -c "$OUT" -o /dev/null
 echo "ok: metal shader library compiles clean ($(echo "$files" | wc -l | tr -d ' ') modules)"

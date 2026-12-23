@@ -60,7 +60,7 @@ vertex FragmentData vertexMainInstanced(
     // Wind sway (FLAG_WIND): displace in the wind direction, weighted by height
     // above the instance origin (base planted, tips move) and phase-offset by
     // world position so a field doesn't sway in unison.
-    if (int(inst.flags) & 4) {
+    if (inst.flags & MaterialFlag_Wind) {
         float baseY = inst.model[3].y;
         float weight = saturate((worldPos.y - baseY) / max(camera.windHeight, 0.001));
         weight *= weight;
@@ -84,9 +84,9 @@ vertex FragmentData vertexMainInstanced(
     out.emission = inst.emission.xyz;
     out.textureFlags = inst.textureFlags;
     // FLAG_LAMP_STATE (ADR-0342; mesh.vert's twin): a vehicle's lamps are lenses in its body, tagged by role in their u
-    // (u = -1000 - role: 1 head, 2 tail, 3 indicator, 4 marker), and the lamps lit ride albedo.w as a mask (1 head,
-    // 2 brake, 4 left indicator lit, 8 right; the host moves it there off the model's bottom row). +x is the left.
-    const uint mask = uint(inst.albedo.w + 0.5);
+    // (u = -1000 - role: 1 head, 2 tail, 3 indicator, 4 marker), and the lamps lit ride the bottom row as a mask (1
+    // head, 2 brake, 4 left indicator lit, 8 right). +x is the left.
+    const uint mask = (inst.flags & MaterialFlag_LampState) ? uint(inst.rowData[0] + 0.5) : 0u;
     const float u = vertices[vid].texcoord[0];
     if (mask != 0u && u < -1000.5) {
         const int role = int(-1000.0 - u + 0.5);
@@ -144,7 +144,7 @@ fragment GBufferOut fragmentMain(
                             in.worldTangent, in.texcoord, in.vertexColor};
     // Per-vertex tint (default white) modulates the material albedo — this is
     // the procedural coloration channel (e.g. terrain grass/rock by height/slope).
-    SurfaceMaterial mat = {((int(material.flags) & 32) ? material.albedo : material.albedo * in.vertexColor), material.metallic,
+    SurfaceMaterial mat = {((material.flags & MaterialFlag_EmissiveVertexTint) ? material.albedo : material.albedo * in.vertexColor), material.metallic,
                            material.roughness, material.opacity,
                            material.flags, material.emission,
                            material.textureFlags};
@@ -184,7 +184,7 @@ fragment GBufferOut fragmentMainInstanced(
     }
     SurfaceGeometry geom = {in.worldPosition, in.worldNormal,
                             in.worldTangent, in.texcoord, in.vertexColor};
-    SurfaceMaterial mat = {((int(in.flags) & 32) ? in.albedo : in.albedo * in.vertexColor), in.metallic, in.roughness,
+    SurfaceMaterial mat = {((in.flags & MaterialFlag_EmissiveVertexTint) ? in.albedo : in.albedo * in.vertexColor), in.metallic, in.roughness,
                            in.opacity, in.flags, in.emission, in.textureFlags};
     return shadeSurface(geom, mat, camera, lightData, shadowData,
                         probeParams, probes, env,
@@ -208,7 +208,7 @@ fragment void fragmentFoliageDepthInstanced(
     texture2d<float> albedoMap [[texture(3)]],
     sampler texSampler [[sampler(2)]]
 ) {
-    if ((uint(in.textureFlags) & 1u) && (int(in.flags) & 2)) {
+    if ((in.textureFlags & 1u) && (in.flags & MaterialFlag_AlphaTest)) {
         if (albedoMap.sample(texSampler, in.texcoord).a < 0.5) discard_fragment();
     }
 }
@@ -247,7 +247,7 @@ fragment GBufferOut fragmentMainInstancedFoliage(
     }
     SurfaceGeometry geom = {in.worldPosition, in.worldNormal,
                             in.worldTangent, in.texcoord, in.vertexColor};
-    SurfaceMaterial mat = {((int(in.flags) & 32) ? in.albedo : in.albedo * in.vertexColor), in.metallic, in.roughness,
+    SurfaceMaterial mat = {((in.flags & MaterialFlag_EmissiveVertexTint) ? in.albedo : in.albedo * in.vertexColor), in.metallic, in.roughness,
                            in.opacity, in.flags, in.emission, in.textureFlags};
     return shadeSurface(geom, mat, camera, lightData, shadowData,
                         probeParams, probes, env,

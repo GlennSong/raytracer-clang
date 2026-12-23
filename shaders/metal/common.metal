@@ -22,7 +22,8 @@ struct VertexOut {
 // VertexOut + per-instance material values carried through interpolation
 // (constant within an instance) for the instanced path.
 struct FragmentData {
-    float4 position [[position]];
+    // (invariant: the foliage prepass and the lit pass run this stage in two pipelines, and the lit one tests EQUAL)
+    float4 position [[position, invariant]];
     float3 worldPosition;
     float3 worldNormal;
     float3 worldTangent;
@@ -32,9 +33,9 @@ struct FragmentData {
     float metallic;
     float roughness;
     float opacity;
-    float flags;
+    uint flags [[flat]];
     float3 emission;
-    uint textureFlags;
+    uint textureFlags [[flat]];
 };
 
 // Lit passes write HDR color + view-space normals (for SSR).

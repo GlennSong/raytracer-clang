@@ -52,6 +52,19 @@ struct CameraUniforms {
     simd_float4   wireColor;
 };
 
+// The material flags the shaders read: RenderMaterial::FLAG_* (renderer.h), which owns them; metal_renderer.mm asserts
+// that each one here is the same bit.
+enum MaterialFlag : uint32_t {
+    MaterialFlag_Checkerboard       = 1u << 0,
+    MaterialFlag_AlphaTest          = 1u << 1,
+    MaterialFlag_Wind               = 1u << 2,
+    MaterialFlag_EmissiveVertexTint = 1u << 5,
+    MaterialFlag_AlphaFromMap       = 1u << 6,
+    MaterialFlag_FrontOnly          = 1u << 7,
+    MaterialFlag_InteriorMap        = 1u << 16,
+    MaterialFlag_LampState          = 1u << 27,
+};
+
 struct ModelUniforms {
     simd_float4x4 model;
     simd_float4x4 normalMatrix;
@@ -75,7 +88,7 @@ struct MaterialUniforms {
     float       metallic;
     float       roughness;
     float       opacity;
-    float       flags;
+    uint32_t    flags;          // MaterialFlag bits; 8..15 the surface id
     uint32_t    textureFlags;
     simd_float3 emission;
 };
@@ -84,14 +97,16 @@ struct MaterialUniforms {
 struct GPUInstanceData {
     simd_float4x4 model;
     simd_float4x4 normalMatrix;
-    simd_float4   albedo;      // w: FLAG_LAMP_STATE's lit-lamp mask (ADR-0342), else 0
+    simd_float4   albedo;      // w unused
     float         metallic;
     float         roughness;
     float         opacity;
-    float         flags;
+    uint32_t      flags;       // MaterialFlag bits; 8..15 the surface id
     simd_float4   emission;    // w unused
     uint32_t      textureFlags;
-    float         _instPad[3];
+    // What rides the engine transform's bottom row (never a projective row): a vehicle's lit-lamp mask, a signal's
+    // state, a grass clump's rank and its ground's normal. `model` carries (0, 0, 0, 1) there.
+    float         rowData[3];
 };
 
 enum GPULightType : int {
