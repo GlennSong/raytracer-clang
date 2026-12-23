@@ -25,6 +25,43 @@ vertex float4 vertexShadowInstanced(
     return lightCamera.viewProjection * worldPos;
 }
 
+// The leaf caster (ADR-0129; follows shaders/vulkan/mesh_shadow_alpha.vert/.frag): leaf cards cast dappled shade, not
+// their solid rectangles, and one in a LOD band casts only on its side of the middle of each band edge, so a near
+// tree and its far card never both cast. (A solid caster is kept or dropped whole, by the host.)
+struct ShadowCutOut {
+    float4 position [[position]];
+    float3 worldPosition;
+    float2 texcoord;
+};
+
+vertex ShadowCutOut vertexShadowCutInstanced(
+    const device Vertex* vertices [[buffer(0)]],
+    constant CameraUniforms& lightCamera [[buffer(1)]],
+    const device GPUInstanceData* instances [[buffer(2)]],
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]]
+) {
+    ShadowCutOut out;
+    const float4 worldPos = instances[iid].model * float4(vertices[vid].position, 1.0);
+    out.position = lightCamera.viewProjection * worldPos;
+    out.worldPosition = worldPos.xyz;
+    out.texcoord = float2(vertices[vid].texcoord);
+    return out;
+}
+
+fragment void fragmentShadowCut(
+    ShadowCutOut in [[stage_in]],
+    constant ShadowCutUniforms& cut [[buffer(0)]],
+    texture2d<float> albedoMap [[texture(3)]],
+    sampler texSampler [[sampler(2)]]
+) {
+    const float alpha = albedoMap.sample(texSampler, in.texcoord).a;
+    const float4 b = cut.lodBand;
+    const float d = distance(in.worldPosition, cut.cameraPosition.xyz);
+    if ((b.y > b.x && d < 0.5 * (b.x + b.y)) || (b.w > b.z && d >= 0.5 * (b.z + b.w))) discard_fragment();
+    if (alpha < 0.5) discard_fragment();
+}
+
 // CDLOD terrain shadow caster (ADR-0036). Applies the SAME vertex morph as
 // terrainVertexMain — by the MAIN camera distance (lightCamera.cameraPosition
 // carries the real camera position; .viewProjection is the cascade's light VP) —

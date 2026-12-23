@@ -39,14 +39,14 @@ struct CameraUniforms {
     simd_float2   screenSize;
     float         nearPlane;
     float         farPlane;
-    // Wind (FLAG_WIND): foliage sway evaluated in the vertex shader. windDir.xz
-    // is the world-space sway direction; windTime is seconds.
-    simd_float3   windDir;
-    float         windTime;
-    float         windAmplitude;
-    float         windFrequency;
-    float         windHeight;     // height over which the sway weight ramps 0->1
-    float         _windPad;
+    // The weather's wind (ADR-0337), for the sway (windSway): the globals' wind1 and wind2 on Vulkan.
+    simd_float3   windDir;        // xz where the air goes, unit
+    float         windTime;       // seconds
+    simd_float2   windDrift;      // how far the air has gone (m): the gust patches' offset
+    float         windAmplitude;  // the sway at this speed
+    float         windSpeed;      // m/s
+    float         windGust;       // how squally
+    float         _windPad[3];
     // Wireframe line colour override: rgb is the line colour, w>0.5 enables it (the
     // lit fragment then returns this flat colour instead of shading). Set per pass.
     simd_float4   wireColor;
@@ -62,6 +62,12 @@ enum MaterialFlag : uint32_t {
     MaterialFlag_AlphaFromMap       = 1u << 6,
     MaterialFlag_FrontOnly          = 1u << 7,
     MaterialFlag_InteriorMap        = 1u << 16,
+    MaterialFlag_Grass              = 1u << 17,
+    MaterialFlag_LodBand            = 1u << 19,
+    MaterialFlag_SignalState        = 1u << 20,
+    MaterialFlag_EmissionFollowsPaint = 1u << 21,
+    MaterialFlag_Foliage            = 1u << 22,
+    MaterialFlag_Clutter            = 1u << 26,
     MaterialFlag_LampState          = 1u << 27,
 };
 
@@ -91,6 +97,20 @@ struct MaterialUniforms {
     uint32_t    flags;          // MaterialFlag bits; 8..15 the surface id
     uint32_t    textureFlags;
     simd_float3 emission;
+};
+
+// What one batch's material says beyond its colours: its distance bands (metres from the camera). Draws are batched only
+// where these are equal, so they are bound once a batch, not carried by every instance.
+struct DrawUniforms {
+    simd_float4 lodBand;     // FLAG_LOD_BAND: in over x..y, out over z..w (an equal pair is open)
+    simd_float4 grassFade;   // FLAG_GRASS: xy shrinks away over, zw grows in over
+    simd_float4 grassThin;   // FLAG_GRASS: xy the thinning band, z the share kept past it, w how much those grow
+};
+
+// The leaf casters' cut (fragmentShadowCut): the band a card casts in, by its distance from the camera.
+struct ShadowCutUniforms {
+    simd_float4 cameraPosition;   // xyz
+    simd_float4 lodBand;          // DrawUniforms::lodBand (all zero: no band)
 };
 
 // Per-instance variant of ModelUniforms + MaterialUniforms for batched draws.

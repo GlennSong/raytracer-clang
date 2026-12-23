@@ -128,19 +128,19 @@ How to read the columns:
 ### Foliage & impostors (new since August)
 | Feature | Vulkan | Metal | WebGPU | Notes |
 | --- | --- | --- | --- | --- |
-| Grass field: fade, continuous thinning, no shadow (FLAG_GRASS) | ✅ | ⚠️ | ⚠️ | 7ee76ef8, 56c0ce9a: clumps shrink away over a fade band by their rank (the transform's bottom row). Metal draws the field whole, unfaded, with shadows. WebGPU zeroes the bottom row (83127571) and draws it whole. |
-| Far grass: camera-facing cards, slope shear, flowers | ✅ | ❌ | ❌ | ADR-0097 (5f06d691) far field, reworked by ADR-0329 (247d99e6): one card turned to the camera in `mesh.vert`, sheared to the ground's slope. Elsewhere the cards stand still. |
-| Grass transmission + ground-normal shading | ✅ | ❌ | ❌ | cef1b397 (sun through the blades, halved in 46d8d4a3), ADR-0202 (grass shades with its ground's slope, `RT_GRASS_GROUND=0` A/B). |
-| Ground clutter (FLAG_CLUTTER) | ✅ | ⚠️ | ⚠️ | ADR-0212: stones and twigs planted like grass, lit as solids. Elsewhere drawn as plain meshes without the grass fade. |
-| Foliage card lighting (FLAG_FOLIAGE, banded crowns) | ✅ | ❌ | ❌ | ac6efb65: the card normal faces the viewer and bends part way to the sky, so a crown has no dark card backs. Metal/WebGPU light cards by their flat normal. |
-| Leaf transmission | ✅ | ❌ | ❌ | ADR-0129 / 0130: sun through the leaves at the crown's lit rim, tinted by the leaf colour. |
-| Tree cards fade edge-on; alpha coverage kept down the mips | ✅ | ❌ | ❌ | ADR-0190 (81a81ef9) + the Golus coverage fix for grass and banded tree cards. Elsewhere edge-on cards show as slivers and far cards thin away. |
-| LOD band: dithered per-pixel crossfade (FLAG_LOD_BAND) | ✅ | ❌ | ❌ | ADR-0129, 331d136f (complementary Bayer edges). `supportsLodBand()` is false on Metal/WebGPU, but the forest still flags its near models and impostors with the band, so on those backends **both draw at once** inside the band. |
-| City tier crossfade | ✅ | ❌ | ❌ | ADR-0226 (6419faea): a city cell crossfades between its LOD tiers through FLAG_LOD_BAND. `render_system.cpp` checks `supportsLodBand()`, so Metal/WebGPU fall back to a hard swap (graceful). |
+| Grass field: fade, continuous thinning, no shadow (FLAG_GRASS) | ✅ | 🟡 | ⚠️ | 7ee76ef8, 56c0ce9a: clumps shrink away over a fade band by their rank (the transform's bottom row). Metal since 2026-12-23 (`vertexMainInstanced`, skipped in the shadow pass). WebGPU zeroes the bottom row (83127571) and draws it whole. |
+| Far grass: camera-facing cards, slope shear, flowers | ✅ | 🟡 | ❌ | ADR-0097 (5f06d691) far field, reworked by ADR-0329 (247d99e6): one card turned to the camera in `mesh.vert`, sheared to the ground's slope; Metal's `vertexMainInstanced` does the same. On WebGPU the cards stand still. |
+| Grass transmission + ground-normal shading | ✅ | 🟡 | ❌ | cef1b397 (sun through the blades, halved in 46d8d4a3), ADR-0202 (grass shades with its ground's slope, `RT_GRASS_GROUND=0` A/B on Vulkan). Metal: `shadeSurface`. |
+| Ground clutter (FLAG_CLUTTER) | ✅ | 🟡 | ⚠️ | ADR-0212: stones and twigs planted like grass, lit as solids. On WebGPU drawn as plain meshes without the grass fade. |
+| Foliage card lighting (FLAG_FOLIAGE, banded crowns) | ✅ | 🟡 | ❌ | ac6efb65: the card normal faces the viewer and bends part way to the sky, so a crown has no dark card backs. WebGPU lights cards by their flat normal. |
+| Leaf transmission | ✅ | 🟡 | ❌ | ADR-0129 / 0130: sun through the leaves at the crown's lit rim, tinted by the leaf colour. |
+| Tree cards fade edge-on; alpha coverage kept down the mips | ✅ | 🟡 | ❌ | ADR-0190 (81a81ef9) + the Golus coverage fix for grass and banded tree cards (Metal: `leafCut`, one function for the prepass and the lit pass). On WebGPU edge-on cards show as slivers and far cards thin away. |
+| LOD band: dithered per-pixel crossfade (FLAG_LOD_BAND) | ✅ | 🟡 | ❌ | ADR-0129, 331d136f (complementary Bayer edges). Metal: `outsideLodBand`, and a solid thing casts its shadow whole or not at all by its origin, as on Vulkan. `supportsLodBand()` is false on WebGPU, but the forest still flags its near models and impostors with the band, so there **both draw at once** inside the band. |
+| City tier crossfade | ✅ | 🟡 | ❌ | ADR-0226 (6419faea): a city cell crossfades between its LOD tiers through FLAG_LOD_BAND. `render_system.cpp` checks `supportsLodBand()`, so WebGPU falls back to a hard swap (graceful). |
 | Many-view impostors (FLAG_IMPOSTOR_VIEWS) | ✅ | ❌ | ❌ | ADR-0193 (c8708759): one card per far tree, turned to the camera in `mesh.vert`; `mesh.frag` blends the 4 nearest of 8x3 baked views. On by default (`RT_IMPOSTOR_VIEWS=0` turns it off). Without `supportsImpostorViews()` (Metal, WebGPU) the forest draws the plain crossed cards instead (ADR-0790; seen on Metal 2026-12-22). |
 | Impostor self-shadow | ✅ | ❌ | ❌ | ADR-0202 (9966d6f3): a far crown shadows itself from its sun-side views' depth. `RT_IMPOSTOR_SELF_SHADOW=0` A/B. |
-| Alpha-cut shadow casters | ✅ | ❌ | ❌ | ADR-0129 (0759b53f): `mesh_shadow_alpha.vert/.frag` discards under the leaf mask in the shadow pass. Metal's and WebGPU's shadow pipelines are depth-only (no fragment stage), so leaf cards cast solid quad shadows. |
-| Wind from the weather, gust fronts | ✅ | ⚠️ | ⚠️ | ADR-0337 (34143f25): one weather wind for everything; travelling gust bands and a mean downwind lean in `mesh.vert`. Metal/WebGPU have the basic FLAG_WIND sway only. |
+| Alpha-cut shadow casters | ✅ | 🟡 | ❌ | ADR-0129 (0759b53f): `mesh_shadow_alpha.vert/.frag` discards under the leaf mask in the shadow pass; Metal's twin is `fragmentShadowCut`. WebGPU's shadow pipeline is depth-only (no fragment stage), so leaf cards cast solid quad shadows. |
+| Wind from the weather, gust fronts | ✅ | 🟡 | ⚠️ | ADR-0337 (34143f25): one weather wind for everything; travelling gust bands and a mean downwind lean in `mesh.vert` (Metal: `windSway`, with the same noise bit for bit). WebGPU has the basic FLAG_WIND sway only. `RT_WIND_TIME=<s>` pins the clock on Metal for comparing pictures. |
 
 ### City: windows, glass, lamps (new since August)
 | Feature | Vulkan | Metal | WebGPU | Notes |
@@ -151,11 +151,12 @@ How to read the columns:
 | Facade glass reflects like coated glass (`RT_GLASS_REFLECT`, 3x) | ✅ | ❌ | ❌ | b8ec6b32: F0 of metallic-0.9/roughness-0.08 glass scaled by `ambient.w`. WebGPU uses `ambient.w` for wind time. |
 | Glass as a filter (`RT_GLASS`) | ✅ | ❌ | ❌ | 22b4dfad: clear glass passes the view (absorbing 0.4 of its opacity) and adds its reflection, instead of laying a grey veil. Metal uses the old alpha blend; WebGPU has no transparent pass. |
 | The viewer's own glass: room reflection, ceiling panels, double glazing | ✅ | ❌ | ❌ | 22b4dfad, 6d98e22f, e5faa0ed: inside `SceneLighting::viewerBox`, windows reflect the lit room (`roomRadiance`) and the office ceiling panels (`ceilingPanels`) at ~15 %. |
-| Emission follows paint (FLAG_EMISSION_FOLLOWS_PAINT) | ✅ | ❌ | 🟡 | 2a3f4499: a room's faint self-light scales with its paint (a dark bar stays dark). `renderer.h` says "Metal owed". |
-| Traffic signal state (FLAG_SIGNAL_STATE) | ✅ | ❌ | ❌ | fe9726d4: one static signal model; the state in the instance's bottom row lights the green/amber/red lens in `mesh.vert`. Elsewhere all three lenses stay dark. |
-| Vehicle lamps lit by a mask (FLAG_LAMP_STATE) | ✅ | 🟡 | ❌ | ADR-0342 (ecc43987, 2026-11-06): lenses tagged by role in their u; head/brake/indicator/marker mask in the bottom row. Metal port moves the mask to `albedo.w` (`lighting_entry.metal`), unrun. WebGPU zeroes the bottom row, so no lamps light. |
+| Emission follows paint (FLAG_EMISSION_FOLLOWS_PAINT) | ✅ | 🟡 | 🟡 | 2a3f4499: a room's faint self-light scales with its paint (a dark bar stays dark). |
+| Traffic signal state (FLAG_SIGNAL_STATE) | ✅ | 🟡 | ❌ | fe9726d4: one static signal model; the state in the instance's bottom row lights the green/amber/red lens in `mesh.vert` (Metal: `vertexMainInstanced`). On WebGPU all three lenses stay dark. |
+| Vehicle lamps lit by a mask (FLAG_LAMP_STATE) | ✅ | 🟡 | ❌ | ADR-0342 (ecc43987, 2026-11-06): lenses tagged by role in their u; head/brake/indicator/marker mask in the bottom row. Metal carries that row as `GPUInstanceData::rowData`. WebGPU zeroes the bottom row, so no lamps light. |
+| Vehicle part finishes and tyre tread | ✅ | 🟡 | ❌ | ADR-0762 / 0763: rubber, chrome and black trim in the one body mesh, told apart by tags in their u; the tread drawn by formula. Metal shades the tread's grooves but has no relief on them. |
 | Sprites: particles, beacon glows (FLAG_ALPHA_FROM_MAP) | ✅ | 🟡 | ❌ | 6ded9757, ADR-0239: the albedo map's alpha shapes a billboard in the transparent pass; sprites leave the glass path. Metal honours the flag in `lighting_surface.metal`. WebGPU has no transparent pass. |
-| Sprites cast no shadow | ✅ | ⚠️ | ❌ | ADR-0328 addendum (ae23e3b2): the dust's square shadows. Metal casts from opaque draws only, which probably excludes sprites — unclear from code. |
+| Sprites cast no shadow | ✅ | 🟡 | ❌ | ADR-0328 addendum (ae23e3b2): the dust's square shadows. Metal's shadow pass skips them by flag. |
 
 ### Screen-space post
 | Feature | Vulkan | Metal | WebGPU | Notes |
@@ -220,12 +221,12 @@ goes ✅/🟡.
 
 ### Metal
 1. Many-view forest impostors: the crossed cards stand in (FLAG_IMPOSTOR_VIEWS).
-2. LOD band crossfade: forest near models and impostors both draw inside the band (FLAG_LOD_BAND).
+2. ~~LOD band crossfade~~ (written 2026-12-23, unrun).
 3. Terrain layers, terrain normal/cover/macro maps, surface relief, crags, stains — the island ground falls back to `surfTerrain`.
 4. Rivers/lakes flow-map water (id 20) and the water composite (depth opacity, Fresnel, sparkle, foam), surf.
-5. Grass: fade/thinning, far camera-facing cards, transmission, ground-normal shading.
-6. Foliage card lighting, leaf transmission, edge-on card fade, alpha-cut shadow casters.
-7. Traffic signal state (lenses stay dark).
+5. ~~Grass: fade/thinning, far camera-facing cards, transmission, ground-normal shading~~ (written 2026-12-23, unrun).
+6. ~~Foliage card lighting, leaf transmission, edge-on card fade, alpha-cut shadow casters~~ (written 2026-12-23, unrun).
+7. ~~Traffic signal state~~ (written 2026-12-23, unrun).
 8. Glass: filter model, 3x facade reflectance, the viewer's own glass room/ceiling panels.
 9. Clouds: history reprojection, per-pixel march offsets/sun cone, cloud types.
 10. Terrain horizon shadows (mountains at sunset).
@@ -233,8 +234,8 @@ goes ✅/🟡.
 12. Underwater.
 13. Material features (triplanar, variation, top layer) and UV blend.
 14. Game UI layer (map tool, UI text, watch).
-15. Emission follows paint; SSAO distance fade; gust wind.
-16. Run the blind Metal ports once on a Mac: lamp mask, interior map, front-only panes, lit-pane decode, sprites, stars/moon/light pollution.
+15. SSAO distance fade. (~~Emission follows paint; gust wind~~: written 2026-12-23, unrun.)
+16. Run the blind Metal ports once on a Mac: everything struck out above, vehicle finishes, lamp mask, interior map, front-only panes, lit-pane decode, sprites, stars/moon/light pollution.
 17. Perf only: occlusion culling, GPU crowd, packed vertex, two-phase upload, clustered lights, per-pass GPU timing, `mem?`.
 
 ### WebGPU
@@ -348,6 +349,9 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
 - **2026-12-22, later (same Mac):** step 0 of the audit's order of work (ADR-0790). `ci_town` and `river_town` run at
   noon and 22:00: no crash, no white night, far walkers on their pavements, far trees with their cut-outs, a blue sea.
   Not compared with Vulkan. Seen and left for the lit pass (step 2): the ground's colour is a dark maroon.
+- **2026-12-23 (Linux, no Mac):** written blind for Metal: the material flags as a whole number, the instance's data
+  row, LOD bands, grass and clutter, foliage lighting and cuts, leaf shadows, the weather's wind, signals, emission
+  following paint, vehicle finishes. Nobody has looked at any of it on a Mac, so every row it touched is 🟡.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

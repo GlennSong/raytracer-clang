@@ -18,9 +18,51 @@ struct SurfaceGeometry {
     float3 worldTangent;
     float2 texcoord;
     float3 vertexColor;   // the emission tint, and a lit pane's packed glass + lit tint
+    float2 pixel;         // the fragment's place on the screen, for the dithered cuts
+    float2 groundXZ;      // FLAG_GRASS: its ground's normal, x and z
 };
 
+// The cuts and the foliage lighting below follow shaders/vulkan/mesh.frag at cc84070.
+
+// FLAG_LOD_BAND (ADR-0129): is this pixel cut? Drawn only inside a distance band, dithered at its edges on a 4x4 Bayer
+// grid. A fade-out keeps the pixels under its threshold and a fade-in those above, so a model going and its stand-in
+// arriving over the same band split every pixel between them.
+bool outsideLodBand(uint flags, float4 band, float dist, float2 pixel) {
+    if (!(flags & MaterialFlag_LodBand)) return false;
+    const float bayer[16] = {0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0};
+    const int2 q = int2(pixel) & 3;
+    const float threshold = (bayer[q.y * 4 + q.x] + 0.5) / 16.0;
+    return (band.y > band.x && smoothstep(band.x, band.y, dist) <= 1.0 - threshold) ||
+           (band.w > band.z && 1.0 - smoothstep(band.z, band.w, dist) <= threshold);
+}
+
+// The alpha an alpha-cut surface is cut by (under 0.5 is gone). A thin blade's alpha averages away down the mips, so
+// grass and tree cards take it back (Golus); and a tree card seen edge-on is a sliver, so it thins away as the view
+// grazes it (ADR-0190). `faceN` is the triangle's own face: a card's normals are bent out of the crown.
+float leafCut(float alpha, float mip, uint flags, uint textureFlags, float3 worldNormal, float3 faceN, float3 toEye) {
+    const bool treeCard = (flags & (MaterialFlag_LodBand | MaterialFlag_Foliage)) != 0u;
+    if (treeCard || (flags & MaterialFlag_Grass)) alpha *= 1.0 + max(mip, 0.0) * 0.3;
+    if ((flags & MaterialFlag_LodBand) && (textureFlags & 4u) && abs(worldNormal.y) > 0.9)
+        alpha *= smoothstep(0.12, 0.42, abs(normalize(toEye).y));   // (an impostor's flat top card)
+    else if (treeCard && dot(faceN, faceN) > 1e-20)
+        alpha *= smoothstep(0.08, 0.3, abs(dot(normalize(faceN), normalize(toEye))));
+    return alpha;
+}
+
+// A TYRE'S TREAD (vehicle_lamps.h kTreadTagBase, ADR-0763): how high the rubber stands, 0 a groove's floor .. 1 the
+// face. a = 0..1 across, p = pitches round, soft = a pixel's own size in each.
+float treadHeight(float a, float p, float2 soft) {
+    const float rib = floor(a * 5.0);
+    const float g = abs(fract(a * 5.0 + 0.5) - 0.5) / 5.0;
+    const float inside = step(0.1, a) * step(a, 0.9);
+    const float ring = mix(1.0, smoothstep(0.012, 0.024 + soft.x, g), inside);
+    const float slant = (rib - 2.0) * (a * 5.0 - rib - 0.5) * 0.35;
+    const float s = abs(fract(p + rib * 0.5 + slant + 0.5) - 0.5);
+    return min(ring, smoothstep(0.05, 0.11 + soft.y, s));
+}
+
 GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
+                         constant DrawUniforms& draw,
                          constant CameraUniforms& camera,
                          device const LightUniforms& lightData,
                          constant ShadowUniforms& shadowData,
@@ -40,6 +82,11 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          sampler shadowSampler,
                          sampler envSampler,
                          sampler texSampler) {
+    // (the derivatives first: they need the whole quad, and the cuts below end parts of it)
+    const float3 faceN = cross(dfdx(geom.worldPosition), dfdy(geom.worldPosition));
+    const float2 uvPixel = fwidth(geom.texcoord);
+    const float3 toEye = camera.cameraPosition - geom.worldPosition;
+    if (outsideLodBand(mat.flags, draw.lodBand, length(toEye), geom.pixel)) discard_fragment();
     // Shadow debug view: the sun's shadow factor as grayscale (white = lit,
     // black = shadowed), to inspect the shadow path in isolation.
     if (shadowData.debugShadow == 5) {
@@ -80,6 +127,19 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         }
     }
     if (mat.flags & MaterialFlag_EmissiveVertexTint) emit *= paneTint;
+    // a room's faint self-light stays in proportion to its paint
+    else if (mat.flags & MaterialFlag_EmissionFollowsPaint) emit *= geom.vertexColor;
+    // A VEHICLE PART'S OWN FINISH (vehicle_lamps.h kFinishTagBase, ADR-0762): rubber, chrome, black trim in the one body
+    // mesh -- u = -1010 (not metal) or -1011 (metal), v the roughness; a tyre's tread below -1015
+    if ((mat.flags & MaterialFlag_LampState) && geom.texcoord.x < -1009.5) {
+        const bool tread = geom.texcoord.x < -1015.0;
+        mtl = !tread && geom.texcoord.x < -1010.5 ? 1.0 : 0.0;
+        rough = tread ? 0.92 : clamp(geom.texcoord.y, 0.04, 1.0);
+        // (once a slot is under about two pixels the pattern gives way to its average, before it can crawl)
+        if (tread)
+            albedo *= mix(0.80, mix(0.30, 1.0, treadHeight(-1020.0 - geom.texcoord.x, geom.texcoord.y, uvPixel)),
+                          1.0 - smoothstep(0.2, 0.5, uvPixel.y));
+    }
     // FLAG_INTERIOR_MAP (bit 16): a virtual room behind the pane — mirrors
     // mesh.frag (see there for the layout of the room atlas in the albedo slot).
     const bool interiorMap = (mat.flags & MaterialFlag_InteriorMap) != 0u;
@@ -127,7 +187,10 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         float4 base = albedoMap.sample(texSampler, geom.texcoord);
         // Alpha-cut foliage (FLAG_ALPHA_TEST): drop fragments under the leaf
         // silhouette so cards stay crisp in the opaque pass.
-        if ((mat.flags & MaterialFlag_AlphaTest) && base.a < 0.5) discard_fragment();
+        if (mat.flags & MaterialFlag_AlphaTest) {
+            const float mip = albedoMap.calculate_clamped_lod(texSampler, geom.texcoord);
+            if (leafCut(base.a, mip, mat.flags, tf, geom.worldNormal, faceN, toEye) < 0.5) discard_fragment();
+        }
         if (mat.flags & MaterialFlag_AlphaFromMap) mapAlpha = base.a;
         albedo *= base.rgb;
     }
@@ -149,11 +212,31 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                               geom.texcoord, camera.windTime);
 
     float3 normal = normalize(geom.worldNormal);
+    // FOLIAGE CARDS: a card lit by its own flat normal shows its orientation, its back face dark. Turn the normal to the
+    // viewer, then bend it: grass mostly to its ground's normal (a meadow shades as the slope it grows on), a tree's
+    // leaf cards part way to the sky. A card WITH a normal picture (a far tree) is turned after its picture is read.
+    const bool grassCard = (mat.flags & MaterialFlag_Grass) && !(mat.flags & MaterialFlag_Clutter);
+    const bool leafCard = (mat.flags & MaterialFlag_AlphaTest) &&
+                          (mat.flags & (MaterialFlag_LodBand | MaterialFlag_Foliage)) != 0u;
+    const bool pictureCard = leafCard && (tf & 4u) != 0u;
+    const float3 cardN = normal;
+    if ((grassCard || leafCard) && !pictureCard) {
+        // (a blade by its horizontal facing only: leaning blades at eye height flipped as the eye passed them)
+        if (grassCard ? dot(normal.xz, toEye.xz) < 0.0 : dot(normal, toEye) < 0.0) normal = -normal;
+        const float2 slope = grassCard ? geom.groundXZ : float2(0.0);
+        const float3 up = float3(slope.x, sqrt(max(1.0 - dot(slope, slope), 0.0)), slope.y);
+        normal = normalize(mix(normal, up, grassCard ? 0.7 : 0.45));
+    }
     if (tf & 4u) {
         float3 T = normalize(geom.worldTangent - normal * dot(normal, geom.worldTangent));
         float3 B = cross(normal, T);
         float3 tsNormal = normalMap.sample(texSampler, geom.texcoord).xyz * 2.0 - 1.0;
         normal = normalize(T * tsNormal.x + B * tsNormal.y + normal * tsNormal.z);
+        if (pictureCard) {
+            // the crown from behind: mirrored through the card, so its sides are still out and its top still up
+            if (dot(cardN, toEye) < 0.0) normal -= 2.0 * dot(normal, cardN) * cardN;
+            normal = normalize(mix(normal, float3(0.0, 1.0, 0.0), 0.2));
+        }
     }
     // Procedural relief for surfaces with no baked normal/roughness map (road,
     // water, terrain). Lives with each material in surface_*.metal.
@@ -241,6 +324,27 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     float3 directLight = evaluateLighting(geom.worldPosition, normal, viewDir,
                                            albedo, mtl, rough,
                                            f0, lightData, directShadow);
+
+    // SUN THROUGH BLADES AND LEAVES, the cheap stand-in for subsurface scattering: strongest looking toward the sun,
+    // only where it reaches, warmer than the leaf; for grass more at the thin tips (v runs 0 root .. 1 tip). Leaves
+    // that are not green -- a blossom, a red maple -- glow their own hue (ADR-0129).
+    if (grassCard || leafCard) {
+        for (int i = 0; i < lightData.lightCount && i < RT_MAX_LIGHTS; i++) {
+            if (lightData.lights[i].type != LightType_Directional) continue;
+            const float towardSun = max(dot(-viewDir, normalize(lightData.lights[i].direction)), 0.0);
+            float3 through;
+            if (grassCard) {
+                through = albedo * float3(1.7, 1.9, 0.8) * (0.05 + 0.42 * pow(towardSun, 5.0))
+                        * smoothstep(0.1, 1.0, geom.texcoord.y);
+            } else {
+                const float greenness = saturate((albedo.g - max(albedo.r, albedo.b)) * 10.0);
+                through = albedo * mix(float3(1.8), float3(1.7, 2.1, 0.9), greenness)
+                        * (0.06 + 0.75 * pow(towardSun, 4.0));
+            }
+            directLight += through * lightData.lights[i].color * (lightData.lights[i].intensity * sunV / M_PI_F);
+            break;
+        }
+    }
 
     float3 ambientDiffuse = albedo * envDiffuse * lightData.ambientTint
                           * lightData.ambientMultiplier * (1.0 - mtl) * ao;

@@ -34,6 +34,7 @@ public:
     void setInstanceCapacities(uint32_t instances, uint32_t shadow,
                                uint32_t foliage) override;
     float lastGpuFrameMs() const override;
+    bool supportsLodBand() const override { return true; }
     bool setPresentSync(bool enabled) override;
     bool requestFrameDump(const std::string& path) override;
 

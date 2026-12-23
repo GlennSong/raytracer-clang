@@ -36,6 +36,7 @@ struct FragmentData {
     uint flags [[flat]];
     float3 emission;
     uint textureFlags [[flat]];
+    float2 groundXZ [[flat]];   // FLAG_GRASS: the normal of the ground it grows on, x and z
 };
 
 // Lit passes write HDR color + view-space normals (for SSR).
@@ -58,6 +59,41 @@ float3 applyCheckerboard(float3 albedo, float3 worldPos) {
     int cz = int(floor(worldPos.z));
     bool dark = ((cx + cz) & 1) != 0;
     return dark ? albedo * 0.3 : albedo;
+}
+
+// --- The engine's hash and value noise -------------------------------------
+// Bit for bit hash.h (lowbias32, hashCell, unit24) and procgen/noise.h (valueNoise2), as shaders/vulkan/hash.glsl is:
+// the gusts the grass bows to are the ones the CPU flies a glider through. Keep the three alike.
+uint lowbias32(uint h) {
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return h;
+}
+uint hashCell(uint a, uint b, uint seed) {
+    return lowbias32(a * 0x9E3779B1u ^ b * 0x85EBCA77u ^ seed * 0xC2B2AE3Du);
+}
+float unit24(uint h) { return float(h & 0xFFFFFFu) / 16777216.0; }
+float valueNoise2(float2 p, uint seed) {
+    const float2 f = floor(p);
+    const int2 c = int2(f);
+    float2 t = p - f;
+    t = t * t * (3.0 - 2.0 * t);
+    const float a = unit24(hashCell(uint(c.x), uint(c.y), seed));
+    const float b = unit24(hashCell(uint(c.x + 1), uint(c.y), seed));
+    const float d = unit24(hashCell(uint(c.x), uint(c.y + 1), seed));
+    const float e = unit24(hashCell(uint(c.x + 1), uint(c.y + 1), seed));
+    return mix(mix(a, b, t.x), mix(d, e, t.x), t.y);
+}
+// engine/wind.h windGustFactor: 1 - gust/2 .. 1 + gust, patches ~120 m across carried downwind
+float windGustFactor(float2 xz, float2 drift, float gust) {
+    const float s = 1.0 / 120.0;
+    const float2 q = xz - drift;
+    const float n = 0.65 * valueNoise2(q * s, 0x57u) +
+                    0.35 * valueNoise2(float2(q.x * s * 2.7 + 5.3, q.y * s * 2.7 - 1.9), 0x57u);
+    return 1.0 + gust * (1.5 * n - 0.5);
 }
 
 // --- Surface primitives (kept byte-for-byte with scene.cpp) -----------------

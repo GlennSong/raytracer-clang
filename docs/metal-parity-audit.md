@@ -97,9 +97,12 @@ keep Metal's current bindings, so the lit pass moves over feature by feature.
 Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's saved cameras) and a ledger update.
 
 0. **Stop the breakage (done 2026-12-22).** Items 1 to 3 above, plus honouring `FLAG_SHADOW_ONLY`.
-1. **The Metal base.** Material flags as a uint, `mesh`'s per-draw data as Vulkan has it, per-pass GPU timing,
-   memoryless targets and fewer full-screen loads and stores.
-2. **The lit pass, a feature at a time.** Ground layers, tree blending and foliage, water, glass, signals, shadows.
+1. **The Metal base (part written 2026-12-23, not yet run on a Mac).** Done: material flags as a uint, the per-draw
+   data (`DrawUniforms`, `rowData`). Still to do, and needing a Mac to measure: per-pass GPU timing, memoryless targets
+   and fewer full-screen loads and stores.
+2. **The lit pass, a feature at a time (begun 2026-12-23, not yet run on a Mac).** Written: foliage, grass, LOD bands,
+   leaf shadows, wind, signals, vehicle finishes. Still to do: ground layers, bark blending and the other material
+   features, many-view tree cards, water, glass.
 3. **Sky and exposure.** Physical sky, sky cube, aerial volume, auto exposure, clouds. Removes the classic-sky fallback.
 4. **Depth prepass, motion, MetalFX.** Before the costly effects, given the frame time above. MetalFX in place of a TAA
    or FSR 2 port.
@@ -114,7 +117,8 @@ The game UI layer (map tool, in-game text, watch) is small and can go earlier if
 
 - No macOS CI job ran on the last push: GitHub never assigned it a runner (run 50973633280).
 - CI compiles the Metal shaders but never draws, so items 1 and 2 passed unseen. A Mac step that loads a level at noon and at
-  night and fails on a crash or a flat frame would have caught both.
+  night and fails on a crash or a flat frame would have caught both. Written 2026-12-23:
+  `.github/workflows/metal-frames.yml` draws `prefab_street` at 12:00 and 22:00 and keeps the pictures with the run.
 - #374 lists two lane and driving tests that fail only on macOS. Run afterwards on this Mac, five more
   fail, the same on unmodified code: `tolerance_literals_no_new_bare_tolerance_in_roads_or_driving`,
   `mesh_audit_vehicles_and_people`, `ci_town_pedestrians_walk_and_keep_apart` (4.6 walking, wants over 8), and the

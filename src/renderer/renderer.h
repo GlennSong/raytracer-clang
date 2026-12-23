@@ -125,7 +125,7 @@ struct RenderMaterial {
     // GROUND COVER (the grass field, GrassSystem): each instance shrinks to nothing as the
     // camera distance to its origin crosses [fadeStart, fadeEnd] below, so the field thins
     // away instead of popping at a draw distance; and it casts no shadow (a field of blades
-    // in the shadow map is noise and cost). Vulkan; Metal draws it unfaded, with shadows.
+    // in the shadow map is noise and cost). Vulkan + Metal.
     static constexpr uint32_t FLAG_GRASS = 1u << 17;
     // FLAG_SHADOW_ONLY (bit 18): drawn into the shadow maps and nowhere else -- an object the
     // occlusion test hid from the camera (engine/occlusion.h) still shades what the camera sees.
@@ -134,19 +134,19 @@ struct RenderMaterial {
     // FLAG_LOD_BAND (bit 19, ADR-0129): the surface is drawn only inside a distance band from the
     // camera, dithered in over [lodIn0, lodIn1] and out over [lodOut0, lodOut1] (an edge pair left
     // equal is open) -- so a near model and its far impostor CROSSFADE per pixel instead of popping.
-    // Not with FLAG_GRASS (which owns the same push slot). Vulkan.
+    // Not with FLAG_GRASS (which owns the same push slot). Vulkan + Metal.
     static constexpr uint32_t FLAG_LOD_BAND = 1u << 19;
     // A traffic signal's state rides each instance's bottom row (Mat4::m[3][0]: 0 none, 1 green, 2 amber, 3 red);
     // mesh.vert lights the lamp of that colour. One static model per signal; only the number changes.
     static constexpr uint32_t FLAG_SIGNAL_STATE = 1u << 20;
     // FLAG_EMISSION_FOLLOWS_PAINT (bit 21): the emission is scaled by the vertex colour like the albedo -- a room's
     // faint self-light (interior drywall) stays in proportion to its paint, so an oxblood bar wall is not lifted to
-    // grey. Vulkan + WebGPU (Metal owed).
+    // grey. Every backend.
     static constexpr uint32_t FLAG_EMISSION_FOLLOWS_PAINT = 1u << 21;
     // FLAG_FOLIAGE (bit 22): alpha-cut tree leaf cards lit AS FOLIAGE -- the normal faces the viewer (a card's back
     // is not a dark side), bends part way to the sky, and the sun shines through -- as the forest's banded crowns
     // (FLAG_LOD_BAND) always were. For a crown with no band: the tree lab's recipe trees (Glenn, 2026-10-17: the
-    // sakura came out a dusky mauve, half its cards their dark backs). Vulkan.
+    // sakura came out a dusky mauve, half its cards their dark backs). Vulkan + Metal.
     static constexpr uint32_t FLAG_FOLIAGE = 1u << 22;
     // FLAG_UV_BLEND (bit 23; ADR-0183, Glenn, 2026-10-18: "we need to blend those textures better"): the mesh's tangent
     // slot is DATA (RenderMesh::tangentIsData) -- a second UV and a weight (u2, v2, w) -- and the albedo and normal maps
@@ -163,7 +163,7 @@ struct RenderMaterial {
     // reads the terrain normal map for it (setTerrainNormalMap). Vulkan.
     static constexpr uint32_t FLAG_TERRAIN = 1u << 25;
     // FLAG_CLUTTER (bit 26, with FLAG_GRASS): ground clutter planted like grass (GrassSystem: its rank, its fade) but a
-    // SOLID little mesh -- not a blade turned to the viewer and bent to the sky, no light through it. Vulkan.
+    // SOLID little mesh -- not a blade turned to the viewer and bent to the sky, no light through it. Vulkan + Metal.
     static constexpr uint32_t FLAG_CLUTTER = 1u << 26;
     // FLAG_LAMP_STATE (bit 27, ADR-0342): a vehicle's lamps are lenses in its own body, tagged by role in their u
     // (engine/vehicle_lamps.h LensRole), and the lamps lit ride each instance's bottom row as a mask (Mat4::m[3][0]):

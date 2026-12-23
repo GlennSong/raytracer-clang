@@ -33,6 +33,7 @@
 #include <vector>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 
 // Headless frame capture (declaration only — the implementation is compiled
 // into model_importer.cpp alongside the glTF importer's stb usage).
@@ -727,9 +728,27 @@ static_assert(MaterialFlag_EmissiveVertexTint == RenderMaterial::FLAG_EMISSIVE_V
 static_assert(MaterialFlag_AlphaFromMap == RenderMaterial::FLAG_ALPHA_FROM_MAP);
 static_assert(MaterialFlag_FrontOnly == RenderMaterial::FLAG_FRONT_ONLY);
 static_assert(MaterialFlag_InteriorMap == RenderMaterial::FLAG_INTERIOR_MAP);
+static_assert(MaterialFlag_Grass == RenderMaterial::FLAG_GRASS);
+static_assert(MaterialFlag_LodBand == RenderMaterial::FLAG_LOD_BAND);
+static_assert(MaterialFlag_SignalState == RenderMaterial::FLAG_SIGNAL_STATE);
+static_assert(MaterialFlag_EmissionFollowsPaint == RenderMaterial::FLAG_EMISSION_FOLLOWS_PAINT);
+static_assert(MaterialFlag_Foliage == RenderMaterial::FLAG_FOLIAGE);
+static_assert(MaterialFlag_Clutter == RenderMaterial::FLAG_CLUTTER);
 static_assert(MaterialFlag_LampState == RenderMaterial::FLAG_LAMP_STATE);
 // ...and what only the instanced vertex stage does: a lone draw with one of these takes that path too, one instance
-static constexpr uint32_t kInstancedOnlyFlags = RenderMaterial::FLAG_WIND | RenderMaterial::FLAG_LAMP_STATE;
+static constexpr uint32_t kInstancedOnlyFlags = RenderMaterial::FLAG_WIND | RenderMaterial::FLAG_LAMP_STATE |
+                                                RenderMaterial::FLAG_SIGNAL_STATE | RenderMaterial::FLAG_GRASS;
+
+static DrawUniforms drawUniformsOf(const RenderMaterial& m) {
+    DrawUniforms d = {};
+    if (m.flags & RenderMaterial::FLAG_LOD_BAND)
+        d.lodBand = simd_make_float4(m.lodIn0, m.lodIn1, m.lodOut0, m.lodOut1);
+    if (m.flags & RenderMaterial::FLAG_GRASS) {
+        d.grassFade = simd_make_float4(m.fadeStart, m.fadeEnd, m.fadeInStart, m.fadeInEnd);
+        d.grassThin = simd_make_float4(m.thinStart, m.thinEnd, m.keepFar, m.growFar);
+    }
+    return d;
+}
 
 static simd_float4x4 inverseTranspose(simd_float4x4 m) {
     return simd_transpose(simd_inverse(m));
@@ -964,6 +983,7 @@ struct MetalRenderer::Impl {
     id<MTLTexture> shadowMap;
     id<MTLRenderPipelineState> shadowPipeline;
     id<MTLRenderPipelineState> shadowInstancedPipeline;
+    id<MTLRenderPipelineState> shadowCutPipeline;   // leaf cards: its fragment stage cuts
     id<MTLRenderPipelineState> terrainShadowPipeline;   // CDLOD morphing caster
     id<MTLDepthStencilState> shadowDepthState;
     id<MTLSamplerState> shadowSampler;
@@ -1021,7 +1041,18 @@ struct MetalRenderer::Impl {
         MeshHandle meshHandle;
         Mat4 transform;
         RenderMaterial material;
+        DrawUniforms draw;        // drawUniformsOf(material)
         float distanceToCamera;
+
+        // One instanced draw takes one mesh and one set of bands (two LOD tiers of a cell mid-crossfade share a mesh)
+        bool batchesWith(const DrawCall& o) const {
+            return meshHandle == o.meshHandle && std::memcmp(&draw, &o.draw, sizeof(draw)) == 0;
+        }
+        // ...and the order that lays each batch in one run
+        static bool byBatch(const DrawCall& a, const DrawCall& b) {
+            if (!(a.meshHandle == b.meshHandle)) return a.meshHandle < b.meshHandle;
+            return std::memcmp(&a.draw, &b.draw, sizeof(a.draw)) < 0;
+        }
     };
 
     std::vector<DrawCall> opaqueDrawCalls;
@@ -1787,6 +1818,13 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         if (!impl->shadowInstancedPipeline) {
             NSLog(@"Shadow instanced pipeline error: %@", error);
         }
+
+        shadowPipeDesc.vertexFunction = [library newFunctionWithName:@"vertexShadowCutInstanced"];
+        shadowPipeDesc.fragmentFunction = [library newFunctionWithName:@"fragmentShadowCut"];
+        impl->shadowCutPipeline = [impl->device newRenderPipelineStateWithDescriptor:shadowPipeDesc
+                                                                               error:&error];
+        if (!impl->shadowCutPipeline) NSLog(@"Shadow cut pipeline error: %@", error);
+        shadowPipeDesc.fragmentFunction = nil;
 
         // CDLOD terrain shadow caster (ADR-0036): morphs the caster like the
         // receiver so sun-facing slopes don't self-shadow. Absent function ->
@@ -3074,15 +3112,19 @@ void MetalRenderer::setCamera(const CameraState& camera) {
     impl->currentCameraPos = Vec3(camPos.x, camPos.y, camPos.z);
     impl->currentLens = camera.lens;   // drives the lens-warp + DOF passes
 
-    // Wind for FLAG_WIND foliage (self-timed off the wall clock — purely
-    // cosmetic vertex sway, no engine plumbing needed). Tunable defaults.
+    // THE WEATHER'S WIND (ADR-0337; Renderer::windDir and the rest, set by DayNightSystem), on a clock of its own.
+    // The sway is 0.12 m at a moderate 6 m/s and grows with the speed, as in vulkan_renderer.cpp.
     static const double windStart = CACurrentMediaTime();
-    impl->cameraUniforms.windDir = {0.85f, 0.0f, 0.30f};
-    impl->cameraUniforms.windTime = static_cast<float>(CACurrentMediaTime() - windStart);
-    impl->cameraUniforms.windAmplitude = 0.12f;
-    impl->cameraUniforms.windFrequency = 1.6f;
-    impl->cameraUniforms.windHeight = 2.5f;
-    impl->cameraUniforms._windPad = 0.0f;
+    // RT_WIND_TIME=<s> pins the clock, so two runs' pictures can be compared
+    static const char* pinnedWind = std::getenv("RT_WIND_TIME");
+    const float speed = std::max(windSpeed, 0.0f);
+    impl->cameraUniforms.windDir = simd_make_float3(windDir[0], 0.0f, windDir[1]);
+    impl->cameraUniforms.windTime = pinnedWind ? static_cast<float>(std::atof(pinnedWind))
+                                               : static_cast<float>(CACurrentMediaTime() - windStart);
+    impl->cameraUniforms.windDrift = simd_make_float2(windDrift[0], windDrift[1]);
+    impl->cameraUniforms.windAmplitude = 0.12f * std::clamp(speed / 6.0f, 0.25f, 2.6f);
+    impl->cameraUniforms.windSpeed = speed;
+    impl->cameraUniforms.windGust = windGust;
 }
 
 static simd_float3 toSimd3(const Vec3& v) {
@@ -3674,6 +3716,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                     [enc setVertexBytes:&modelU length:sizeof(ModelUniforms) atIndex:2];
                     [enc setFragmentBytes:&faceCam length:sizeof(CameraUniforms) atIndex:1];
                     [enc setFragmentBytes:&matU length:sizeof(MaterialUniforms) atIndex:3];
+                    [enc setFragmentBytes:&dc.draw length:sizeof(DrawUniforms) atIndex:9];
                     [enc setFragmentBuffer:impl->lightBufferCurrent() offset:0 atIndex:4];
                     [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:3];
                     [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:4];
@@ -3733,6 +3776,7 @@ void MetalRenderer::drawMesh(MeshHandle handle, const Mat4& transform,
     dc.meshHandle = handle;
     dc.transform = transform;
     dc.material = material;
+    dc.draw = drawUniformsOf(material);
     dc.distanceToCamera = dist;
 
     if (material.flags & RenderMaterial::FLAG_OVERLAY) {
@@ -3825,14 +3869,11 @@ void MetalRenderer::endFrame() {
         // Batch identical-mesh casters into instanced shadow draws. The color
         // pass already instances the forest; the shadow pass used to redraw each
         // instance individually per cascade (the draw-call explosion). Sort once
-        // by mesh so runs are contiguous — the color pass re-sorts by distance
+        // by batch so runs are contiguous — the color pass re-sorts by distance
         // later, so this doesn't disturb it. Shadow casters use a dedicated
         // instance buffer (the color pass's is filled afterward; sharing would
         // alias, since both are read at GPU-execution time, after all CPU writes).
-        std::stable_sort(impl->opaqueDrawCalls.begin(), impl->opaqueDrawCalls.end(),
-                         [](const Impl::DrawCall& a, const Impl::DrawCall& b) {
-                             return a.meshHandle < b.meshHandle;
-                         });
+        std::stable_sort(impl->opaqueDrawCalls.begin(), impl->opaqueDrawCalls.end(), Impl::DrawCall::byBatch);
         id<MTLBuffer> shadowInstBuffer = impl->shadowInstanceBuffers[impl->frameIndex];
         GPUInstanceData* shadowInstBuf =
             static_cast<GPUInstanceData*>([shadowInstBuffer contents]);
@@ -3880,12 +3921,22 @@ void MetalRenderer::endFrame() {
                     MeshHandle batchMesh = impl->opaqueDrawCalls[bi].meshHandle;
                     size_t batchStart = bi;
                     while (bi < impl->opaqueDrawCalls.size() &&
-                           impl->opaqueDrawCalls[bi].meshHandle == batchMesh)
+                           impl->opaqueDrawCalls[bi].batchesWith(impl->opaqueDrawCalls[batchStart]))
                         bi++;
 
                     const GPUMesh* mesh = impl->meshes.get(batchMesh);
                     if (!mesh) continue;
                     BoundingSphere b = getMeshBounds(batchMesh);
+
+                    const Impl::DrawCall& batch = impl->opaqueDrawCalls[batchStart];
+                    const uint32_t batchFlags = batch.material.flags;
+                    const id<MTLTexture>* leafMask = impl->textures.get(batch.material.albedoMap);
+                    const bool leafCut = (batchFlags & RenderMaterial::FLAG_ALPHA_TEST) && leafMask &&
+                                         impl->shadowCutPipeline;
+                    // The LOD band it casts in; a far form in the widest cascade stands for both, from the camera out.
+                    simd_float4 band = batch.draw.lodBand;
+                    if (!RenderMaterial::fadesInInCascade(batchFlags, c, impl->activeCascadeCount))
+                        band.x = band.y = 0.0f;
 
                     uint32_t runStart = shadowInstOffset;
                     uint32_t runCount = 0;
@@ -3895,10 +3946,22 @@ void MetalRenderer::endFrame() {
                             continue;
                         }
                         if (impl->opaqueDrawCalls[j].material.noShadow) continue;
-                        // Debug-gizmo overlays (FLAG_OVERLAY) never cast shadows.
-                        if (int(impl->opaqueDrawCalls[j].material.flags) &
-                            RenderMaterial::FLAG_OVERLAY) continue;
+                        // Debug gizmos, ground cover and sprites never cast, nor a far tree's camera-turned
+                        // card (its shadow-only crossed cards cast for it).
+                        const uint32_t flags = impl->opaqueDrawCalls[j].material.flags;
+                        if (flags & (RenderMaterial::FLAG_OVERLAY | RenderMaterial::FLAG_GRASS |
+                                     RenderMaterial::FLAG_IMPOSTOR_VIEWS | RenderMaterial::FLAG_ALPHA_FROM_MAP)) continue;
+                        // A near tree leaves the widest cascade to its far form (ADR-0584).
+                        if (!RenderMaterial::castsInCascade(flags, c, impl->activeCascadeCount)) continue;
                         const Mat4& m = impl->opaqueDrawCalls[j].transform;
+                        // A solid thing casts whole or not at all, by its origin: a hard cut at the middle of each
+                        // band edge, so two tiers never both cast (mesh_shadow.vert). Leaf cards are cut per pixel.
+                        if (!leafCut) {
+                            const Vec3 origin(m.m[0][3], m.m[1][3], m.m[2][3]);
+                            const float d = static_cast<float>((origin - impl->currentCameraPos).length());
+                            if ((band.y > band.x && d < 0.5f * (band.x + band.y)) ||
+                                (band.w > band.z && d >= 0.5f * (band.z + band.w))) continue;
+                        }
                         if (oldCull) {
                             Vec3 wc = m.transformPoint(b.center);
                             Real maxScale = std::max(
@@ -3920,7 +3983,18 @@ void MetalRenderer::endFrame() {
                     }
                     if (runCount == 0) continue;
 
-                    [shadowEncoder setRenderPipelineState:impl->shadowInstancedPipeline];
+                    if (leafCut) {
+                        ShadowCutUniforms cu = {};
+                        cu.cameraPosition = simd_make_float4(toSimd3(impl->currentCameraPos), 0.0f);
+                        cu.lodBand = band;
+                        [shadowEncoder setFragmentBytes:&cu length:sizeof(cu) atIndex:0];
+                        [shadowEncoder setFragmentTexture:*leafMask atIndex:3];
+                        [shadowEncoder setFragmentSamplerState:impl->linearWrapSampler atIndex:2];
+                    }
+                    // (a leaf card has no inside: either face shades)
+                    [shadowEncoder setCullMode:(leafCut ? MTLCullModeNone : MTLCullModeBack)];
+                    [shadowEncoder setRenderPipelineState:(leafCut ? impl->shadowCutPipeline
+                                                                   : impl->shadowInstancedPipeline)];
                     [shadowEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
                     [shadowEncoder setVertexBytes:&cascadeCam
                                            length:sizeof(CameraUniforms) atIndex:1];
@@ -3945,6 +4019,7 @@ void MetalRenderer::endFrame() {
             if (impl->terrainShadowPipeline) {
                 CameraUniforms terrainCascadeCam = cascadeCam;
                 terrainCascadeCam.cameraPosition = toSimd3(impl->currentCameraPos);
+                [shadowEncoder setCullMode:MTLCullModeBack];
                 [shadowEncoder setRenderPipelineState:impl->terrainShadowPipeline];
                 for (const auto& tdc : impl->terrainDrawCalls) {
                     const GPUMesh* mesh = impl->meshes.get(tdc.meshHandle);
@@ -4209,6 +4284,7 @@ void MetalRenderer::endFrame() {
                                         length:sizeof(CameraUniforms) atIndex:1];
         [impl->currentEncoder setFragmentBytes:&matUniforms
                                         length:sizeof(MaterialUniforms) atIndex:3];
+        [impl->currentEncoder setFragmentBytes:&dc.draw length:sizeof(DrawUniforms) atIndex:9];
         [impl->currentEncoder setFragmentBuffer:impl->lightBufferCurrent()
                                         offset:0 atIndex:4];
 
@@ -4238,12 +4314,9 @@ void MetalRenderer::endFrame() {
 
         [impl->currentEncoder setDepthStencilState:depthState];
 
-        // Stable sort by mesh handle to group identical meshes while preserving
+        // Stable sort by batch to group identical meshes while preserving
         // depth order within each group.
-        std::stable_sort(drawCalls.begin(), drawCalls.end(),
-                         [](const Impl::DrawCall& a, const Impl::DrawCall& b) {
-                             return a.meshHandle < b.meshHandle;
-                         });
+        std::stable_sort(drawCalls.begin(), drawCalls.end(), Impl::DrawCall::byBatch);
 
         id<MTLBuffer> instanceBuffer = impl->instanceBuffers[impl->frameIndex];
         GPUInstanceData* instanceBuf =
@@ -4253,7 +4326,7 @@ void MetalRenderer::endFrame() {
         while (i < drawCalls.size()) {
             size_t batchStart = i;
             MeshHandle batchMesh = drawCalls[i].meshHandle;
-            while (i < drawCalls.size() && drawCalls[i].meshHandle == batchMesh)
+            while (i < drawCalls.size() && drawCalls[i].batchesWith(drawCalls[batchStart]))
                 i++;
             uint32_t batchSize = static_cast<uint32_t>(i - batchStart);
 
@@ -4306,6 +4379,8 @@ void MetalRenderer::endFrame() {
             [impl->currentEncoder setVertexBuffer:instanceBuffer
                                            offset:instanceOffset * sizeof(GPUInstanceData)
                                           atIndex:2];
+            [impl->currentEncoder setVertexBytes:&drawCalls[batchStart].draw length:sizeof(DrawUniforms) atIndex:3];
+            [impl->currentEncoder setFragmentBytes:&drawCalls[batchStart].draw length:sizeof(DrawUniforms) atIndex:9];
             [impl->currentEncoder setFragmentBytes:&impl->cameraUniforms
                                             length:sizeof(CameraUniforms) atIndex:1];
             // LightUniforms exceeds the 4KB setBytes limit (32 lights + sky) —
@@ -4342,7 +4417,7 @@ void MetalRenderer::endFrame() {
         GPUInstanceData* fData = static_cast<GPUInstanceData*>([fBuf contents]);
         uint32_t fOff = 0;
 
-        struct FoliageBatch { const GPUMesh* mesh; RenderMaterial material;
+        struct FoliageBatch { const GPUMesh* mesh; RenderMaterial material; DrawUniforms draw;
                               uint32_t offset; uint32_t count; };
         std::vector<FoliageBatch> batches;
         auto& dcs = impl->opaqueDrawCalls;
@@ -4355,7 +4430,7 @@ void MetalRenderer::endFrame() {
         while (i < dcs.size()) {
             MeshHandle bm = dcs[i].meshHandle;
             size_t start = i;
-            while (i < dcs.size() && dcs[i].meshHandle == bm) i++;
+            while (i < dcs.size() && dcs[i].batchesWith(dcs[start])) i++;
             if (!(int(dcs[start].material.flags) & RenderMaterial::FLAG_ALPHA_TEST)) continue;
 
             const GPUMesh* mesh = impl->meshes.get(bm);
@@ -4375,13 +4450,20 @@ void MetalRenderer::endFrame() {
                 fData[fOff++] = fillInstanceData(dcs[j]);
                 count++;
             }
-            batches.push_back({mesh, dcs[start].material, offset, count});
+            batches.push_back({mesh, dcs[start].material, dcs[start].draw, offset, count});
+            // (cull mode is the encoder's: without this the leaves took whatever the last solid batch had set)
+            [impl->currentEncoder setCullMode:(dcs[start].material.flags & RenderMaterial::FLAG_TWO_SIDED)
+                                                  ? MTLCullModeNone : MTLCullModeBack];
 
             [impl->currentEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
             [impl->currentEncoder setVertexBytes:&impl->cameraUniforms
                                           length:sizeof(CameraUniforms) atIndex:1];
             [impl->currentEncoder setVertexBuffer:fBuf
                                            offset:offset * sizeof(GPUInstanceData) atIndex:2];
+            [impl->currentEncoder setVertexBytes:&dcs[start].draw length:sizeof(DrawUniforms) atIndex:3];
+            [impl->currentEncoder setFragmentBytes:&dcs[start].draw length:sizeof(DrawUniforms) atIndex:9];
+            [impl->currentEncoder setFragmentBytes:&impl->cameraUniforms
+                                            length:sizeof(CameraUniforms) atIndex:1];
             bindMaterialTextures(dcs[start].material, 0);  // albedo (tex 3) + sampler 2 for the cut
             [impl->currentEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                                              indexCount:mesh->indexCount
@@ -4404,6 +4486,10 @@ void MetalRenderer::endFrame() {
                                           length:sizeof(CameraUniforms) atIndex:1];
             [impl->currentEncoder setVertexBuffer:fBuf
                                            offset:b.offset * sizeof(GPUInstanceData) atIndex:2];
+            [impl->currentEncoder setVertexBytes:&b.draw length:sizeof(DrawUniforms) atIndex:3];
+            [impl->currentEncoder setFragmentBytes:&b.draw length:sizeof(DrawUniforms) atIndex:9];
+            [impl->currentEncoder setCullMode:(b.material.flags & RenderMaterial::FLAG_TWO_SIDED)
+                                                  ? MTLCullModeNone : MTLCullModeBack];
             [impl->currentEncoder setFragmentBytes:&impl->cameraUniforms
                                             length:sizeof(CameraUniforms) atIndex:1];
             [impl->currentEncoder setFragmentBuffer:impl->lightBufferCurrent() offset:0 atIndex:4];
@@ -4475,6 +4561,8 @@ void MetalRenderer::endFrame() {
                                             length:sizeof(CameraUniforms) atIndex:1];
             [impl->currentEncoder setFragmentBytes:&matU
                                             length:sizeof(MaterialUniforms) atIndex:3];
+            const DrawUniforms du = drawUniformsOf(tdc.material);
+            [impl->currentEncoder setFragmentBytes:&du length:sizeof(du) atIndex:9];
             [impl->currentEncoder setFragmentBuffer:impl->lightBufferCurrent() offset:0 atIndex:4];
             [impl->currentEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                                              indexCount:mesh->indexCount

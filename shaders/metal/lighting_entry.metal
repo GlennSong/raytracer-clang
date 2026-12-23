@@ -46,28 +46,67 @@ vertex VertexOut terrainVertexMain(
     return out;
 }
 
+// How far the wind pushes a point (xz), its model's base at `baseY`: a lean downwind that flutters back toward upright,
+// never past it into the wind, rippling downwind and stronger where a gust crosses (ADR-0337).
+// Follows shaders/vulkan/mesh.vert windSway at 3a19d8b.
+float2 windSway(float3 w, float baseY, bool grass, constant CameraUniforms& camera) {
+    const float swayHeight = grass ? 0.6 : 2.5;   // (grass over its own half-metre, not a tree's height)
+    float weight = saturate((w.y - baseY) / swayHeight);
+    weight *= weight;
+    const float beat = 1.6 * clamp(sqrt(camera.windSpeed / 6.0), 0.6, 1.8);
+    const float2 dir = camera.windDir.xz;
+    const float phase = camera.windTime * beat - 0.18 * dot(w.xz, dir);
+    const float flutter = sin(phase) + 0.3 * sin(phase * 2.3 + 1.7);
+    const float push = windGustFactor(w.xz, camera.windDrift, camera.windGust);
+    return dir * (camera.windAmplitude * weight * push * (0.9 + 0.38 * flutter));
+}
+
+// The instanced stage. Its grass, wind, signal and lamp rules follow shaders/vulkan/mesh.vert at 3a19d8b.
 vertex FragmentData vertexMainInstanced(
     const device Vertex* vertices [[buffer(0)]],
     constant CameraUniforms& camera [[buffer(1)]],
     const device GPUInstanceData* instances [[buffer(2)]],
+    constant DrawUniforms& draw [[buffer(3)]],
     uint vid [[vertex_id]],
     uint iid [[instance_id]]
 ) {
     GPUInstanceData inst = instances[iid];
     FragmentData out;
-    float4 worldPos = inst.model * float4(vertices[vid].position, 1.0);
+    const float3 local = float3(vertices[vid].position);
+    const float3 origin = inst.model[3].xyz;
+    float4 worldPos = inst.model * float4(local, 1.0);
 
-    // Wind sway (FLAG_WIND): displace in the wind direction, weighted by height
-    // above the instance origin (base planted, tips move) and phase-offset by
-    // world position so a field doesn't sway in unison.
-    if (inst.flags & MaterialFlag_Wind) {
-        float baseY = inst.model[3].y;
-        float weight = saturate((worldPos.y - baseY) / max(camera.windHeight, 0.001));
-        weight *= weight;
-        float phase = camera.windTime * camera.windFrequency +
-                      dot(worldPos.xz, float2(0.15, 0.1));
-        float gust = sin(phase) + 0.3 * sin(phase * 2.3 + 1.7);
-        worldPos.xz += camera.windDir.xz * (camera.windAmplitude * weight * gust);
+    // GROUND COVER (GrassSystem): each clump's bottom row carries its random rank and its ground's normal (x, z)
+    const bool grass = (inst.flags & MaterialFlag_Grass) != 0u;
+    const bool clutter = (inst.flags & MaterialFlag_Clutter) != 0u;   // (stones and twigs: planted alike, but solid)
+    const float rank = grass ? inst.rowData[0] : 0.0;
+    const float2 groundXZ = grass ? float2(inst.rowData[1], inst.rowData[2]) : float2(0.0);
+    // a far card is one quad turned about its planted origin to face the camera (ADR-0329), half of them mirrored
+    if (grass && !clutter && (inst.flags & MaterialFlag_AlphaTest)) {
+        float2 toCam = camera.cameraPosition.xz - origin.xz;
+        toCam = dot(toCam, toCam) > 1e-6 ? normalize(toCam) : float2(0.0, 1.0);
+        const float3 right = float3(toCam.y, 0.0, -toCam.x) * (fract(rank * 7.31) < 0.5 ? -1.0 : 1.0);
+        worldPos.xyz = origin + right * (local.x * length(inst.model[0].xyz)) +
+                       float3(0.0, local.y * length(inst.model[1].xyz), 0.0);
+    }
+    // it shrinks into its root across the fade band, and across the thinning band the higher ranks go first while the
+    // rest grow a little: the field thins away instead of ending at a line
+    if (grass) {
+        const float d = distance(origin, camera.cameraPosition);
+        float k = 1.0 - smoothstep(draw.grassFade.x, draw.grassFade.y, d);
+        if (draw.grassFade.w > draw.grassFade.z) k *= smoothstep(draw.grassFade.z, draw.grassFade.w, d);
+        if (draw.grassThin.y > draw.grassThin.x) {
+            const float t = smoothstep(draw.grassThin.x, draw.grassThin.y, d);
+            const float keep = mix(1.0, draw.grassThin.z, t);
+            k *= (1.0 - smoothstep(keep - 0.1, keep, rank)) * mix(1.0, draw.grassThin.w, t);
+        }
+        worldPos.xyz = origin + (worldPos.xyz - origin) * k;
+    }
+    if (inst.flags & MaterialFlag_Wind) worldPos.xz += windSway(worldPos.xyz, origin.y, grass, camera);
+    // on a slope every blade stands on the ground under it, not on a level plane through the origin
+    if (grass && !clutter) {
+        const float ny = sqrt(max(1.0 - dot(groundXZ, groundXZ), 0.05));
+        worldPos.y -= dot(groundXZ, worldPos.xz - origin.xz) / ny;
     }
 
     out.position = camera.viewProjection * worldPos;
@@ -83,6 +122,19 @@ vertex FragmentData vertexMainInstanced(
     out.flags = inst.flags;
     out.emission = inst.emission.xyz;
     out.textureFlags = inst.textureFlags;
+    out.groundXZ = groundXZ;
+    // FLAG_SIGNAL_STATE: a traffic signal's state rides the bottom row (0 none, 1 green, 2 amber, 3 red). The lens of
+    // that colour glows; the others are dark glass. The colours are street_kit::emitTrafficSignal's.
+    if (inst.flags & MaterialFlag_SignalState) {
+        const float3 kLens[3] = {float3(0.12, 0.72, 0.28), float3(0.85, 0.62, 0.10), float3(0.85, 0.12, 0.10)};
+        const int state = int(inst.rowData[0] + 0.5);
+        const float3 paint = float3(vertices[vid].color);
+        for (int lens = 0; lens < 3; ++lens) {
+            if (any(abs(paint - kLens[lens]) >= 0.03)) continue;
+            if (state == lens + 1) out.emission = paint * 6.0;
+            else out.vertexColor = paint * 0.06;
+        }
+    }
     // FLAG_LAMP_STATE (ADR-0342; mesh.vert's twin): a vehicle's lamps are lenses in its body, tagged by role in their u
     // (u = -1000 - role: 1 head, 2 tail, 3 indicator, 4 marker), and the lamps lit ride the bottom row as a mask (1
     // head, 2 brake, 4 left indicator lit, 8 right). +x is the left.
@@ -121,6 +173,7 @@ fragment GBufferOut fragmentMain(
     constant ProbeUniforms& probeParams [[buffer(6)]],
     device const GPUReflectionProbe* probes [[buffer(7)]],
     constant EnvUniforms& env [[buffer(8)]],
+    constant DrawUniforms& draw [[buffer(9)]],
     depth2d_array<float> shadowMap [[texture(0)]],
     texturecube_array<float> cubemapArray [[texture(1)]],
     texture2d<float> brdfLUT [[texture(2)]],
@@ -141,14 +194,15 @@ fragment GBufferOut fragmentMain(
         wf.viewNormal = float4(0.0, 0.0, 1.0, 0.0); return wf;
     }
     SurfaceGeometry geom = {in.worldPosition, in.worldNormal,
-                            in.worldTangent, in.texcoord, in.vertexColor};
+                            in.worldTangent, in.texcoord, in.vertexColor,
+                            in.position.xy, float2(0.0)};
     // Per-vertex tint (default white) modulates the material albedo — this is
     // the procedural coloration channel (e.g. terrain grass/rock by height/slope).
     SurfaceMaterial mat = {((material.flags & MaterialFlag_EmissiveVertexTint) ? material.albedo : material.albedo * in.vertexColor), material.metallic,
                            material.roughness, material.opacity,
                            material.flags, material.emission,
                            material.textureFlags};
-    return shadeSurface(geom, mat, camera, lightData, shadowData,
+    return shadeSurface(geom, mat, draw, camera, lightData, shadowData,
                         probeParams, probes, env,
                         shadowMap, cubemapArray, brdfLUT,
                         albedoMap, metalRoughMap, normalMap, aoMap,
@@ -164,6 +218,7 @@ fragment GBufferOut fragmentMainInstanced(
     constant ProbeUniforms& probeParams [[buffer(6)]],
     device const GPUReflectionProbe* probes [[buffer(7)]],
     constant EnvUniforms& env [[buffer(8)]],
+    constant DrawUniforms& draw [[buffer(9)]],
     depth2d_array<float> shadowMap [[texture(0)]],
     texturecube_array<float> cubemapArray [[texture(1)]],
     texture2d<float> brdfLUT [[texture(2)]],
@@ -183,10 +238,11 @@ fragment GBufferOut fragmentMainInstanced(
         wf.viewNormal = float4(0.0, 0.0, 1.0, 0.0); return wf;
     }
     SurfaceGeometry geom = {in.worldPosition, in.worldNormal,
-                            in.worldTangent, in.texcoord, in.vertexColor};
+                            in.worldTangent, in.texcoord, in.vertexColor,
+                            in.position.xy, in.groundXZ};
     SurfaceMaterial mat = {((in.flags & MaterialFlag_EmissiveVertexTint) ? in.albedo : in.albedo * in.vertexColor), in.metallic, in.roughness,
                            in.opacity, in.flags, in.emission, in.textureFlags};
-    return shadeSurface(geom, mat, camera, lightData, shadowData,
+    return shadeSurface(geom, mat, draw, camera, lightData, shadowData,
                         probeParams, probes, env,
                         shadowMap, cubemapArray, brdfLUT,
                         albedoMap, metalRoughMap, normalMap, aoMap,
@@ -205,12 +261,21 @@ fragment GBufferOut fragmentMainInstanced(
 // matches the lit pass bit-for-bit (same wind sway) and the Equal test is exact.
 fragment void fragmentFoliageDepthInstanced(
     FragmentData in [[stage_in]],
+    constant CameraUniforms& camera [[buffer(1)]],
+    constant DrawUniforms& draw [[buffer(9)]],
     texture2d<float> albedoMap [[texture(3)]],
     sampler texSampler [[sampler(2)]]
 ) {
+    // (the same cuts as the lit pass, by the same functions: a pixel cut in one and not the other is a hole)
+    const float3 faceN = cross(dfdx(in.worldPosition), dfdy(in.worldPosition));
     if ((in.textureFlags & 1u) && (in.flags & MaterialFlag_AlphaTest)) {
-        if (albedoMap.sample(texSampler, in.texcoord).a < 0.5) discard_fragment();
+        const float a = albedoMap.sample(texSampler, in.texcoord).a;
+        const float mip = albedoMap.calculate_clamped_lod(texSampler, in.texcoord);
+        if (leafCut(a, mip, in.flags, in.textureFlags, in.worldNormal, faceN,
+                    camera.cameraPosition - in.worldPosition) < 0.5) discard_fragment();
     }
+    if (outsideLodBand(in.flags, draw.lodBand, distance(in.worldPosition, camera.cameraPosition), in.position.xy))
+        discard_fragment();
 }
 
 // Lit pass: identical to fragmentMainInstanced, but [[early_fragment_tests]] runs
@@ -227,6 +292,7 @@ fragment GBufferOut fragmentMainInstancedFoliage(
     constant ProbeUniforms& probeParams [[buffer(6)]],
     device const GPUReflectionProbe* probes [[buffer(7)]],
     constant EnvUniforms& env [[buffer(8)]],
+    constant DrawUniforms& draw [[buffer(9)]],
     depth2d_array<float> shadowMap [[texture(0)]],
     texturecube_array<float> cubemapArray [[texture(1)]],
     texture2d<float> brdfLUT [[texture(2)]],
@@ -246,10 +312,11 @@ fragment GBufferOut fragmentMainInstancedFoliage(
         wf.viewNormal = float4(0.0, 0.0, 1.0, 0.0); return wf;
     }
     SurfaceGeometry geom = {in.worldPosition, in.worldNormal,
-                            in.worldTangent, in.texcoord, in.vertexColor};
+                            in.worldTangent, in.texcoord, in.vertexColor,
+                            in.position.xy, in.groundXZ};
     SurfaceMaterial mat = {((in.flags & MaterialFlag_EmissiveVertexTint) ? in.albedo : in.albedo * in.vertexColor), in.metallic, in.roughness,
                            in.opacity, in.flags, in.emission, in.textureFlags};
-    return shadeSurface(geom, mat, camera, lightData, shadowData,
+    return shadeSurface(geom, mat, draw, camera, lightData, shadowData,
                         probeParams, probes, env,
                         shadowMap, cubemapArray, brdfLUT,
                         albedoMap, metalRoughMap, normalMap, aoMap,

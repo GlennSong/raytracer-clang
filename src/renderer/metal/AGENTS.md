@@ -44,7 +44,8 @@ the whole graph in one command buffer:
    from the main pass.
 2. **Shadow pass** — per cascade (`activeCascadeCount`, ≤ `RT_MAX_CASCADES`),
    depth-only into `shadowMap` (Depth32Float 2D array, 2048²×4). Conservative
-   sphere cull per cascade; `shadowInstancedPipeline` + `terrainShadowPipeline`.
+   sphere cull per cascade; `shadowInstancedPipeline` + `terrainShadowPipeline`,
+   and `shadowCutPipeline` (the only one with a fragment stage) for leaf cards.
 3. **Main color pass** — single encoder, MRT into `sceneColorTexture`
    (RGBA16Float HDR) + `viewNormalTexture` (RGBA8Unorm, for SSR/SSAO), depth
    `depthTexture` (**reverse-Z**, clear 0, test Greater). Sub-stages in order:
@@ -67,7 +68,7 @@ Geometry (render): `opaquePipeline`, `terrainPipeline`, `transparentPipeline`,
 `opaqueInstancedPipeline`, `transparentInstancedPipeline`, `foliageDepthPipeline`
 (no color), `foliageLitPipeline` (early-Z), `skyboxPipeline`,
 `equirectBakePipeline`, `compositePipeline`, `lensWarpPipeline`, `shadowPipeline`,
-`shadowInstancedPipeline`, `terrainShadowPipeline`.
+`shadowInstancedPipeline`, `shadowCutPipeline`, `terrainShadowPipeline`.
 Compute: `irradiancePipeline`, `brdfLUTPipeline`, `prefilterPipeline`,
 `ssrPipeline`+`ssrBlurH/V`, `aoPipeline`+`aoBlurH/V`+`aoTemporalPipeline`,
 `bloomDownsamplePipeline`+`bloomUpsamplePipeline`, `dofPipeline`.
@@ -95,6 +96,16 @@ GPU structs live in `shaders/metal/shader_types.h` (shared C++/MSL). Bound via
 shadow setup and the skybox** — the skybox clobbers texture 0 / sampler 0 /
 fragment buffer 5, so they are **restored after the skybox** or the lit pass
 reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
+
+- **`DrawUniforms`** (one batch's distance bands): vertex buffer 3 in the instanced
+  stage, fragment buffer 9 in every lit fragment stage. A pass that draws with one
+  of those and does not bind it reads garbage. Draws batch only where mesh **and**
+  bands match (`DrawCall::batchesWith`), so they are bound once a batch.
+- **`GPUInstanceData::rowData`** is the engine transform's bottom row, which carries
+  data (lamp mask, signal state, grass rank and ground). Only the instanced vertex
+  stage reads it, so a lone draw with a flag in `kInstancedOnlyFlags` goes through it.
+- **Material flags** are the engine's own bits (`MaterialFlag_*`, asserted in the
+  `.mm`). A new one: add it to the enum and its assert.
 
 ## Conventions you must not break
 
