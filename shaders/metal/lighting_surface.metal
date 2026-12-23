@@ -424,9 +424,6 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // specular, with local reflection probes blended on top when present.
     float3 envDiffuse = envIrradiance(normal, env, irradianceEnv, envSampler,
                                       lightData);
-    float3 envReflection = envPrefilteredRadiance(reflectDir, normal, 0.0, env,
-                                                  prefilteredEnv, envSampler,
-                                                  lightData);
     float3 envSpecular;
     if (probeParams.probeCount > 0) {
         envSpecular = sampleReflectionProbes(geom.worldPosition, reflectDir,

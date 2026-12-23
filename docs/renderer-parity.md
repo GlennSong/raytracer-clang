@@ -378,6 +378,12 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   and rooms. The turning of the card, the blending of the pane and the renderer's own code are not covered by that.
   Still different from Vulkan: the traced room in near panes, the sun through tinted glass, and
   `RT_IMPOSTOR_SELF_SHADOW=0`, which Metal ignores.
+- **2026-12-23, the first pictures (GitHub's Mac runner, run 51423790075, `ea74c5d`):** everything written blind above
+  compiles, bark, rock, water, far trees and glass included, and Metal's own checking (`MTL_DEBUG_LAYER`) reported
+  nothing. `prefab_street` at noon and at 22:00 and `ci_town` at noon were drawn and looked at: the street, its leafy
+  trees with light in their crowns, lit windows, lamps, stars, and a cafe seen through its window with no grey veil.
+  Noon is dim and the road nearly black, which is expected until the sky and exposure step. None of the three pictures
+  shows the sea, a river, rock, layered ground or a far tree, so those are compiled and still unseen; the rows stay 🟡.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

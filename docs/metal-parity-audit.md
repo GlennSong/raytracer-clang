@@ -100,7 +100,8 @@ Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's save
 1. **The Metal base (part written 2026-12-23, not yet run on a Mac).** Done: material flags as a uint, the per-draw
    data (`DrawUniforms`, `rowData`). Still to do, and needing a Mac to measure: per-pass GPU timing, memoryless targets
    and fewer full-screen loads and stores.
-2. **The lit pass, a feature at a time (all written 2026-12-23, not yet seen on a Mac).** Foliage, grass, LOD bands,
+2. **The lit pass, a feature at a time (all written 2026-12-23 and compiled on a Mac; only a street and a cafe
+   have been seen drawn).** Foliage, grass, LOD bands,
    leaf shadows, wind, signals, vehicle finishes, the ground's textures and relief, bark blending and
    the material features (rock), water (the sea, rivers and lakes, and the dark fill of the deep sea floor), far trees
    seen from many sides, glass. Two parts of glass are left for later: the sun coming through a tinted pane
