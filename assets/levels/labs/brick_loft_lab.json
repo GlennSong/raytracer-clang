@@ -1,1865 +1,6 @@
 {
-  "version": 1,
-  "name": "brick_loft_lab",
   "_note": "THE BRICK LOFT (facade_kits.lua brick_iron_loft): one corner building in a facade kit, grown by the city's own lot and building code (recipe brick_loft), with today's loft_block recipe across the avenue to compare it with.",
-  "watch_scripts": true,
-  "entities": [
-    {
-      "id": 1,
-      "name": "road",
-      "shape": "box",
-      "position": [
-        0,
-        -0.33,
-        14
-      ],
-      "size": [
-        240,
-        0.4,
-        240
-      ],
-      "material": {
-        "albedo": [
-          0.55,
-          0.55,
-          0.56
-        ],
-        "metallic": 0.0,
-        "roughness": 1.0,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false,
-        "surface": "asphalt"
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 2,
-      "name": "near_lot",
-      "shape": "box",
-      "position": [
-        0.0,
-        -0.135,
-        0.0
-      ],
-      "size": [
-        32,
-        0.31,
-        24
-      ],
-      "material": {
-        "albedo": [
-          0.78,
-          0.76,
-          0.72
-        ],
-        "metallic": 0.0,
-        "roughness": 0.95,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false,
-        "surface": "pavement"
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 3,
-      "name": "near_walk_front",
-      "shape": "box",
-      "position": [
-        0.0,
-        -0.135,
-        13.9
-      ],
-      "size": [
-        39.6,
-        0.31,
-        3.8000000000000007
-      ],
-      "material": {
-        "albedo": [
-          0.78,
-          0.76,
-          0.72
-        ],
-        "metallic": 0.0,
-        "roughness": 0.95,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false,
-        "surface": "pavement"
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 4,
-      "name": "near_walk_back",
-      "shape": "box",
-      "position": [
-        0.0,
-        -0.135,
-        -13.9
-      ],
-      "size": [
-        39.6,
-        0.31,
-        3.8000000000000007
-      ],
-      "material": {
-        "albedo": [
-          0.78,
-          0.76,
-          0.72
-        ],
-        "metallic": 0.0,
-        "roughness": 0.95,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false,
-        "surface": "pavement"
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 5,
-      "name": "near_walk_left",
-      "shape": "box",
-      "position": [
-        -17.9,
-        -0.135,
-        0.0
-      ],
-      "size": [
-        3.8000000000000007,
-        0.31,
-        24
-      ],
-      "material": {
-        "albedo": [
-          0.78,
-          0.76,
-          0.72
-        ],
-        "metallic": 0.0,
-        "roughness": 0.95,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false,
-        "surface": "pavement"
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 6,
-      "name": "near_walk_right",
-      "shape": "box",
-      "position": [
-        17.9,
-        -0.135,
-        0.0
-      ],
-      "size": [
-        3.8000000000000007,
-        0.31,
-        24
-      ],
-      "material": {
-        "albedo": [
-          0.78,
-          0.76,
-          0.72
-        ],
-        "metallic": 0.0,
-        "roughness": 0.95,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false,
-        "surface": "pavement"
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 7,
-      "name": "near_kerb_f",
-      "shape": "box",
-      "position": [
-        0.0,
-        -0.132,
-        15.9
-      ],
-      "size": [
-        40,
-        0.31,
-        0.1999999999999993
-      ],
-      "material": {
-        "albedo": [
-          0.52,
-          0.51,
-          0.49
-        ],
-        "metallic": 0.0,
-        "roughness": 0.85,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 8,
-      "name": "near_kerb_b",
-      "shape": "box",
-      "position": [
-        0.0,
-        -0.132,
-        -15.9
-      ],
-      "size": [
-        40,
-        0.31,
-        0.1999999999999993
-      ],
-      "material": {
-        "albedo": [
-          0.52,
-          0.51,
-          0.49
-        ],
-        "metallic": 0.0,
-        "roughness": 0.85,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 9,
-      "name": "near_kerb_l",
-      "shape": "box",
-      "position": [
-        -19.9,
-        -0.132,
-        0.0
-      ],
-      "size": [
-        0.1999999999999993,
-        0.31,
-        31.6
-      ],
-      "material": {
-        "albedo": [
-          0.52,
-          0.51,
-          0.49
-        ],
-        "metallic": 0.0,
-        "roughness": 0.85,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 10,
-      "name": "near_kerb_r",
-      "shape": "box",
-      "position": [
-        19.9,
-        -0.132,
-        0.0
-      ],
-      "size": [
-        0.1999999999999993,
-        0.31,
-        31.6
-      ],
-      "material": {
-        "albedo": [
-          0.52,
-          0.51,
-          0.49
-        ],
-        "metallic": 0.0,
-        "roughness": 0.85,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 11,
-      "name": "far_lot",
-      "shape": "box",
-      "position": [
-        0.0,
-        -0.135,
-        44.0
-      ],
-      "size": [
-        32,
-        0.31,
-        24
-      ],
-      "material": {
-        "albedo": [
-          0.78,
-          0.76,
-          0.72
-        ],
-        "metallic": 0.0,
-        "roughness": 0.95,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false,
-        "surface": "pavement"
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 12,
-      "name": "far_walk_front",
-      "shape": "box",
-      "position": [
-        0.0,
-        -0.135,
-        57.9
-      ],
-      "size": [
-        39.6,
-        0.31,
-        3.799999999999997
-      ],
-      "material": {
-        "albedo": [
-          0.78,
-          0.76,
-          0.72
-        ],
-        "metallic": 0.0,
-        "roughness": 0.95,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false,
-        "surface": "pavement"
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 13,
-      "name": "far_walk_back",
-      "shape": "box",
-      "position": [
-        0.0,
-        -0.135,
-        30.1
-      ],
-      "size": [
-        39.6,
-        0.31,
-        3.8000000000000007
-      ],
-      "material": {
-        "albedo": [
-          0.78,
-          0.76,
-          0.72
-        ],
-        "metallic": 0.0,
-        "roughness": 0.95,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false,
-        "surface": "pavement"
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 14,
-      "name": "far_walk_left",
-      "shape": "box",
-      "position": [
-        -17.9,
-        -0.135,
-        44.0
-      ],
-      "size": [
-        3.8000000000000007,
-        0.31,
-        24
-      ],
-      "material": {
-        "albedo": [
-          0.78,
-          0.76,
-          0.72
-        ],
-        "metallic": 0.0,
-        "roughness": 0.95,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false,
-        "surface": "pavement"
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 15,
-      "name": "far_walk_right",
-      "shape": "box",
-      "position": [
-        17.9,
-        -0.135,
-        44.0
-      ],
-      "size": [
-        3.8000000000000007,
-        0.31,
-        24
-      ],
-      "material": {
-        "albedo": [
-          0.78,
-          0.76,
-          0.72
-        ],
-        "metallic": 0.0,
-        "roughness": 0.95,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false,
-        "surface": "pavement"
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 16,
-      "name": "far_kerb_f",
-      "shape": "box",
-      "position": [
-        0.0,
-        -0.132,
-        59.9
-      ],
-      "size": [
-        40,
-        0.31,
-        0.20000000000000284
-      ],
-      "material": {
-        "albedo": [
-          0.52,
-          0.51,
-          0.49
-        ],
-        "metallic": 0.0,
-        "roughness": 0.85,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 17,
-      "name": "far_kerb_b",
-      "shape": "box",
-      "position": [
-        0.0,
-        -0.132,
-        28.1
-      ],
-      "size": [
-        40,
-        0.31,
-        0.1999999999999993
-      ],
-      "material": {
-        "albedo": [
-          0.52,
-          0.51,
-          0.49
-        ],
-        "metallic": 0.0,
-        "roughness": 0.85,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 18,
-      "name": "far_kerb_l",
-      "shape": "box",
-      "position": [
-        -19.9,
-        -0.132,
-        44.0
-      ],
-      "size": [
-        0.1999999999999993,
-        0.31,
-        31.599999999999998
-      ],
-      "material": {
-        "albedo": [
-          0.52,
-          0.51,
-          0.49
-        ],
-        "metallic": 0.0,
-        "roughness": 0.85,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 19,
-      "name": "far_kerb_r",
-      "shape": "box",
-      "position": [
-        19.9,
-        -0.132,
-        44.0
-      ],
-      "size": [
-        0.1999999999999993,
-        0.31,
-        31.599999999999998
-      ],
-      "material": {
-        "albedo": [
-          0.52,
-          0.51,
-          0.49
-        ],
-        "metallic": 0.0,
-        "roughness": 0.85,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 20,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        -52.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 21,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        -46.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 22,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        -40.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 23,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        -34.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 24,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        -28.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 25,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        -22.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 26,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        -16.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 27,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        -10.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 28,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        -4.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 29,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        1.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 30,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        7.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 31,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        13.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 32,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        19.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 33,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        25.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 34,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        31.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 35,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        37.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 36,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        43.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 37,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        49.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 38,
-      "name": "centre_line",
-      "shape": "box",
-      "position": [
-        55.5,
-        -0.129,
-        22
-      ],
-      "size": [
-        2.4,
-        0.004,
-        0.12
-      ],
-      "material": {
-        "albedo": [
-          0.82,
-          0.81,
-          0.76
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 39,
-      "name": "crossing",
-      "shape": "box",
-      "position": [
-        21.2,
-        -0.129,
-        16.7
-      ],
-      "size": [
-        2.6,
-        0.004,
-        0.55
-      ],
-      "material": {
-        "albedo": [
-          0.8,
-          0.8,
-          0.77
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 40,
-      "name": "crossing",
-      "shape": "box",
-      "position": [
-        21.2,
-        -0.129,
-        18.099999999999998
-      ],
-      "size": [
-        2.6,
-        0.004,
-        0.55
-      ],
-      "material": {
-        "albedo": [
-          0.8,
-          0.8,
-          0.77
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 41,
-      "name": "crossing",
-      "shape": "box",
-      "position": [
-        21.2,
-        -0.129,
-        19.5
-      ],
-      "size": [
-        2.6,
-        0.004,
-        0.55
-      ],
-      "material": {
-        "albedo": [
-          0.8,
-          0.8,
-          0.77
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 42,
-      "name": "crossing",
-      "shape": "box",
-      "position": [
-        21.2,
-        -0.129,
-        20.9
-      ],
-      "size": [
-        2.6,
-        0.004,
-        0.55
-      ],
-      "material": {
-        "albedo": [
-          0.8,
-          0.8,
-          0.77
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 43,
-      "name": "crossing",
-      "shape": "box",
-      "position": [
-        21.2,
-        -0.129,
-        22.299999999999997
-      ],
-      "size": [
-        2.6,
-        0.004,
-        0.55
-      ],
-      "material": {
-        "albedo": [
-          0.8,
-          0.8,
-          0.77
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 44,
-      "name": "crossing",
-      "shape": "box",
-      "position": [
-        21.2,
-        -0.129,
-        23.7
-      ],
-      "size": [
-        2.6,
-        0.004,
-        0.55
-      ],
-      "material": {
-        "albedo": [
-          0.8,
-          0.8,
-          0.77
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 45,
-      "name": "crossing",
-      "shape": "box",
-      "position": [
-        21.2,
-        -0.129,
-        25.099999999999998
-      ],
-      "size": [
-        2.6,
-        0.004,
-        0.55
-      ],
-      "material": {
-        "albedo": [
-          0.8,
-          0.8,
-          0.77
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 46,
-      "name": "crossing",
-      "shape": "box",
-      "position": [
-        21.2,
-        -0.129,
-        26.5
-      ],
-      "size": [
-        2.6,
-        0.004,
-        0.55
-      ],
-      "material": {
-        "albedo": [
-          0.8,
-          0.8,
-          0.77
-        ],
-        "metallic": 0.0,
-        "roughness": 0.8,
-        "opacity": 1.0,
-        "emission": [
-          0,
-          0,
-          0
-        ],
-        "checkerboard": false
-      },
-      "physics": {
-        "motion": "static",
-        "friction": 0.9,
-        "restitution": 0.0
-      }
-    },
-    {
-      "id": 47,
-      "name": "street_lamp",
-      "shape": "prefab",
-      "prefab": "street_lamp",
-      "position": [
-        -13,
-        0.02,
-        15.3
-      ]
-    },
-    {
-      "id": 48,
-      "name": "street_lamp",
-      "shape": "prefab",
-      "prefab": "street_lamp",
-      "position": [
-        -2.5,
-        0.02,
-        15.3
-      ]
-    },
-    {
-      "id": 49,
-      "name": "street_lamp",
-      "shape": "prefab",
-      "prefab": "street_lamp",
-      "position": [
-        8,
-        0.02,
-        15.3
-      ]
-    },
-    {
-      "id": 50,
-      "name": "street_lamp",
-      "shape": "prefab",
-      "prefab": "street_lamp",
-      "position": [
-        19.2,
-        0.02,
-        3
-      ]
-    },
-    {
-      "id": 51,
-      "name": "oak",
-      "shape": "prefab",
-      "prefab": "oak",
-      "position": [
-        -17.5,
-        0.02,
-        14.9
-      ]
-    },
-    {
-      "id": 52,
-      "name": "oak",
-      "shape": "prefab",
-      "prefab": "oak",
-      "position": [
-        19.0,
-        0.02,
-        -9
-      ]
-    },
-    {
-      "id": 53,
-      "name": "hydrant",
-      "shape": "prefab",
-      "prefab": "hydrant",
-      "position": [
-        12.5,
-        0.02,
-        15.2
-      ]
-    },
-    {
-      "id": 54,
-      "name": "mailbox",
-      "shape": "prefab",
-      "prefab": "mailbox",
-      "position": [
-        15.2,
-        0.02,
-        14.9
-      ]
-    },
-    {
-      "id": 55,
-      "name": "litter_bin",
-      "shape": "prefab",
-      "prefab": "litter_bin",
-      "position": [
-        -4.4,
-        0.02,
-        15.1
-      ]
-    },
-    {
-      "id": 56,
-      "name": "bike_rack",
-      "shape": "prefab",
-      "prefab": "bike_rack",
-      "position": [
-        -11,
-        0.02,
-        14.6
-      ]
-    },
-    {
-      "id": 57,
-      "name": "park_bench",
-      "shape": "prefab",
-      "prefab": "park_bench",
-      "position": [
-        5.6,
-        0.02,
-        14.8
-      ],
-      "orientation": {
-        "axis": [
-          0,
-          1,
-          0
-        ],
-        "angleDeg": 180
-      }
-    },
-    {
-      "id": 58,
-      "name": "parked_sedan",
-      "shape": "prefab",
-      "prefab": "parked_sedan",
-      "position": [
-        -10,
-        -0.13,
-        17.3
-      ],
-      "orientation": {
-        "axis": [
-          0,
-          1,
-          0
-        ],
-        "angleDeg": 90
-      }
-    },
-    {
-      "id": 59,
-      "name": "parked_sedan",
-      "shape": "prefab",
-      "prefab": "parked_sedan",
-      "position": [
-        1.5,
-        -0.13,
-        17.3
-      ],
-      "orientation": {
-        "axis": [
-          0,
-          1,
-          0
-        ],
-        "angleDeg": 90
-      }
-    }
-  ],
   "citysim": {
-    "buildLots": true,
-    "wholeBlocks": true,
-    "recipe": "brick_loft",
-    "coreness": 0.25,
-    "seed": 7,
-    "sidewalk": 0.0,
-    "cars": 0,
-    "pedestrians": 0,
-    "prefabDoors": "building_doors.lua",
-    "prefabSwaps": "prefab_swaps.lua",
-    "recipeAt": [
-      {
-        "at": [
-          0,
-          44
-        ],
-        "recipe": "loft_block",
-        "whole": true
-      }
-    ],
     "blocks": [
       [
         [
@@ -1897,21 +38,1869 @@
           32
         ]
       ]
-    ]
-  },
-  "player": {
-    "position": [
-      2.0,
-      1.4,
-      14.0
     ],
-    "collider": {
-      "shape": "capsule",
-      "radius": 0.3,
-      "halfHeight": 0.6
-    },
-    "friction": 0.5
+    "buildLots": true,
+    "cars": 0,
+    "coreness": 0.25,
+    "pedestrians": 0,
+    "prefabDoors": "building_doors.lua",
+    "prefabSwaps": "prefab_swaps.lua",
+    "recipe": "brick_loft",
+    "recipeAt": [
+      {
+        "at": [
+          0,
+          44
+        ],
+        "recipe": "loft_block",
+        "whole": true
+      }
+    ],
+    "seed": 7,
+    "sidewalk": 0.0,
+    "wholeBlocks": true
   },
+  "dayNight": {
+    "speed": 0.0,
+    "timeOfDay": 0.4,
+    "weather": "clear"
+  },
+  "entities": [
+    {
+      "id": 1,
+      "material": {
+        "albedo": [
+          0.55,
+          0.55,
+          0.56
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 1.0,
+        "surface": "asphalt"
+      },
+      "name": "road",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.33,
+        14.0
+      ],
+      "shape": "box",
+      "size": [
+        240.0,
+        0.4,
+        240.0
+      ]
+    },
+    {
+      "id": 2,
+      "material": {
+        "albedo": [
+          0.78,
+          0.76,
+          0.72
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.949999988079071,
+        "surface": "pavement"
+      },
+      "name": "near_lot",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.135,
+        0.0
+      ],
+      "shape": "box",
+      "size": [
+        32.0,
+        0.31,
+        24.0
+      ]
+    },
+    {
+      "id": 3,
+      "material": {
+        "albedo": [
+          0.78,
+          0.76,
+          0.72
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.949999988079071,
+        "surface": "pavement"
+      },
+      "name": "near_walk_front",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.135,
+        13.9
+      ],
+      "shape": "box",
+      "size": [
+        39.6,
+        0.31,
+        3.8000000000000007
+      ]
+    },
+    {
+      "id": 4,
+      "material": {
+        "albedo": [
+          0.78,
+          0.76,
+          0.72
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.949999988079071,
+        "surface": "pavement"
+      },
+      "name": "near_walk_back",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.135,
+        -13.9
+      ],
+      "shape": "box",
+      "size": [
+        39.6,
+        0.31,
+        3.8000000000000007
+      ]
+    },
+    {
+      "id": 5,
+      "material": {
+        "albedo": [
+          0.78,
+          0.76,
+          0.72
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.949999988079071,
+        "surface": "pavement"
+      },
+      "name": "near_walk_left",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -17.9,
+        -0.135,
+        0.0
+      ],
+      "shape": "box",
+      "size": [
+        3.8000000000000007,
+        0.31,
+        24.0
+      ]
+    },
+    {
+      "id": 6,
+      "material": {
+        "albedo": [
+          0.78,
+          0.76,
+          0.72
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.949999988079071,
+        "surface": "pavement"
+      },
+      "name": "near_walk_right",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        17.9,
+        -0.135,
+        0.0
+      ],
+      "shape": "box",
+      "size": [
+        3.8000000000000007,
+        0.31,
+        24.0
+      ]
+    },
+    {
+      "id": 7,
+      "material": {
+        "albedo": [
+          0.52,
+          0.51,
+          0.49
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.8500000238418579
+      },
+      "name": "near_kerb_f",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.132,
+        15.9
+      ],
+      "shape": "box",
+      "size": [
+        40.0,
+        0.31,
+        0.1999999999999993
+      ]
+    },
+    {
+      "id": 8,
+      "material": {
+        "albedo": [
+          0.52,
+          0.51,
+          0.49
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.8500000238418579
+      },
+      "name": "near_kerb_b",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.132,
+        -15.9
+      ],
+      "shape": "box",
+      "size": [
+        40.0,
+        0.31,
+        0.1999999999999993
+      ]
+    },
+    {
+      "id": 9,
+      "material": {
+        "albedo": [
+          0.52,
+          0.51,
+          0.49
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.8500000238418579
+      },
+      "name": "near_kerb_l",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -19.9,
+        -0.132,
+        0.0
+      ],
+      "shape": "box",
+      "size": [
+        0.1999999999999993,
+        0.31,
+        31.6
+      ]
+    },
+    {
+      "id": 10,
+      "material": {
+        "albedo": [
+          0.52,
+          0.51,
+          0.49
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.8500000238418579
+      },
+      "name": "near_kerb_r",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        19.9,
+        -0.132,
+        0.0
+      ],
+      "shape": "box",
+      "size": [
+        0.1999999999999993,
+        0.31,
+        31.6
+      ]
+    },
+    {
+      "id": 11,
+      "material": {
+        "albedo": [
+          0.78,
+          0.76,
+          0.72
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.949999988079071,
+        "surface": "pavement"
+      },
+      "name": "far_lot",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.135,
+        44.0
+      ],
+      "shape": "box",
+      "size": [
+        32.0,
+        0.31,
+        24.0
+      ]
+    },
+    {
+      "id": 12,
+      "material": {
+        "albedo": [
+          0.78,
+          0.76,
+          0.72
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.949999988079071,
+        "surface": "pavement"
+      },
+      "name": "far_walk_front",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.135,
+        57.9
+      ],
+      "shape": "box",
+      "size": [
+        39.6,
+        0.31,
+        3.799999999999997
+      ]
+    },
+    {
+      "id": 13,
+      "material": {
+        "albedo": [
+          0.78,
+          0.76,
+          0.72
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.949999988079071,
+        "surface": "pavement"
+      },
+      "name": "far_walk_back",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.135,
+        30.1
+      ],
+      "shape": "box",
+      "size": [
+        39.6,
+        0.31,
+        3.8000000000000007
+      ]
+    },
+    {
+      "id": 14,
+      "material": {
+        "albedo": [
+          0.78,
+          0.76,
+          0.72
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.949999988079071,
+        "surface": "pavement"
+      },
+      "name": "far_walk_left",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -17.9,
+        -0.135,
+        44.0
+      ],
+      "shape": "box",
+      "size": [
+        3.8000000000000007,
+        0.31,
+        24.0
+      ]
+    },
+    {
+      "id": 15,
+      "material": {
+        "albedo": [
+          0.78,
+          0.76,
+          0.72
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.949999988079071,
+        "surface": "pavement"
+      },
+      "name": "far_walk_right",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        17.9,
+        -0.135,
+        44.0
+      ],
+      "shape": "box",
+      "size": [
+        3.8000000000000007,
+        0.31,
+        24.0
+      ]
+    },
+    {
+      "id": 16,
+      "material": {
+        "albedo": [
+          0.52,
+          0.51,
+          0.49
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.8500000238418579
+      },
+      "name": "far_kerb_f",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.132,
+        59.9
+      ],
+      "shape": "box",
+      "size": [
+        40.0,
+        0.31,
+        0.20000000000000284
+      ]
+    },
+    {
+      "id": 17,
+      "material": {
+        "albedo": [
+          0.52,
+          0.51,
+          0.49
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.8500000238418579
+      },
+      "name": "far_kerb_b",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.132,
+        28.1
+      ],
+      "shape": "box",
+      "size": [
+        40.0,
+        0.31,
+        0.1999999999999993
+      ]
+    },
+    {
+      "id": 18,
+      "material": {
+        "albedo": [
+          0.52,
+          0.51,
+          0.49
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.8500000238418579
+      },
+      "name": "far_kerb_l",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -19.9,
+        -0.132,
+        44.0
+      ],
+      "shape": "box",
+      "size": [
+        0.1999999999999993,
+        0.31,
+        31.599999999999998
+      ]
+    },
+    {
+      "id": 19,
+      "material": {
+        "albedo": [
+          0.52,
+          0.51,
+          0.49
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.8500000238418579
+      },
+      "name": "far_kerb_r",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        19.9,
+        -0.132,
+        44.0
+      ],
+      "shape": "box",
+      "size": [
+        0.1999999999999993,
+        0.31,
+        31.599999999999998
+      ]
+    },
+    {
+      "id": 20,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -52.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 21,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -46.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 22,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -40.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 23,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -34.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 24,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -28.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 25,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -22.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 26,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -16.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 27,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -10.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 28,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        -4.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 29,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        1.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 30,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        7.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 31,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        13.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 32,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        19.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 33,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        25.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 34,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        31.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 35,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        37.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 36,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        43.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 37,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        49.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 38,
+      "material": {
+        "albedo": [
+          0.82,
+          0.81,
+          0.76
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "centre_line",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        55.5,
+        -0.129,
+        22.0
+      ],
+      "shape": "box",
+      "size": [
+        2.4,
+        0.004,
+        0.12
+      ]
+    },
+    {
+      "id": 39,
+      "material": {
+        "albedo": [
+          0.8,
+          0.8,
+          0.77
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "crossing",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        21.2,
+        -0.129,
+        16.7
+      ],
+      "shape": "box",
+      "size": [
+        2.6,
+        0.004,
+        0.55
+      ]
+    },
+    {
+      "id": 40,
+      "material": {
+        "albedo": [
+          0.8,
+          0.8,
+          0.77
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "crossing",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        21.2,
+        -0.129,
+        18.099999999999998
+      ],
+      "shape": "box",
+      "size": [
+        2.6,
+        0.004,
+        0.55
+      ]
+    },
+    {
+      "id": 41,
+      "material": {
+        "albedo": [
+          0.8,
+          0.8,
+          0.77
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "crossing",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        21.2,
+        -0.129,
+        19.5
+      ],
+      "shape": "box",
+      "size": [
+        2.6,
+        0.004,
+        0.55
+      ]
+    },
+    {
+      "id": 42,
+      "material": {
+        "albedo": [
+          0.8,
+          0.8,
+          0.77
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "crossing",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        21.2,
+        -0.129,
+        20.9
+      ],
+      "shape": "box",
+      "size": [
+        2.6,
+        0.004,
+        0.55
+      ]
+    },
+    {
+      "id": 43,
+      "material": {
+        "albedo": [
+          0.8,
+          0.8,
+          0.77
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "crossing",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        21.2,
+        -0.129,
+        22.299999999999997
+      ],
+      "shape": "box",
+      "size": [
+        2.6,
+        0.004,
+        0.55
+      ]
+    },
+    {
+      "id": 44,
+      "material": {
+        "albedo": [
+          0.8,
+          0.8,
+          0.77
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "crossing",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        21.2,
+        -0.129,
+        23.7
+      ],
+      "shape": "box",
+      "size": [
+        2.6,
+        0.004,
+        0.55
+      ]
+    },
+    {
+      "id": 45,
+      "material": {
+        "albedo": [
+          0.8,
+          0.8,
+          0.77
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "crossing",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        21.2,
+        -0.129,
+        25.099999999999998
+      ],
+      "shape": "box",
+      "size": [
+        2.6,
+        0.004,
+        0.55
+      ]
+    },
+    {
+      "id": 46,
+      "material": {
+        "albedo": [
+          0.8,
+          0.8,
+          0.77
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.800000011920929
+      },
+      "name": "crossing",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        21.2,
+        -0.129,
+        26.5
+      ],
+      "shape": "box",
+      "size": [
+        2.6,
+        0.004,
+        0.55
+      ]
+    },
+    {
+      "id": 47,
+      "name": "street_lamp",
+      "position": [
+        -13.0,
+        0.02,
+        15.3
+      ],
+      "prefab": "street_lamp",
+      "shape": "prefab"
+    },
+    {
+      "id": 48,
+      "name": "street_lamp",
+      "position": [
+        -2.5,
+        0.02,
+        15.3
+      ],
+      "prefab": "street_lamp",
+      "shape": "prefab"
+    },
+    {
+      "id": 49,
+      "name": "street_lamp",
+      "position": [
+        8.0,
+        0.02,
+        15.3
+      ],
+      "prefab": "street_lamp",
+      "shape": "prefab"
+    },
+    {
+      "id": 50,
+      "name": "street_lamp",
+      "position": [
+        19.2,
+        0.02,
+        3.0
+      ],
+      "prefab": "street_lamp",
+      "shape": "prefab"
+    },
+    {
+      "id": 51,
+      "name": "oak",
+      "position": [
+        -17.5,
+        0.02,
+        14.9
+      ],
+      "prefab": "oak",
+      "shape": "prefab"
+    },
+    {
+      "id": 52,
+      "name": "oak",
+      "position": [
+        19.0,
+        0.02,
+        -9.0
+      ],
+      "prefab": "oak",
+      "shape": "prefab"
+    },
+    {
+      "id": 53,
+      "name": "hydrant",
+      "position": [
+        12.5,
+        0.02,
+        15.2
+      ],
+      "prefab": "hydrant",
+      "shape": "prefab"
+    },
+    {
+      "id": 54,
+      "name": "mailbox",
+      "position": [
+        15.2,
+        0.02,
+        14.9
+      ],
+      "prefab": "mailbox",
+      "shape": "prefab"
+    },
+    {
+      "id": 55,
+      "name": "litter_bin",
+      "position": [
+        -4.4,
+        0.02,
+        15.1
+      ],
+      "prefab": "litter_bin",
+      "shape": "prefab"
+    },
+    {
+      "id": 56,
+      "name": "bike_rack",
+      "position": [
+        -11.0,
+        0.02,
+        14.6
+      ],
+      "prefab": "bike_rack",
+      "shape": "prefab"
+    },
+    {
+      "id": 57,
+      "name": "park_bench",
+      "orientation": {
+        "angleDeg": 180.0,
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      },
+      "position": [
+        5.6,
+        0.02,
+        14.8
+      ],
+      "prefab": "park_bench",
+      "shape": "prefab"
+    },
+    {
+      "id": 58,
+      "name": "parked_sedan",
+      "orientation": {
+        "angleDeg": 90.0,
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      },
+      "position": [
+        -10.0,
+        -0.13,
+        17.3
+      ],
+      "prefab": "parked_sedan",
+      "shape": "prefab"
+    },
+    {
+      "id": 59,
+      "name": "parked_sedan",
+      "orientation": {
+        "angleDeg": 90.0,
+        "axis": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      },
+      "position": [
+        1.5,
+        -0.13,
+        17.3
+      ],
+      "prefab": "parked_sedan",
+      "shape": "prefab"
+    }
+  ],
   "environment": {
     "clouds": {
       "bottom": 900,
@@ -1955,14 +1944,25 @@
       "intensity": 6.0
     }
   },
+  "name": "brick_loft_lab",
+  "player": {
+    "collider": {
+      "halfHeight": 0.6,
+      "radius": 0.3,
+      "shape": "capsule"
+    },
+    "friction": 0.5,
+    "position": [
+      2.0,
+      1.4,
+      14.0
+    ]
+  },
   "render": {
     "gi": {
       "on": true
     }
   },
-  "dayNight": {
-    "timeOfDay": 0.4,
-    "speed": 0.0,
-    "weather": "clear"
-  }
+  "version": 1,
+  "watch_scripts": true
 }
