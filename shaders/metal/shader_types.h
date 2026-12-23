@@ -314,7 +314,7 @@ struct SSAOUniforms {
     int32_t steps;
     float   frameRotation;   // per-frame rotation offset (rad); temporal resolve
                              // averages it, so few directions look banding-free
-    float   _pad[2];
+    float   fadeNear, fadeFar;   // SSAOParams::FADE_NEAR, FADE_FAR
 };
 
 // Temporal AO reprojection (kills foliage flicker from G-buffer aliasing).

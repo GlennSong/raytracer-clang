@@ -123,7 +123,7 @@ How to read the columns:
 | Rivers and lakes: one water mesh with a flow map (Surface::River, id 20) | ✅ | ❌ | ❌ | ADR-0099 (d0818ed8): flow direction in the tangent, speed/fade in colour; two-phase advected noise (Vlachos). Metal/WebGPU have no id 20 and draw the base colour. |
 | Water composite: depth opacity, Fresnel sky, sparkle, shore foam | ✅ | ⚠️ | ❌ | ADR-0099 (3fdcce6a): Beer-Lambert depth over the bed, Fresnel sky, per-cell sun sparkle, shore foam, SSR mirror. Metal has `surfWater` albedo + wave relief (id 12) but not this composite. WebGPU has neither. |
 | Surf: breakers on a signed waterline distance | ✅ | ❌ | ❌ | ADR-0330 (92bc4f73). |
-| SSAO fades with camera distance | ✅ | ❌ | ❌ | ADR-0128: AO fades out over 120–350 m so the far kernel stops darkening whole hillsides (Vulkan: `gtao.frag` since ADR-0651). Metal's GTAO and `ssao.wgsl` have no distance fade. |
+| SSAO fades with camera distance | ✅ | 🟡 | ❌ | ADR-0128: AO fades out over 120–350 m (`SSAOParams::FADE_NEAR`, `FADE_FAR`) so the far kernel stops darkening whole hillsides (Vulkan: `gtao.frag` since ADR-0651; Metal: `gtaoCompute`). `ssao.wgsl` has no distance fade. |
 
 ### Foliage & impostors (new since August)
 | Feature | Vulkan | Metal | WebGPU | Notes |
@@ -154,7 +154,7 @@ How to read the columns:
 | Emission follows paint (FLAG_EMISSION_FOLLOWS_PAINT) | ✅ | 🟡 | 🟡 | 2a3f4499: a room's faint self-light scales with its paint (a dark bar stays dark). |
 | Traffic signal state (FLAG_SIGNAL_STATE) | ✅ | 🟡 | ❌ | fe9726d4: one static signal model; the state in the instance's bottom row lights the green/amber/red lens in `mesh.vert` (Metal: `vertexMainInstanced`). On WebGPU all three lenses stay dark. |
 | Vehicle lamps lit by a mask (FLAG_LAMP_STATE) | ✅ | 🟡 | ❌ | ADR-0342 (ecc43987, 2026-11-06): lenses tagged by role in their u; head/brake/indicator/marker mask in the bottom row. Metal carries that row as `GPUInstanceData::rowData`. WebGPU zeroes the bottom row, so no lamps light. |
-| Vehicle part finishes and tyre tread | ✅ | 🟡 | ❌ | ADR-0762 / 0763: rubber, chrome and black trim in the one body mesh, told apart by tags in their u; the tread drawn by formula. Metal shades the tread's grooves but has no relief on them. |
+| Vehicle part finishes and tyre tread | ✅ | 🟡 | ❌ | ADR-0762 / 0763: rubber, chrome and black trim in the one body mesh, told apart by tags in their u; the tread drawn by formula, its grooves in relief. |
 | Sprites: particles, beacon glows (FLAG_ALPHA_FROM_MAP) | ✅ | 🟡 | ❌ | 6ded9757, ADR-0239: the albedo map's alpha shapes a billboard in the transparent pass; sprites leave the glass path. Metal honours the flag in `lighting_surface.metal`. WebGPU has no transparent pass. |
 | Sprites cast no shadow | ✅ | 🟡 | ❌ | ADR-0328 addendum (ae23e3b2): the dust's square shadows. Metal's shadow pass skips them by flag. |
 
@@ -234,7 +234,7 @@ goes ✅/🟡.
 12. Underwater.
 13. Material features (triplanar, variation, top layer) and UV blend.
 14. Game UI layer (map tool, UI text, watch).
-15. SSAO distance fade. (~~Emission follows paint; gust wind~~: written 2026-12-23, unrun.)
+15. ~~SSAO distance fade; emission follows paint; gust wind~~ (written 2026-12-23, unrun).
 16. Run the blind Metal ports once on a Mac: everything struck out above, vehicle finishes, lamp mask, interior map, front-only panes, lit-pane decode, sprites, stars/moon/light pollution.
 17. Perf only: occlusion culling, GPU crowd, packed vertex, two-phase upload, clustered lights, per-pass GPU timing, `mem?`.
 
@@ -351,7 +351,8 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   Not compared with Vulkan. Seen and left for the lit pass (step 2): the ground's colour is a dark maroon.
 - **2026-12-23 (Linux, no Mac):** written blind for Metal: the material flags as a whole number, the instance's data
   row, LOD bands, grass and clutter, foliage lighting and cuts, leaf shadows, the weather's wind, signals, emission
-  following paint, vehicle finishes. Nobody has looked at any of it on a Mac, so every row it touched is 🟡.
+  following paint, vehicle finishes, ambient occlusion fading with distance. Nobody has looked at any of it on a Mac,
+  so every row it touched is 🟡.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

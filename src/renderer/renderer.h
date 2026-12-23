@@ -1618,6 +1618,8 @@ public:
         int steps       = 5;       // radial samples -> smoother (live-tunable)
         float temporal  = 0.9f;    // history blend weight: higher = steadier but
                                    // more ghosting in motion; 0 disables temporal AO
+        // Gone between these view depths (m, ADR-0128): contact shadow means nothing past a few hundred metres.
+        static constexpr float FADE_NEAR = 120.0f, FADE_FAR = 350.0f;
     } ssaoParams;
 
     // Cascaded shadow maps (sun). The view frustum is split into `cascadeCount`

@@ -83,9 +83,6 @@ constexpr int RT_MAX_CASCADES = 4;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kAoFormat = VK_FORMAT_R16G16_SFLOAT;   // the ambient occlusion: r visibility, g its view depth (m)
-// ...faded out with distance (ADR-0128): contact shadow means nothing past a few hundred metres. The depth prepass
-// draws out to the far end (kPrepassReach).
-constexpr float kAoFadeNear = 120.0f, kAoFadeFar = 350.0f;
 
 #if defined(NDEBUG)
 constexpr bool kEnableValidation = false;
@@ -1413,7 +1410,7 @@ struct VulkanRenderer::Impl {
     bool prepassReady = false;  // its pipelines were made
     bool prepassFrame = true;   // Renderer::depthPrepassEnabled, and not RT_NO_PREPASS=1 (the A/B)
     // how far the prepass draws (m): the occlusion has faded out past it
-    static constexpr float kPrepassReach = kAoFadeFar;
+    static constexpr float kPrepassReach = Renderer::SSAOParams::FADE_FAR;
     // THE MATERIAL SETS OF THIS FRAME'S QUEUE, by item (drawQueue's index): made once, by whichever pass draws an item
     // first (the prepass or the scene pass), and bound again by the other
     std::vector<VkDescriptorSet> frameMaterialSets;
@@ -3986,8 +3983,8 @@ void VulkanRenderer::Impl::recordAo(VkCommandBuffer cmd) {
     push.params[2] = aoFocal * float(aoExtent.height) * 0.5f;   // AO texels per metre at 1 m
     push.params[3] = float(std::max(ssaoSlices, 1));
     push.params2[0] = float(std::max(ssaoSteps, 1));
-    push.params2[1] = kAoFadeNear;
-    push.params2[2] = kAoFadeFar;
+    push.params2[1] = Renderer::SSAOParams::FADE_NEAR;
+    push.params2[2] = Renderer::SSAOParams::FADE_FAR;
     push.params2[3] = ssaoEnabledFrame && prepassFrame ? 1.0f : 0.0f;
     // (the pattern turns every frame, through 64 turns, so a temporal filter's history -- when there is one -- sees
     // every sample; today the blur alone smooths each frame's)

@@ -4834,7 +4834,8 @@ void MetalRenderer::endFrame() {
                 static_cast<float>(impl->frameCount & 1023u) * 2.39996323f;
             SSAOUniforms aoP = {
                 ssaoParams.radius, ssaoParams.intensity, ssaoParams.bias,
-                ssaoParams.directions, ssaoParams.steps, aoFrameRotation, {}
+                ssaoParams.directions, ssaoParams.steps, aoFrameRotation,
+                SSAOParams::FADE_NEAR, SSAOParams::FADE_FAR
             };
             [enc setBytes:&aoP length:sizeof(aoP) atIndex:1];
             [enc dispatchThreadgroups:threadgroupsCovering(aoGrid, group)

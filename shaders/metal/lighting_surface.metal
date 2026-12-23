@@ -83,8 +83,10 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          sampler envSampler,
                          sampler texSampler) {
     // (the derivatives first: they need the whole quad, and the cuts below end parts of it)
-    const float3 faceN = cross(dfdx(geom.worldPosition), dfdy(geom.worldPosition));
-    const float2 uvPixel = fwidth(geom.texcoord);
+    const float3 posDx = dfdx(geom.worldPosition), posDy = dfdy(geom.worldPosition);
+    const float2 uvDx = dfdx(geom.texcoord), uvDy = dfdy(geom.texcoord);
+    const float3 faceN = cross(posDx, posDy);
+    const float2 uvPixel = abs(uvDx) + abs(uvDy);
     const float3 toEye = camera.cameraPosition - geom.worldPosition;
     if (outsideLodBand(mat.flags, draw.lodBand, length(toEye), geom.pixel)) discard_fragment();
     // Shadow debug view: the sun's shadow factor as grayscale (white = lit,
@@ -226,6 +228,17 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         const float2 slope = grassCard ? geom.groundXZ : float2(0.0);
         const float3 up = float3(slope.x, sqrt(max(1.0 - dot(slope, slope), 0.0)), slope.y);
         normal = normalize(mix(normal, up, grassCard ? 0.7 : 0.45));
+    }
+    // the tread's grooves in the light (treadHeight): the height's slope along the screen, turned to the surface's
+    if ((mat.flags & MaterialFlag_LampState) && geom.texcoord.x < -1015.0) {
+        const float a = -1020.0 - geom.texcoord.x, p = geom.texcoord.y, e = 0.004, f = 0.02;
+        const float ha = (treadHeight(a + e, p, uvPixel) - treadHeight(a - e, p, uvPixel)) / (2.0 * e);
+        const float hp = (treadHeight(a, p + f, uvPixel) - treadHeight(a, p - f, uvPixel)) / (2.0 * f);
+        const float3 r1 = cross(posDy, normal), r2 = cross(normal, posDx);
+        const float det = dot(posDx, r1);
+        const float deep = 0.006 * (1.0 - smoothstep(0.2, 0.5, uvPixel.y));   // metres
+        const float3 slope = sign(det) * deep * ((-ha * uvDx.x + hp * uvDx.y) * r1 + (-ha * uvDy.x + hp * uvDy.y) * r2);
+        if (abs(det) > 1e-12) normal = normalize(abs(det) * normal - slope);
     }
     if (tf & 4u) {
         float3 T = normalize(geom.worldTangent - normal * dot(normal, geom.worldTangent));

@@ -36,6 +36,13 @@ kernel void gtaoCompute(
     // Reconstruct view-space position
     float3 viewPos = ssrViewPos(depth, uv, camera.invProjection);
 
+    // Gone by distance (ADR-0128; follows shaders/vulkan/gtao.frag at 5f41db5), so far hillsides are not darkened whole
+    const float farFade = smoothstep(aoParams.fadeNear, aoParams.fadeFar, -viewPos.z);
+    if (farFade >= 1.0) {
+        aoResult.write(float4(1.0), gid);
+        return;
+    }
+
     // Use the real view-space normal from the G-buffer (same encoding as SSR).
     // Reconstructing the normal from depth neighbours sprays garbage normals over
     // thin/edgy geometry (foliage), which made AO crawl and block under motion.
@@ -98,7 +105,7 @@ kernel void gtaoCompute(
     }
 
     occlusion /= float(NUM_DIRECTIONS);
-    float ao = 1.0 - saturate(occlusion * intensity);
+    float ao = mix(1.0 - saturate(occlusion * intensity), 1.0, farFade);
 
     aoResult.write(float4(ao, ao, ao, 1.0), gid);
 }
