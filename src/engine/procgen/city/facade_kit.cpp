@@ -193,13 +193,19 @@ KitFrame kitFrameOf(const Face& fr, Real xFromLeft) {
     return KitFrame{fr.at(fr.width - xFromLeft, 0), fr.h * -1.0, fr.v, fr.n};
 }
 
+constexpr std::size_t kKitPiecesKept = 3000;   // (several buildings' worth for every thread)
 static std::atomic<long> g_failed{0};
 long kitPiecesFailed() { return g_failed; }
 
 bool appendKitPiece(BuildingMesh& out, const std::string& recipe, const nlohmann::json& args, const KitFrame& at, bool indoors) {
 #ifdef RT_ENABLE_SCRIPTING
+    // THE PIECES HAVE A STORE OF THEIR OWN, emptied when it is full: each is cut to its building's millimetres, so a big
+    // city has hundreds of thousands of them and few are asked for again once their building is done (kept with the
+    // models, they held 8 GB of metro_planned's bake). A piece in someone's hands outlives the emptying.
+    static ModelStore pieces;
+    if (pieces.size() >= kKitPiecesKept) pieces.clear();
     std::string error;
-    const std::shared_ptr<const ProcModel> model = obtainRecipeModel(recipe, args.dump(), std::string(), &error);
+    const std::shared_ptr<const ProcModel> model = obtainRecipeModel(recipe, args.dump(), std::string(), &error, &pieces);
     if (!model) {
         ++g_failed;
         static std::mutex m;
