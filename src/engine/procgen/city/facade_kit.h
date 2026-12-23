@@ -72,6 +72,12 @@ void dressInKit(BuildingParams& p);
 // The colour a building's own dice take from a look's list (`which` tells one list's pick from another's)
 Vec3 kitColour(const std::vector<Vec3>& list, uint32_t seed, uint32_t which);
 
+// What stands on the roof of a building whose kit names no plant of its own, or that has no kit
+inline constexpr const char* kRoofPlantRecipe = "roof_things";
+// EVERY SCRIPT THE WALLS AND ROOFS ARE BUILT FROM: facade_kits.lua, each recipe a kit names, and every script those
+// `require`, in order. A baked city holds their pieces, so its key hashes these files (lots_producer.cpp).
+std::vector<std::string> facadeKitScripts();
+
 // Where a kit piece stands: its origin and its three axes (unit, right-handed).
 struct KitFrame { Vec3 o, x, y, z; };
 // A face's frame as the kit sees it: x left to right from OUTSIDE (the face's own h runs the other way).

@@ -173,13 +173,17 @@ CrosswalkAhead findCrosswalkAhead(const engine::RoadModel& model, engine::PathId
     return best;
 }
 
+// A HAIR OF SLACK in nearestOn and ThingGrid::beyond (ADR-0534): a point the centre line itself would measure exactly at
+// the reach is never passed over by the box's test (relative, and absolute for a reach of 0)
+constexpr Real kBeyondSlack = 1e-9;
+
 OnLine nearestOn(const engine::LaneGraph& roads, engine::PathId path, const engine::Vec2& p, Real within) {
     OnLine best;
     best.away = -1;
     const engine::Path& P = roads.paths[path.index];
     // (a segment's box farther than `within` holds no point within it; a hair of slack, so one measured at exactly
     // `within` is never passed over)
-    const Real farD2 = within >= 0 ? within * within * (Real(1) + Real(1e-9)) + Real(1e-9) : Real(-1);
+    const Real farD2 = within >= 0 ? within * within * (Real(1) + kBeyondSlack) + kBeyondSlack : Real(-1);
     for (uint32_t k = P.curve.first; k + 1 < P.curve.end(); ++k) {
         const engine::Vec2 a = roads.points[k], b = roads.points[k + 1];
         if (farD2 >= 0) {
@@ -335,9 +339,6 @@ const std::vector<ThingGrid::OnPath>* ThingGrid::onPath(engine::PathId path, Rea
     return &onPath_[path.index];
 }
 
-// A HAIR OF SLACK in ThingGrid::beyond (ADR-0534): a point the centre line itself would measure exactly at the reach is
-// never passed over by the box's test (relative, and absolute for a reach of 0)
-constexpr Real kBeyondSlack = 1e-9;
 // m: the slack over the reach a thing is looked for near a path's line by (ADR-0564)
 constexpr Real kNearPathSlack = 1.0;
 

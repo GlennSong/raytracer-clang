@@ -20,6 +20,7 @@
 #include "../src/engine/procgen/furniture_library.h"
 
 #include <cmath>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -657,6 +658,69 @@ TEST_CASE(character_climbs_the_fire_escape_from_the_yard) {
     std::printf("    [escape] flight 2 end x=%.2f y=%.2f z=%.2f\n", pos.x, pos.y, pos.z);
     CHECK_APPROX(pos.y, st[2].y0 + 1.1, 0.25);
     world.shutdown();
+}
+
+// A TOWER'S OTHER STOREYS KEEP THEIR BALCONY DOORS SHUT: only the storeys round the player have rooms, so only their
+// doorways open. (With any rooms at all, every balcony of the tower used to be a hole to see through.)
+TEST_CASE(interior_system_keeps_a_towers_other_balcony_doors_shut) {
+    int towers = 0;
+    for (uint32_t seed : {3u, 8u, 21u}) {
+        BuildingRecipe made;
+        const Poly2 plan = {{0, 0}, {15, 0}, {15, 20}, {0, 20}};
+        if (!architectRecipeByName("condo_tower", seed, 0.5, 15, 300, made)) continue;
+        World world;
+        PhysicsWorld phys;
+        phys.initialize();
+        StubUploader uploader;
+        AssetManager assets(uploader);
+        BuildingRecord r;
+        r.plan = plan;
+        r.baseY = 0;
+        r.groundY = -0.45;
+        r.params = made.params;
+        r.params.floors = 14;
+        r.params.openDoorway = true;
+        r.height = r.params.groundHeight + r.params.floors * r.params.floorHeight;
+        r.doors.push_back({Vec2(7.5, 20), Vec2(0, 1), 2.0, 2.7});
+        r.enterable = true;
+        r.recipe = "condo_tower";
+        r.type = "home";
+        r.district = "test";
+        const std::vector<BalconyDoor> bal = balconyDoors(plan, r.params, 0.0);
+        std::function<std::size_t(int, int)> outside = [&](int k0, int k1) {
+            std::size_t n = 0;
+            for (const BalconyDoor& d : bal) n += d.storey < k0 || (k1 >= 0 && d.storey >= k1);
+            return n;
+        };
+        const Real sixth = r.params.groundHeight + 5 * r.params.floorHeight + 1.0;
+        CityBuildings cb;
+        cb.records.push_back(r);
+        cb.buildIndex();
+        world.add<CityBuildings>(world.create(), std::move(cb));
+        BuildingInteriorSystem sys(nullptr);
+        int k0 = 0, k1 = 0;
+        // down the street: no rooms, every door shut
+        for (int i = 0; i < 12; ++i) sys.step(world, &phys, assets, nullptr, Vec3(7.5, 1, 90));
+        CHECK(sys.residentCount() == 0);
+        CHECK(!bal.empty() && sys.shutDoorCount(0) == bal.size() + 1);
+        // at its street door: the first storeys' rooms, the rest shut
+        for (int i = 0; i < 12; ++i) sys.step(world, &phys, assets, nullptr, Vec3(7.5, 1, 22));
+        sys.residentWindow(0, k0, k1);
+        CHECK(k0 == 0 && k1 == 3);
+        CHECK(outside(k0, k1) > 0 && sys.shutDoorCount(0) == outside(k0, k1));
+        // on its sixth storey: the storeys round it
+        for (int i = 0; i < 12; ++i) sys.step(world, &phys, assets, nullptr, Vec3(7.5, sixth, 10));
+        sys.residentWindow(0, k0, k1);
+        CHECK(k0 > 0 && k1 > k0);
+        CHECK(sys.shutDoorCount(0) == outside(k0, k1));
+        // and away again: all shut
+        for (int i = 0; i < 12; ++i) sys.step(world, &phys, assets, nullptr, Vec3(7.5, 1, 90));
+        CHECK(sys.residentCount() == 0);
+        CHECK(sys.shutDoorCount(0) == bal.size() + 1);
+        ++towers;
+        phys.shutdown();
+    }
+    CHECK(towers > 0);
 }
 
 // OUT ONTO THE BALCONY AND BACK (Glenn, 2026-12-22: "There are some buildings with balconies that you can't enter ... can

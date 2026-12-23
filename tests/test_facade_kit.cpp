@@ -14,6 +14,7 @@
 #include "../src/engine/scripting/procgen_bindings.h"
 #include "../src/engine/scripting/script_vm.h"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -86,6 +87,16 @@ TEST_CASE(facade_kit_belongs_to_its_recipe_only) {
     CHECK(facadeKitFor("apartments") != facadeKitFor("brick_loft"));
     CHECK(facadeKit(0) == nullptr);
     CHECK(loftParams(3).facadeKit == facadeKitFor("brick_loft"));
+}
+
+// A BAKED CITY'S KEY HASHES EVERY SCRIPT ITS WALLS COME FROM (lots_producer.cpp): the list of kits, each recipe a kit
+// names, and what those require -- and each is a file there is.
+TEST_CASE(facade_kit_scripts_are_all_listed_for_the_bake_key) {
+    const std::vector<std::string> files = facadeKitScripts();
+    for (const char* name : {"facade_kits.lua", "town_bay.lua", "house_porch.lua", "flats_bay.lua", "loft_post.lua", "modern_crown.lua", "roof_things.lua",
+                             "facade_shapes.lua", "facade_openings.lua", "facade_shopfront.lua", "facade_modernfront.lua", "model_kit.lua"})
+        CHECK(std::find(files.begin(), files.end(), name) != files.end());
+    for (const std::string& f : files) CHECK(!script(f.c_str()).empty());
 }
 
 TEST_CASE(facade_kit_pieces_are_sound_on_any_plan) {

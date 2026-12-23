@@ -2351,7 +2351,7 @@ static void emitCrown(BuildingMesh& out, const Vec3& footOrigin, Real width,
     const bool kitPlant = kit != nullptr && !kit->plant.empty();
     auto emitPlant = [&](const char* kind, Real u, Real v, Real w2, Real d2, Real size) {
         const Vec3 at = footOrigin + r * (u + w2 * 0.5) + f * (v + d2 * 0.5);
-        appendKitPiece(out, kitPlant ? kit->plant : std::string("roof_things"),
+        appendKitPiece(out, kitPlant ? kit->plant : std::string(kRoofPlantRecipe),
                        {{"kind", kind}, {"size", std::round(size * 10.0) / 10.0}, {"baked", true}},
                        KitFrame{Vec3(at.x, roofY, at.z), r, up, cross(r, up)});
     };

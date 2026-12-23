@@ -2,6 +2,7 @@
 
 #include "../../../log.h"
 #ifdef RT_ENABLE_SCRIPTING
+#include "../../script_assets.h"
 #include "../../scripting/model_recipes.h"
 #endif
 #include "../proc_model.h"
@@ -12,6 +13,7 @@
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <regex>
 #include <set>
 #include <vector>
 
@@ -163,6 +165,28 @@ void dressInKit(BuildingParams& p) {
     if (look->wall >= 0 && !ownBrick) p.wallPart = static_cast<PartId>(look->wall);
     if (!ownBrick && !look->walls.empty()) p.wallColor = kitColour(look->walls, p.seed, 1);
     if (!look->trims.empty()) p.trimColor = kitColour(look->trims, p.seed, 2);
+}
+
+std::vector<std::string> facadeKitScripts() {
+    std::vector<std::string> files;
+#ifdef RT_ENABLE_SCRIPTING
+    std::vector<std::string> todo = {"facade_kits", kRoofPlantRecipe};
+    for (const FacadeKit& k : book().kits)
+        for (const std::string* recipe : {&k.bay, &k.crown, &k.eaves, &k.gable, &k.porch, &k.post, &k.beam, &k.plant})
+            if (!recipe->empty()) todo.push_back(*recipe);
+    // `require "name"` or `require("name")`: a module's name is the script's (script_modules.h)
+    static const std::regex kRequire("require\\s*\\(?\\s*[\"']([A-Za-z0-9_]+)[\"']");
+    std::set<std::string> seen;
+    while (!todo.empty()) {
+        const std::string name = todo.back();
+        todo.pop_back();
+        if (!seen.insert(name).second) continue;
+        const std::string code = loadScriptCode(name + ".lua", "");
+        for (std::sregex_iterator it(code.begin(), code.end(), kRequire), end; it != end; ++it) todo.push_back((*it)[1].str());
+    }
+    for (const std::string& name : seen) files.push_back(name + ".lua");
+#endif
+    return files;
 }
 
 KitFrame kitFrameOf(const Face& fr, Real xFromLeft) {

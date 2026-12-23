@@ -807,8 +807,14 @@ const std::vector<BalconyDoor>& BuildingInteriorSystem::balconiesOf(const Buildi
     return balconies_.emplace(key, r.params.balconies ? balconyDoors(r.plan, r.params, r.baseY) : std::vector<BalconyDoor>{}).first->second;
 }
 
-std::vector<BuildingInteriorSystem::Shut> BuildingInteriorSystem::doorsShutIn(const BuildingRecord& r, std::size_t key) {
+std::size_t BuildingInteriorSystem::shutDoorCount(std::size_t key) const {
+    const std::map<std::size_t, ShutDoors>::const_iterator it = shut_.find(key);
+    return it == shut_.end() ? 0 : it->second.doors.size();
+}
+
+std::vector<BuildingInteriorSystem::Shut> BuildingInteriorSystem::doorsShutIn(const BuildingRecord& r, std::size_t key, int k0, int k1) {
     std::vector<Shut> out;
+    const bool resident = k1 != 0;   // (its rooms hang its street doors, and the balcony doors of the storeys they are on)
     auto add = [&](const Vec3& at, const Vec2& n, Real w, Real h, int part) {
         Transform t;
         t.position = at;
@@ -818,12 +824,13 @@ std::vector<BuildingInteriorSystem::Shut> BuildingInteriorSystem::doorsShutIn(co
     };
     const Real inset = outsideWallDepth(r.params) * 0.5;
     for (const DoorSpec& d : r.doors) {
-        if (d.open) continue;
+        if (d.open || resident) continue;
         const Vec2 foot = d.foot - d.normal * inset;
         const bool glazed = r.type != "home" && !d.back;
         add(Vec3(foot.x, r.baseY + 0.05, foot.y), d.normal, d.width, d.height - Real(0.05), static_cast<int>(glazed ? PartId::Glass : PartId::Door));
     }
     for (const BalconyDoor& d : balconiesOf(r, key)) {
+        if (resident && d.storey >= k0 && (k1 < 0 || d.storey < k1)) continue;
         const Vec2 m = (d.a + d.b) * 0.5 - d.n * r.params.windowInset;
         const Vec3 at(m.x, d.y0, m.y);
         add(at, d.n, (d.b - d.a).length(), d.h, static_cast<int>(litAtNight(at) ? PartId::GlassLit : PartId::Glass));
@@ -832,26 +839,38 @@ std::vector<BuildingInteriorSystem::Shut> BuildingInteriorSystem::doorsShutIn(co
 }
 
 void BuildingInteriorSystem::shutDoors(World& world, AssetManager& assets, const CityBuildings& city, const Vec2& at) {
-    // which buildings: looked at now and then, and at once when one's rooms have come or gone
+    // which buildings: looked at now and then, and at once when one's rooms have come or gone, or a tower's have moved
+    // to other storeys (only the storeys there are rooms on stand open: a tower's others keep their doors shut)
     bool changed = false;
-    for (const std::pair<const std::size_t, Resident>& kv : resident_) changed = shut_.erase(kv.first) > 0 || changed;
+    for (std::map<std::size_t, ShutDoors>::iterator it = shut_.begin(); it != shut_.end();) {
+        int k0 = 0, k1 = 0;
+        residentWindow(it->first, k0, k1);
+        if (k0 == it->second.k0 && k1 == it->second.k1) { ++it; continue; }
+        it = shut_.erase(it);
+        changed = true;
+    }
     if (!changed && stepCount_ % 10 != 1) return;
     std::vector<const BuildingRecord*> near;
     city.near(at, SHUT_M, near);
     std::vector<std::size_t> keys;   // (in order)
     for (const BuildingRecord* r : near)
         if (r->params.openDoorway && r->plan.size() >= 3) keys.push_back(static_cast<std::size_t>(r - city.records.data()));
-    for (std::map<std::size_t, std::vector<Shut>>::iterator it = shut_.begin(); it != shut_.end();) {
+    for (std::map<std::size_t, ShutDoors>::iterator it = shut_.begin(); it != shut_.end();) {
         if (std::binary_search(keys.begin(), keys.end(), it->first)) { ++it; continue; }
         it = shut_.erase(it);
         changed = true;
     }
     int made = 0;
     for (std::size_t key : keys) {
-        if (shut_.count(key) || resident_.count(key)) continue;
-        shut_[key] = doorsShutIn(city.records[key], key);
+        if (shut_.count(key)) continue;
+        const bool resident = resident_.count(key) > 0;
+        if (made >= 24 && !resident) continue;   // (one with rooms never waits its turn: its doors were just opened)
+        ShutDoors s;
+        residentWindow(key, s.k0, s.k1);
+        s.doors = doorsShutIn(city.records[key], key, s.k0, s.k1);
+        shut_[key] = std::move(s);
         changed = true;
-        if (++made >= 24) break;
+        ++made;
     }
     if (!changed) return;
     if (shutGroups_.empty())
@@ -873,8 +892,8 @@ void BuildingInteriorSystem::shutDoors(World& world, AssetManager& assets, const
         InstanceGroup* g = world.get<InstanceGroup>(pg.second);
         if (g == nullptr) continue;
         g->transforms.clear();
-        for (const std::pair<const std::size_t, std::vector<Shut>>& kv : shut_)
-            for (const Shut& d : kv.second)
+        for (const std::pair<const std::size_t, ShutDoors>& kv : shut_)
+            for (const Shut& d : kv.second.doors)
                 if (d.part == pg.first || pg.first == static_cast<int>(PartId::Detail)) g->transforms.push_back(d.at);
         g->boundsCenter = Vec3(at.x, 0, at.y);
         g->boundsRadius = SHUT_M + 400;   // (a building's far doors, and its height)

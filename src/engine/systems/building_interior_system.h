@@ -70,6 +70,8 @@ public:
     static int storeyOf(const BuildingRecord& r, Real y, Real feetDrop = 0.7);
     // The window a resident holds ([k0, k1); k1 < 0 = whole); k1 = 0 when absent.
     void residentWindow(std::size_t key, int& k0, int& k1) const;
+    // How many of a record's doorways, street and balcony, are filled with a shut door just now.
+    std::size_t shutDoorCount(std::size_t key) const;
 
 private:
     struct Resident {
@@ -93,12 +95,14 @@ private:
 
     PhysicsSystem* physics_ = nullptr;
     // THE DOORS SHUT (shape_grammar.h closedDoor): what stands in a building's doorways, street and balcony, while its
-    // rooms are not there -- else its walls have holes to see through. Within SHUT_M, all of them one group a part.
+    // rooms are not there -- else its walls have holes to see through. A tower's rooms are only on the storeys round
+    // the player, so its other storeys' balcony doors stay shut. Within SHUT_M, all of them one group a part.
     struct Shut { Mat4 at; int part; };   // a door, and what fills it: Glass, GlassLit or Door
+    struct ShutDoors { int k0 = 0, k1 = 0; std::vector<Shut> doors; };   // a building's, and the residentWindow they allow for
     void shutDoors(World& world, AssetManager& assets, const struct CityBuildings& city, const Vec2& at);
-    std::vector<Shut> doorsShutIn(const struct BuildingRecord& r, std::size_t key);
+    std::vector<Shut> doorsShutIn(const struct BuildingRecord& r, std::size_t key, int k0, int k1);   // ([k0, k1): residentWindow's)
     void openAllDoors(World& world, AssetManager& assets);
-    std::map<std::size_t, std::vector<Shut>> shut_;   // by record
+    std::map<std::size_t, ShutDoors> shut_;   // by record
     std::vector<std::pair<int, Entity>> shutGroups_;  // a part, and its group
     // The balcony doors of a record (they are its layout's: worked out once).
     const std::vector<BalconyDoor>& balconiesOf(const struct BuildingRecord& r, std::size_t key);
