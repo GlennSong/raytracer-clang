@@ -36,6 +36,10 @@ public:
     float lastGpuFrameMs() const override;
     bool supportsLodBand() const override { return true; }
     bool supportsImpostorViews() const override { return true; }
+    bool supportsPhysicalSky() const override;   // (once its passes have built: without them, the classic day)
+    void setSkyTables(const float* transmittance, int tw, int th, const float* multiScatter, int mw, int mh) override;
+    bool measuredSceneLuminance(float& log2Units) const override;
+    bool measuredSceneHighlight(float& log2Units) const override;
     bool setPresentSync(bool enabled) override;
     bool requestFrameDump(const std::string& path) override;
 

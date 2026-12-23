@@ -255,8 +255,9 @@ fragment float4 fragmentComposite(
         hdrColor = mix(hdrColor, bloom, saturate(params.bloomIntensity));
     }
 
-    // Camera exposure — the single scene-referred multiplier, applied uniformly
-    // to sky, objects and now bloom, before tone mapping.
+    // What is left of the camera's exposure: the scene passes draw with it
+    // already in (LightUniforms::preExposure, ADR-0366), so this is 1 unless
+    // RT_PREEXPOSE=0 leaves it all to here, before tone mapping.
     hdrColor *= lightData.exposure;
 
     // Color grade (the "Look": contrast + saturation) in scene-linear, then the

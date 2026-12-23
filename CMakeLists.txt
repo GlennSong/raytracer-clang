@@ -1019,6 +1019,7 @@ add_executable(run_tests
     tests/test_light_clusters.cpp
     tests/test_draw_index.cpp
     tests/test_light_jump.cpp
+    tests/test_luminance_meter.cpp
     tests/test_temporal_aa.cpp
     tests/test_room_grids.cpp      # where a building's room probes stand (room-probes plan step 1)
     tests/test_danger_dodge.cpp

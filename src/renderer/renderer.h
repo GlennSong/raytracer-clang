@@ -171,7 +171,7 @@ struct RenderMaterial {
     static constexpr uint32_t FLAG_LAMP_STATE = 1u << 27;
     // FLAG_INDOOR (bit 28, ADR-0377): a surface inside a building -- drywall, floors, furniture. It never takes the
     // street's reflection probes or the open sky's light (Glenn: interior walls "occlude the outside but catch the
-    // color of the outside"); indoors the sky reaches it only as a dim, neutral share. Vulkan.
+    // color of the outside"); indoors the sky reaches it only as a dim, neutral share. Vulkan + Metal.
     static constexpr uint32_t FLAG_INDOOR = 1u << 28;
     // A NEAR/FAR SHADOW PAIR (bits 29, 30; ADR-0584): a near model and the cheap far form that takes over from it (a
     // forest's trees and their impostors' crossed-card shadow). In the WIDEST shadow cascade -- 23 cm texels, where a
@@ -1266,7 +1266,8 @@ public:
     // FLAG_IMPOSTOR_VIEWS drawn: without it the forest's far trees are the crossed cards
     virtual bool supportsImpostorViews() const { return false; }
     // The physical sky (ADR-0367) drawn, its real-units light and night exposure with it: where it is not,
-    // DayNightSystem runs the classic day model instead (a physical night under the old shaders is a white screen)
+    // DayNightSystem runs the classic day model instead (a physical night under the old shaders is a white screen).
+    // Vulkan and Metal; WebGPU runs the classic day.
     virtual bool supportsPhysicalSky() const { return false; }
     // FLAG_LOD_BAND drawn (the dithered band): without it a surface draws whole, so a caller crossfading two
     // models with it would draw both at once

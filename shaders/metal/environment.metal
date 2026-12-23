@@ -12,31 +12,61 @@ float3 sampleEquirect(texture2d<float> envMap, sampler s, float3 dir) {
 
 // THE MOON (the month): a sphere disc lit from the TRUE sun, so the terminator
 // falls where the phase says — a thin crescent hugging the sun's side, a half
-// at the quarters, a full face opposite the sun. Mirrors moonDisc in
-// shaders/vulkan/sky.frag (the verified reference); zero below the horizon.
-constant float kMoonRadius = 0.026;    // radians (~1.5 deg: ~3x real, so the phase reads)
+// at the quarters, a full face opposite the sun — with its dark seas where ours
+// has them. Its size, its halo and how white it may go are data (sky.moonLook).
+// Follows moonDisc in shaders/vulkan/sky.frag at cc84070; zero below the horizon.
+static float moonNoise(float2 p) {
+    const float2 i = floor(p), f = fract(p);
+    const float2 u = f * f * (3.0 - 2.0 * f);
+    const float2 k = float2(127.1, 311.7);
+    const float a = fract(sin(dot(i, k)) * 43758.5453), b = fract(sin(dot(i + float2(1, 0), k)) * 43758.5453);
+    const float c = fract(sin(dot(i + float2(0, 1), k)) * 43758.5453), d = fract(sin(dot(i + float2(1, 1), k)) * 43758.5453);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+constant float4 kMaria[8] = {   // x, y, half-width, half-height on the disc; north up, east on the right
+    float4(-0.62, 0.05, 0.30, 0.48),   // Procellarum
+    float4(-0.30, 0.45, 0.30, 0.24),   // Imbrium
+    float4(0.22, 0.42, 0.17, 0.15),    // Serenitatis
+    float4(0.38, 0.12, 0.21, 0.17),    // Tranquillitatis
+    float4(0.72, 0.28, 0.11, 0.09),    // Crisium
+    float4(-0.20, -0.36, 0.17, 0.13),  // Nubium
+    float4(0.62, -0.10, 0.12, 0.15),   // Fecunditatis
+    float4(0.42, -0.28, 0.09, 0.08)};  // Nectaris
 static float3 moonDisc(float3 dir, device const LightUniforms& env) {
     float I = env.skyMoonIntensity;
     if (I <= 0.0) return float3(0.0);
     float3 m = normalize(env.skyMoonDir);
     float3 sun = normalize(env.skyMoonSun);
     float illum = env.skyMoonIllum;
+    const float radius = max(env.skyMoonLook.x, 1e-4), haloWidth = max(env.skyMoonLook.y, 1e-5);
+    // never brighter than its share of the screen's white at this frame's exposure
+    I = min(I, env.skyMoonLook.w / max(env.exposure * env.preExposure * env.skyPhysical2.y, 1e-12));
     float cosM = dot(dir, m);
     const float3 moonTint = float3(0.86, 0.88, 0.95);
-    float3 col = moonTint * pow(max(cosM, 0.0), 300.0) * 0.08 * I * illum;
-    float cosR = cos(kMoonRadius);
+    // the halo: tight to the disc, brightest at its limb, by how much of the disc is lit
+    const float ang = acos(clamp(cosM, -1.0, 1.0));
+    float3 col = moonTint * I * illum * env.skyMoonLook.z * exp(-max(ang - radius, 0.0) / haloWidth) *
+                 step(radius * 0.98, ang);
+    float cosR = cos(radius);
     if (cosM < cosR - 0.0004) return col;
     float3 ref = fabs(m.y) < 0.98 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     float3 right = normalize(cross(m, ref));
     float3 up = cross(right, m);
     float3 off = dir - m * cosM;
-    float2 uv = float2(dot(off, right), dot(off, up)) / sin(kMoonRadius);
+    float2 uv = float2(dot(off, right), dot(off, up)) / sin(radius);
     float r2 = dot(uv, uv);
     float edge = 1.0 - smoothstep(0.92, 1.02, sqrt(r2));
     float w = sqrt(max(1.0 - r2, 0.0));
     float3 n = right * uv.x + up * uv.y - m * w;
     float lit = max(dot(n, sun), 0.0);
-    col += moonTint * I * (lit + 0.012) * edge;
+    float seas = 0.0;
+    const float shore = 0.18 * (moonNoise(uv * 7.0 + float2(5.3, 2.1)) - 0.5);
+    for (int k = 0; k < 8; ++k) {
+        const float2 d = (uv - kMaria[k].xy) / kMaria[k].zw;
+        seas = max(seas, 1.0 - smoothstep(0.75, 1.05, length(d) + shore));
+    }
+    const float albedo = (1.0 - 0.40 * seas) * (0.90 + 0.10 * moonNoise(uv * 23.0));
+    col += moonTint * I * (lit * albedo + 0.012) * edge;   // (0.012: earthshine, a whisper on the dark limb)
     return col;
 }
 
@@ -106,14 +136,16 @@ static float3 skyGlow(float3 dir, device const LightUniforms& env) {
 // time-of-day curve is computed engine-side (DayNightCycle).
 float3 sampleEnvironment(float3 dir, device const LightUniforms& env) {
     float skyBlend = saturate(dir.y);
-    float3 sky = mix(env.skyHorizon, env.skyZenith, pow(skyBlend, 0.5));
+    // (warm toward a low sun, cool away from it: ADR-0339)
+    const float3 horizon = skyHorizonToward(dir, env.skyHorizon, env.skyZenith, env.skySunDir);
+    float3 sky = mix(horizon, env.skyZenith, pow(skyBlend, 0.5));
 
     // Below the horizon, hold the horizon haze for a band before fading to the
     // ground tint deeper down. On a finite/flat world this lets distant terrain
     // (faded toward the fog/horizon color) dissolve seamlessly into the sky from
     // high vantage points, instead of meeting a hard ground-colored band where
     // the terrain mesh ends.
-    float3 lowerHaze = mix(env.skyHorizon, env.skyGround,
+    float3 lowerHaze = mix(horizon, env.skyGround,
                            smoothstep(0.0, -0.4, dir.y));
     float horizonBlend = smoothstep(-0.05, 0.05, dir.y);
     float3 col = mix(lowerHaze, sky, horizonBlend);
@@ -141,29 +173,13 @@ float3 sampleEnvironment(float3 dir, device const LightUniforms& env) {
 // Hillaire-style two-LUT sky: a transmittance LUT (256x64, sun/space visibility
 // through the shell) and a sky-view LUT (192x108, the full sky dome radiance at
 // the camera), both computed by kernels in atmosphere.metal whenever the sun or
-// atmosphere parameters change. These helpers define the uv<->parameter
-// mappings shared by the bake kernels and every sampler (skybox, composite,
-// sky->cube bake), so they must agree exactly.
+// atmosphere parameters change. Looking a direction up in them is the shared
+// atmosphere_common.glsl; what stands here is the way back, from a texel to
+// what it holds, which only the bakes need (the sky view's serves the physical
+// sky's bake too). An older sky than the physical one, and drawn only without it.
 
-// Distance from a point at radius r (view cos zenith mu) to the atmosphere top.
-static float skyDistToTop(float r, float mu, float Rt) {
-    float d = r * r * (mu * mu - 1.0) + Rt * Rt;
-    return max(-r * mu + sqrt(max(d, 0.0)), 0.0);
-}
-
-// Transmittance LUT mapping (Bruneton): u = normalized distance-to-top, v =
-// normalized horizon distance rho. Invertible; covers rays that reach space.
-static float2 skyTransRMuToUv(float r, float mu, float Rg, float Rt) {
-    float H = sqrt(max(Rt * Rt - Rg * Rg, 0.0));
-    float rho = sqrt(max(r * r - Rg * Rg, 0.0));
-    float d = skyDistToTop(r, mu, Rt);
-    float dMin = Rt - r;
-    float dMax = rho + H;
-    float u = (d - dMin) / max(dMax - dMin, 1e-4);
-    float v = rho / max(H, 1e-4);
-    return float2(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0));
-}
-
+// Transmittance LUT mapping (Bruneton), inverted: atmTransmittance's uv back to
+// the radius and the cosine of the zenith angle.
 static void skyTransUvToRMu(float2 uv, float Rg, float Rt,
                             thread float& r, thread float& mu) {
     float H = sqrt(max(Rt * Rt - Rg * Rg, 0.0));
@@ -176,39 +192,8 @@ static void skyTransUvToRMu(float2 uv, float Rg, float Rt,
                     : clamp((H * H - rho * rho - d * d) / (2.0 * r * d), -1.0, 1.0);
 }
 
-// Transmittance toward direction with cos-zenith mu from height (r above the
-// planet center). Returns 0 for rays that hit the ground (earth shadow).
-static float3 skySampleTransmittance(texture2d<float> transLut, float r, float mu,
-                                     float Rg, float Rt) {
-    constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float horizonMu = -sqrt(max(1.0 - (Rg * Rg) / (r * r), 0.0));
-    if (mu < horizonMu) return float3(0.0);
-    return transLut.sample(s, skyTransRMuToUv(r, mu, Rg, Rt)).rgb;
-}
-
-// Sky-view LUT mapping (Hillaire): u = sqrt-warped azimuth from the sun
-// (resolution concentrated sun-ward, mirror-symmetric), v = nonlinear view
-// zenith with the break exactly on the horizon (v = 0.5), so the horizon line
-// stays crisp at 108 rows.
-static float2 skyViewDirToUv(float viewZenithCos, float lightViewAngle,
-                             float r, float Rg) {
-    float vHorizon = sqrt(max(r * r - Rg * Rg, 0.0));
-    float cosBeta = vHorizon / r;
-    float beta = acos(clamp(cosBeta, -1.0, 1.0));
-    float zenithHorizon = M_PI_F - beta;
-    float viewZenith = acos(clamp(viewZenithCos, -1.0, 1.0));
-    float v;
-    if (viewZenith < zenithHorizon) {
-        float c = viewZenith / max(zenithHorizon, 1e-4);
-        v = (1.0 - sqrt(max(1.0 - c, 0.0))) * 0.5;
-    } else {
-        float c = (viewZenith - zenithHorizon) / max(beta, 1e-4);
-        v = 0.5 + 0.5 * sqrt(saturate(c));
-    }
-    float u = sqrt(saturate(lightViewAngle / M_PI_F));
-    return float2(u, v);
-}
-
+// Sky-view LUT mapping (Hillaire), inverted: atmSkyViewUv's texel back to the
+// view's zenith angle and its azimuth from the sun.
 static void skyViewUvToDir(float2 uv, float r, float Rg,
                            thread float& viewZenith, thread float& lightViewAngle) {
     float vHorizon = sqrt(max(r * r - Rg * Rg, 0.0));
@@ -225,45 +210,6 @@ static void skyViewUvToDir(float2 uv, float r, float Rg,
     lightViewAngle = uv.x * uv.x * M_PI_F;
 }
 
-// Sample the sky-view LUT for a world-space direction. The LUT was built at
-// camera height env.skyCamHeight with planet-up = world +Y (a flat world), sun
-// azimuth at u = 0. Shallow below-horizon dips blend back toward the horizon
-// radiance over a few degrees — the LUT's true answer there is the (dark)
-// ground bounce, but on a finite flat world the region just under the horizon
-// stands in for implied distant terrain, which reads as haze, not soil; this is
-// the scattering-sky twin of sampleEnvironment's lowerHaze band, and it lets
-// the ocean/terrain edge dissolve instead of meeting a hard dark line.
-static float3 sampleSkyViewLut(float3 dir, texture2d<float> skyViewLut,
-                               device const LightUniforms& env) {
-    constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float Rg = env.skyPlanetRadius;
-    float r = Rg + max(env.skyCamHeight, 0.5);
-    float3 sunDir = env.skySunDir;
-    // Azimuthal angle between view and sun on the horizontal plane.
-    float2 vh = dir.xz, sh = sunDir.xz;
-    float vl = length(vh), sl = length(sh);
-    float azim = (vl > 1e-4 && sl > 1e-4)
-        ? acos(clamp(dot(vh / vl, sh / sl), -1.0, 1.0))
-        : 0.0;
-    float3 col = skyViewLut.sample(s, skyViewDirToUv(dir.y, azim, r, Rg)).rgb;
-
-    // Below-horizon haze band: mix toward the just-above-horizon radiance.
-    float vHorizon = sqrt(max(r * r - Rg * Rg, 0.0));
-    float zenithHorizon = M_PI_F - acos(clamp(vHorizon / r, -1.0, 1.0));
-    float dip = acos(clamp(dir.y, -1.0, 1.0)) - zenithHorizon;   // >0 below horizon
-    if (dip > 0.0) {
-        const float HAZE_BAND = 0.10;   // ~6 degrees
-        float w = 1.0 - saturate(dip / HAZE_BAND);
-        if (w > 0.0) {
-            float horizonCos = cos(zenithHorizon * 0.995);
-            float3 horizonCol =
-                skyViewLut.sample(s, skyViewDirToUv(horizonCos, azim, r, Rg)).rgb;
-            col = mix(col, horizonCol, w * w);
-        }
-    }
-    return col;
-}
-
 // Full scattering-sky radiance for a direction: LUT sky plus an analytic sun
 // disc (the LUT is far too coarse for a crisp disc). The disc rides the
 // transmittance LUT, so it reddens and dims through the thick horizon air
@@ -271,12 +217,12 @@ static float3 sampleSkyViewLut(float3 dir, texture2d<float> skyViewLut,
 static float3 scatteringSkyRadiance(float3 dir, texture2d<float> skyViewLut,
                                     texture2d<float> transLut,
                                     device const LightUniforms& env) {
-    float3 col = sampleSkyViewLut(dir, skyViewLut, env);
+    float3 col = atmSkyViewRadiance(sampler2D{skyViewLut}, dir, env.skySunDir, env.skyPlanetRadius, env.skyCamHeight);
     float cosSun = dot(dir, env.skySunDir);
     if (cosSun > env.skySunDiscCos - 0.0002 && env.skySunIntensity > 0.0) {
         float Rg = env.skyPlanetRadius;
         float r = Rg + max(env.skyCamHeight, 0.5);
-        float3 t = skySampleTransmittance(transLut, r, dir.y, Rg, env.skyAtmosRadius);
+        float3 t = atmTransmittance(sampler2D{transLut}, r, dir.y, Rg, env.skyAtmosRadius);
         // Soft limb: full radiance inside the disc, quick falloff at the edge.
         float disc = smoothstep(env.skySunDiscCos - 0.0002, env.skySunDiscCos, cosSun);
         // Artistic disc radiance: bright enough to saturate + bloom (the real
@@ -292,7 +238,7 @@ static float3 scatteringSkyRadiance(float3 dir, texture2d<float> skyViewLut,
         float cosSun2 = clamp(dot(dir, env.skySunDir), 0.0, 1.0);
         float Rg = env.skyPlanetRadius;
         float r = Rg + max(env.skyCamHeight, 0.5);
-        float3 t = skySampleTransmittance(transLut, r, dir.y, Rg, env.skyAtmosRadius);
+        float3 t = atmTransmittance(sampler2D{transLut}, r, dir.y, Rg, env.skyAtmosRadius);
         float core = pow(cosSun2, 4000.0);   // ~1.5 deg hot core
         float skirt = pow(cosSun2, 250.0);   // ~7 deg soft skirt
         col += env.skySunColor * env.skySunIntensity * t *
@@ -305,6 +251,14 @@ static float3 scatteringSkyRadiance(float3 dir, texture2d<float> skyViewLut,
     // target folds the overflow into a BLACK sun (measured: a dark disc at
     // the sun's spot). Clamp comfortably under the format's edge.
     return min(col, float3(60000.0));
+}
+
+// THE PHYSICAL SKY as it is seen (ADR-0367): the dome, the sun's disc through the air, and the night's bodies over them,
+// brought into the same units. sky_physical.metal has its light on things.
+static float3 physicalSkyRadiance(float3 dir, texture2d<float> skyView, texture2d<float> transmittance,
+                                  device const LightUniforms& env) {
+    return skyViewRadiance(env, skyView, dir) + skyLightDisc(env, transmittance, dir) +
+           (starField(dir, env) + moonDisc(dir, env)) * env.skyPhysical2.y + skyGlow(dir, env) * env.skyPhysical3.z;
 }
 
 // --- Procedural clouds (ADR-0016 step 3) ---
@@ -370,6 +324,8 @@ float3 applyClouds(float3 baseSky, float3 dir, device const LightUniforms& env) 
     float3 cloudDark = float3(0.40, 0.42, 0.50);
     float3 cloudColor = mix(cloudDark, cloudLit, pow(sunAmt, 1.5));
     cloudColor *= (0.25 + 0.75 * env.skySunIntensity);
+    // (by the physical sky's active light; 6.4 units is the sun's above the air)
+    if (skyIsPhysical(env)) cloudColor *= env.skyPhysical.z / 6.4;
 
     return mix(baseSky, cloudColor, mask);
 }
@@ -422,8 +378,11 @@ fragment float4 fragmentSkybox(
     float3 dir = normalize(in.viewDir);
     // HDR provider is pre-baked into a cubemap at load (ADR-0016) — a cheap cube
     // lookup instead of per-sample equirect atan2/acos. The scattering sky
-    // (cinematic-sky, env.skyModel == 1) samples the sky-view LUT + sun disc.
+    // (cinematic-sky, env.skyModel == 1) samples the sky-view LUT + sun disc,
+    // the physical sky (2) its own pictures in the same slots.
     float3 color = (env.mode == 1) ? envCube.sample(envSampler, dir).rgb
+                 : (env.skyModel == 2)
+                     ? physicalSkyRadiance(dir, skyViewLut, skyTransLut, lightData)
                  : (env.skyModel == 1)
                      ? scatteringSkyRadiance(dir, skyViewLut, skyTransLut, lightData)
                      : sampleEnvironment(dir, lightData);
@@ -432,9 +391,8 @@ fragment float4 fragmentSkybox(
     // volumetric cloud layer replaces them (the renderer clears the flag).
     if (env.mode == 0 && env.cloudsEnabled != 0)
         color = applyClouds(color, dir, lightData);
-    // Linear scene-referred radiance — exposure and tone mapping are applied
-    // once, in the composite pass (this output also feeds SSR/probe bakes).
-    return float4(color, 1.0);
+    // Pre-exposed like the lit surfaces (ADR-0366); a probe's bake asks for 1.
+    return float4(color * lightData.preExposure, 1.0);
 }
 
 // Scattering sky -> cubemap bake (cinematic-sky): renders one cube face per

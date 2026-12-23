@@ -216,18 +216,16 @@ fragment float4 fragmentAtmosphereGlow(AtmosphereOut in [[stage_in]],
 
 // --- Scattering-sky LUT bake (cinematic-sky phase) ---
 // Hillaire-style two-LUT sky for the ground-level scenes (the planet-limb pass
-// above stays for space views). The uv<->parameter mappings live in
-// environment.metal (skyTrans*/skyView* helpers) so bake and sample agree.
+// above stays for space views). Looking the LUTs up, the ozone and the phase
+// functions are the shared atmosphere_common.glsl; the uv back to a direction is
+// environment.metal's (skyTransUvToRMu, skyViewUvToDir), so bake and sample agree.
+// Older than the physical sky (sky_physical_bake.metal) and used only without it.
 // Dispatched by the renderer only when the sun direction, camera altitude band,
 // or atmosphere parameters change — effectively free per frame.
 
 // Ozone absorption (no scattering): a tent profile centered at 25 km. Gives the
 // deep zenith blue and keeps sunsets from going green.
 constant float3 SKY_OZONE_ABS = float3(0.650e-6, 1.881e-6, 0.085e-6);
-
-static float skyOzoneDensity(float h) {
-    return max(0.0, 1.0 - fabs(h - 25000.0) / 15000.0);
-}
 
 // Transmittance LUT: for each (r, mu) texel, march to the top of the atmosphere
 // accumulating Rayleigh + Mie + ozone optical depth; store exp(-tau).
@@ -243,7 +241,7 @@ kernel void skyTransmittanceLut(
     float r, mu;
     skyTransUvToRMu(uv, Rg, Rt, r, mu);
 
-    float dist = skyDistToTop(r, mu, Rt);
+    float dist = atmDistToTop(r, mu, Rt);
     const int STEPS = 48;
     float ds = dist / float(STEPS);
     float3 od = float3(0.0);
@@ -253,7 +251,7 @@ kernel void skyTransmittanceLut(
         float h = max(rp - Rg, 0.0);
         od += (u.rayleigh.xyz * exp(-h / u.rayleigh.w)
              + float3(u.mie.y) * exp(-h / u.mie.z)
-             + SKY_OZONE_ABS * skyOzoneDensity(h)) * ds;
+             + SKY_OZONE_ABS * atmOzoneDensity(h)) * ds;
     }
     lut.write(float4(exp(-od), 1.0), gid);
 }
@@ -286,23 +284,13 @@ kernel void skyViewLut(
     float3 sunDir = float3(sqrt(max(1.0 - cz * cz, 0.0)), cz, 0.0);
 
     float3 origin = float3(0.0, r, 0.0);
-    float tMax = skyDistToTop(r, dir.y, Rt);
-    bool hitGround = false;
-    {
-        float b = r * dir.y;
-        float c = r * r - Rg * Rg;
-        float disc = b * b - c;
-        if (disc > 0.0) {
-            float tg = -b - sqrt(disc);
-            if (tg > 0.0) { tMax = tg; hitGround = true; }
-        }
-    }
+    const float toGround = atmDistToGround(r, dir.y, Rg);
+    const bool hitGround = toGround > 0.0;
+    float tMax = hitGround ? toGround : atmDistToTop(r, dir.y, Rt);
 
     float nu = dot(dir, sunDir);
-    float phaseR = 3.0 / (16.0 * M_PI_F) * (1.0 + nu * nu);
-    float g = u.mie.w, g2 = g * g;
-    float phaseM = 3.0 / (8.0 * M_PI_F) * ((1.0 - g2) * (1.0 + nu * nu)) /
-                   ((2.0 + g2) * pow(1.0 + g2 - 2.0 * g * nu, 1.5));
+    float phaseR = atmRayleighPhase(nu);
+    float phaseM = atmMiePhase(nu, u.mie.w);
 
     // Uniform multiple-scattering stand-in, faded through twilight into night.
     float msGain = 0.10 * u.planet.w * saturate(cz * 4.0 + 0.25);
@@ -321,9 +309,9 @@ kernel void skyViewLut(
         float rhoR = exp(-h / u.rayleigh.w);
         float rhoM = exp(-h / u.mie.z);
         float3 extinction = max(u.rayleigh.xyz * rhoR + float3(u.mie.y) * rhoM
-                              + SKY_OZONE_ABS * skyOzoneDensity(h), float3(1e-9));
+                              + SKY_OZONE_ABS * atmOzoneDensity(h), float3(1e-9));
         float muS = dot(p / rp, sunDir);
-        float3 sunT = skySampleTransmittance(transLut, rp, muS, Rg, Rt);
+        float3 sunT = atmTransmittance(sampler2D{transLut}, rp, muS, Rg, Rt);
         float3 S = sunT * (u.rayleigh.xyz * rhoR * phaseR + float3(u.mie.x) * rhoM * phaseM)
                  + (u.rayleigh.xyz * rhoR + float3(u.mie.x) * rhoM) * msGain;
         float3 stepT = exp(-extinction * ds);
@@ -334,7 +322,7 @@ kernel void skyViewLut(
     if (hitGround) {
         float rp = max(length(pLast), Rg);
         float muS = dot(pLast / rp, sunDir);
-        float3 sunT = skySampleTransmittance(transLut, rp, muS, Rg, Rt);
+        float3 sunT = atmTransmittance(sampler2D{transLut}, rp, muS, Rg, Rt);
         L += T * u.ground.rgb * (1.0 / M_PI_F) * sunT * max(muS, 0.0);
     }
 

@@ -13,8 +13,8 @@
 float3 envIrradiance(float3 n, constant EnvUniforms& env,
                      texturecube<float> irradianceEnv, sampler s,
                      device const LightUniforms& lightData) {
-    return (env.mode == 1) ? irradianceEnv.sample(s, n).rgb
-                           : sampleEnvironment(n, lightData);
+    if (env.mode == 1) return irradianceEnv.sample(s, n).rgb;
+    return env.skyModel == 2 ? skyIrradianceSH(lightData, n) : sampleEnvironment(n, lightData);
 }
 
 // Prefiltered specular radiance along `dir`; mips are linear in roughness.
@@ -24,7 +24,7 @@ float3 envPrefilteredRadiance(float3 dir, float3 n, float rough,
                               constant EnvUniforms& env,
                               texturecube<float> prefilteredEnv, sampler s,
                               device const LightUniforms& lightData) {
-    if (env.mode == 1)
+    if (env.mode == 1 || env.skyModel == 2)   // (the physical sky's own cubemap, in the captured one's place)
         return prefilteredEnv.sample(s, dir, level(rough * float(env.envMaxMip))).rgb;
     float mipBlur = rough * rough;
     return mix(sampleEnvironment(dir, lightData),

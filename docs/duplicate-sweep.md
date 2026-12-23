@@ -75,6 +75,13 @@ Before the waves: the `ride` verb was handled twice; one handler (48518900).
 - The nav and lot-nav twins (ADR-0115).
 - The grapple rope moves onto Jolt in its own issue, #118.
 
+## Found since, still to settle
+
+- Metal has two skies made of real air: the older scattering sky (`skyScattering`, `atmosphere.metal`'s tables, opt-in
+  per level) and the physical sky (ADR-0367) that Vulkan has. Since 2026-12-23 they share the air's formulas
+  (`atmosphere_common.glsl`), and the older one is drawn only where the physical one is off. It can go once no level
+  needs it without a day and night.
+
 ## Waiting on the batched re-bake
 
 Two merges are written but change baked output, so they ship with their tag bumps (#171): hydrology onto

@@ -22,6 +22,8 @@
 #include "../probe_grid.h"       // buildProbeGrid (ADR-0374)
 #include "../cascade_fit.h"      // computeCascadeFits, sphereInCascade (ADR-0580)
 #include "../glass_look.h"       // glassLook: the panes' mode, the facades' reflectance, the viewer's box
+#include "../luminance_meter.h"  // the brightness histogram's bins and its reading (ADR-0368)
+#include "../physical_sky_params.h"   // what the physical sky's passes are given (ADR-0367)
 #include "rt_measure.h"           // RT_RT_MEASURE: what ray tracing would cost (phase 3c)
 #include "rt_scene.h"             // the near scene for rays (ADR-0376)
 
@@ -252,7 +254,7 @@ struct GlobalsUBO {
     // the line to cross each type at its own height (lighting_common.glsl cloudShadow)
     float    cloudTypeBase[4];
     float    cloudTypeMid[4];
-    float    aerialRange[4];     // x the aerial volume's far end (kAerialFar), for mesh.frag's lookup
+    float    aerialRange[4];     // x the aerial volume's far end (AERIAL_FAR), for mesh.frag's lookup
     float    shadowBand[4];      // x the cascades' blend band (cascade_fit.h kCascadeBlendBand: the one value, ADR-0582)
     // THE RAIN MAP (ADR-0612, #377 step 2): its view-projection (the shadow array's last layer, drawn from straight
     // above round the camera), and x 1: kept (it rains at the camera), y the rain's mm an hour there, z the depth bias a
@@ -1308,7 +1310,6 @@ struct VulkanRenderer::Impl {
     bool pendingSkyDescriptors = false;
     // AUTO EXPOSURE's measurement (ADR-0368): lum_histogram.comp over the scene after the clouds, the bins read back when
     // the frame's fence has passed
-    static constexpr float kLumLog2Min = -14.0f, kLumLog2Range = 22.0f;   // pre-exposed: 2^-14 .. 2^8
     VkDescriptorSetLayout lumSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool lumPool = VK_NULL_HANDLE;
     VkDescriptorSet lumSet = VK_NULL_HANDLE;
@@ -1322,8 +1323,7 @@ struct VulkanRenderer::Impl {
     std::array<VkDeviceMemory, MAX_FRAMES_IN_FLIGHT> lumReadMem{};
     std::array<void*, MAX_FRAMES_IN_FLIGHT> lumReadMapped{};
     std::array<float, MAX_FRAMES_IN_FLIGHT> lumPre{};   // the pre-exposure that frame was drawn with (0: no reading)
-    float lumLog2 = 0.0f;
-    float lumHighLog2 = 0.0f;   // the 97th percentile (ADR-0378)
+    LuminanceReading lum;   // the last reading: the middle's mean, and the highlights (ADR-0378)
     bool lumValid = false;
     bool ensureLumPipeline();
     void recordLumHistogram(VkCommandBuffer cmd);
@@ -1333,8 +1333,7 @@ struct VulkanRenderer::Impl {
     void recordSkyView(VkCommandBuffer cmd);
     // THE AERIAL PERSPECTIVE VOLUME (ADR-0370): aerial_volume.comp's in-scatter and transmittance, 32^3 each, made at init
     // (set 0 bindings 13, 14 always have a 3D view), filled each frame the physical sky is on
-    static constexpr uint32_t kAerialSize = 32;
-    static constexpr float kAerialFar = 120000.0f;   // m
+    static constexpr uint32_t kAerialSize = PhysicalSkySizes::AERIAL;
     VkImage aerialImage[2]{};
     VkDeviceMemory aerialMemory[2]{};
     VkImageView aerialView[2]{};
@@ -1347,7 +1346,8 @@ struct VulkanRenderer::Impl {
     bool createAerialImages();
     // THE SKY CUBEMAP (ADR-0371): sky_cube.comp draws the dome into skyCubeSrc's mip 0, blits box its mips, and
     // sky_prefilter.comp GGX-filters skyCubeOut's 6 mips from it (roughness 0 .. 1); skyCubeOut is set 0 binding 15
-    static constexpr uint32_t kCubeSize = 128, kCubeSrcMips = 8, kCubeOutMips = 6;
+    static constexpr uint32_t kCubeSize = PhysicalSkySizes::CUBE, kCubeSrcMips = PhysicalSkySizes::CUBE_SOURCE_MIPS,
+                              kCubeOutMips = PhysicalSkySizes::CUBE_ROUGH_MIPS;
     VkImage cubeSrcImage = VK_NULL_HANDLE, cubeOutImage = VK_NULL_HANDLE;
     VkDeviceMemory cubeSrcMemory = VK_NULL_HANDLE, cubeOutMemory = VK_NULL_HANDLE;
     VkImageView cubeSrcView = VK_NULL_HANDLE, cubeSrcMip0 = VK_NULL_HANDLE, cubeOutView = VK_NULL_HANDLE;
@@ -1366,10 +1366,6 @@ struct VulkanRenderer::Impl {
     bool ensureAerialPipeline();
     void recordAerial(VkCommandBuffer cmd);
     // PRE-EXPOSURE (ADR-0366): the exposure the scene passes draw with (1 with RT_PREEXPOSE=0)
-    static bool preExposureOn() {
-        static const bool on = [] { const char* e = std::getenv("RT_PREEXPOSE"); return !(e && std::string(e) == "0"); }();
-        return on;
-    }
     float preExposure() const { return preExposureOn() ? sceneExposure : 1.0f; }
     void recordClusterBin(VkCommandBuffer cmd);
     void compareClusterCheck();
@@ -6568,23 +6564,10 @@ void VulkanRenderer::Impl::recordAerial(VkCommandBuffer cmd) {
     vkCmdPipelineBarrier(cmd, aerialGeneral ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 2, bars);
     aerialGeneral = true;
-    const PhysicalSkyFrame& f = skyFrame;
-    struct Push { float planet[4], rayleigh[4], mie[4], sun[4], ozone[4], right[4], up[4], fwd[4]; } p{};
-    p.planet[0] = f.groundRadius; p.planet[1] = f.topRadius; p.planet[2] = f.cameraHeight; p.planet[3] = f.mieG;
-    p.rayleigh[0] = static_cast<float>(f.rayleigh.x); p.rayleigh[1] = static_cast<float>(f.rayleigh.y);
-    p.rayleigh[2] = static_cast<float>(f.rayleigh.z); p.rayleigh[3] = f.rayleighHeight;
-    p.mie[0] = f.mieScatter; p.mie[1] = f.mieExtinction; p.mie[2] = f.mieHeight; p.mie[3] = kAerialFar;
-    p.sun[0] = static_cast<float>(f.lightDir.x); p.sun[1] = static_cast<float>(f.lightDir.y);
-    p.sun[2] = static_cast<float>(f.lightDir.z); p.sun[3] = f.lightTop;
-    p.ozone[0] = static_cast<float>(f.ozone.x); p.ozone[1] = static_cast<float>(f.ozone.y); p.ozone[2] = static_cast<float>(f.ozone.z);
-    p.ozone[3] = cpuGlobals.skyPhysical5[2];   // (the air's density scale, RT_AERIAL)
-    const float tanX = camTanHalfY * camAspect;
-    for (int c = 0; c < 3; ++c) {   // the view's rows: x right, y up, z back (it looks down -Z)
-        p.right[c] = static_cast<float>(camView.m[0][c]) * tanX;
-        p.up[c] = static_cast<float>(camView.m[1][c]) * camTanHalfY;
-        p.fwd[c] = -static_cast<float>(camView.m[2][c]);
-    }
-    static_assert(sizeof(Push) == 128, "aerial_volume.comp's push constants");
+    // (the view's rows: x right, y up, z back -- it looks down -Z)
+    const auto row = [&](int r) { return Vec3(camView.m[r][0], camView.m[r][1], camView.m[r][2]); };
+    const AerialVolumeParams p = aerialVolumeParams(skyFrame, row(0) * static_cast<Real>(camTanHalfY * camAspect),
+                                                    row(1) * static_cast<Real>(camTanHalfY), -row(2));
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, aerialPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, aerialLayout, 0, 1, &aerialSet, 0, nullptr);
     vkCmdPushConstants(cmd, aerialLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
@@ -6601,8 +6584,8 @@ void VulkanRenderer::Impl::recordAerial(VkCommandBuffer cmd) {
 // The sky view's image and the compute pipeline that fills it, made once the tables have come
 bool VulkanRenderer::Impl::ensureSkyView() {
     if (skyPipe) return true;
-    if (!createColorTarget(192, 108, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                           skyViewImage, skyViewMemory, skyViewView))
+    if (!createColorTarget(PhysicalSkySizes::VIEW_W, PhysicalSkySizes::VIEW_H, VK_FORMAT_R16G16B16A16_SFLOAT,
+                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, skyViewImage, skyViewMemory, skyViewView))
         return false;
     VkDescriptorSetLayoutBinding b[3]{};
     b[0].binding = 0; b[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; b[0].descriptorCount = 1;
@@ -6670,24 +6653,11 @@ void VulkanRenderer::Impl::recordSkyView(VkCommandBuffer cmd) {
     toWrite.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdPipelineBarrier(cmd, skyViewGeneral ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toWrite);
-    const PhysicalSkyFrame& f = skyFrame;
-    struct Push { float planet[4], rayleigh[4], mie[4], sun[4], moon[4], ground[4], ozone[4]; } p{};
-    p.planet[0] = f.groundRadius; p.planet[1] = f.topRadius; p.planet[2] = f.cameraHeight; p.planet[3] = f.mieG;
-    p.rayleigh[0] = static_cast<float>(f.rayleigh.x); p.rayleigh[1] = static_cast<float>(f.rayleigh.y);
-    p.rayleigh[2] = static_cast<float>(f.rayleigh.z); p.rayleigh[3] = f.rayleighHeight;
-    p.mie[0] = f.mieScatter; p.mie[1] = f.mieExtinction; p.mie[2] = f.mieHeight;
-    p.sun[0] = static_cast<float>(f.lightDir.x); p.sun[1] = static_cast<float>(f.lightDir.y);
-    p.sun[2] = static_cast<float>(f.lightDir.z); p.sun[3] = f.lightTop;
-    p.moon[0] = static_cast<float>(f.otherDir.x); p.moon[1] = static_cast<float>(f.otherDir.y);
-    p.moon[2] = static_cast<float>(f.otherDir.z); p.moon[3] = f.otherTop;
-    p.ground[0] = static_cast<float>(f.groundAlbedo.x); p.ground[1] = static_cast<float>(f.groundAlbedo.y);
-    p.ground[2] = static_cast<float>(f.groundAlbedo.z);
-    p.ozone[0] = static_cast<float>(f.ozone.x); p.ozone[1] = static_cast<float>(f.ozone.y); p.ozone[2] = static_cast<float>(f.ozone.z);
-    static_assert(sizeof(Push) == 112, "sky_view.comp's push constants");
+    const SkyViewParams p = skyViewParams(skyFrame);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyLayout, 0, 1, &skySet, 0, nullptr);
     vkCmdPushConstants(cmd, skyLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
-    vkCmdDispatch(cmd, (192 + 7) / 8, (108 + 7) / 8, 1);
+    vkCmdDispatch(cmd, (PhysicalSkySizes::VIEW_W + 7) / 8, (PhysicalSkySizes::VIEW_H + 7) / 8, 1);
     VkImageMemoryBarrier toRead = toWrite;
     toRead.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -6797,14 +6767,14 @@ void VulkanRenderer::Impl::recordLumHistogram(VkCommandBuffer cmd) {
     toCompute.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &toCompute, 0, nullptr, 0, nullptr);
-    const int stride = 4;
+    const int stride = LuminanceMeter::STRIDE;
     struct Push { float range[4]; int32_t size[4]; } p{};
-    p.range[0] = kLumLog2Min;
-    p.range[1] = 64.0f / kLumLog2Range;
+    p.range[0] = LuminanceMeter::LOG2_MIN;
+    p.range[1] = LuminanceMeter::BINS / LuminanceMeter::LOG2_RANGE;
     p.size[0] = static_cast<int32_t>(swapchainExtent.width);
     p.size[1] = static_cast<int32_t>(swapchainExtent.height);
     p.size[2] = stride;
-    p.size[3] = static_cast<int32_t>(std::lround(std::clamp(meterCentreFrame, 0.0f, 15.0f) * 16.0f));   // (centre weight x16, ADR-0643)
+    p.size[3] = LuminanceMeter::centreWeight16(meterCentreFrame);   // (ADR-0643)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lumPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lumLayout, 0, 1, &lumSet, 0, nullptr);
     vkCmdPushConstants(cmd, lumLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
@@ -6829,35 +6799,9 @@ void VulkanRenderer::Impl::recordLumHistogram(VkCommandBuffer cmd) {
 // percentiles (the dark half of a night street and the lamps themselves left out), back in scene units
 void VulkanRenderer::Impl::readLumHistogram() {
     if (lumPre[currentFrame] <= 0.0f || !lumReadMapped[currentFrame]) return;
-    const uint32_t* bins = static_cast<const uint32_t*>(lumReadMapped[currentFrame]);
-    uint64_t total = 0;
-    for (int i = 0; i < 64; ++i) total += bins[i];
-    if (total == 0) return;
-    const double lo = static_cast<double>(meterLowFrame) * static_cast<double>(total), hi = static_cast<double>(meterHighFrame) * static_cast<double>(total);
-    double seen = 0, sum = 0, weight = 0;
-    for (int i = 0; i < 64; ++i) {
-        const double n = bins[i];
-        const double a = std::max(seen, lo), b = std::min(seen + n, hi);
-        if (b > a) {
-            const double centre = kLumLog2Min + (i + 0.5) * (kLumLog2Range / 64.0);
-            sum += centre * (b - a);
-            weight += b - a;
-        }
-        seen += n;
-    }
-    if (weight <= 0) return;
-    lumLog2 = static_cast<float>(sum / weight - std::log2(static_cast<double>(lumPre[currentFrame])));
-    // the highlights: the bin the 97th percentile falls in
-    seen = 0;
-    for (int i = 0; i < 64; ++i) {
-        seen += bins[i];
-        if (seen >= 0.97 * static_cast<double>(total)) {
-            lumHighLog2 = static_cast<float>(kLumLog2Min + (i + 0.5) * (kLumLog2Range / 64.0) -
-                                             std::log2(static_cast<double>(lumPre[currentFrame])));
-            break;
-        }
-    }
-    lumValid = true;
+    if (readLuminance(static_cast<const uint32_t*>(lumReadMapped[currentFrame]), meterLowFrame, meterHighFrame,
+                      lumPre[currentFrame], lum))
+        lumValid = true;
 }
 
 void VulkanRenderer::Impl::updateGlobalHorizonDescriptor() {
@@ -13396,13 +13340,13 @@ void VulkanRenderer::endProbeFace() { impl->captureActive = -1; }
 
 bool VulkanRenderer::measuredSceneLuminance(float& log2Units) const {
     if (!impl->lumValid) return false;
-    log2Units = impl->lumLog2;
+    log2Units = impl->lum.meanLog2;
     return true;
 }
 
 bool VulkanRenderer::measuredSceneHighlight(float& log2Units) const {
     if (!impl->lumValid) return false;
-    log2Units = impl->lumHighLog2;
+    log2Units = impl->lum.highlightLog2;
     return true;
 }
 
@@ -13818,9 +13762,8 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         impl->cpuGlobals.skyPhysical5[1] = f.mieHeight;
         // (the real air's own haze: the level's `aerial` was a multiplier tuned for the old Metal sky -- 4x drowned every
         // range past ~20 km. RT_AERIAL=<x> scales it for an A/B.)
-        static const float aerialScale = [] { const char* e = std::getenv("RT_AERIAL"); return e ? static_cast<float>(std::atof(e)) : 1.0f; }();
-        impl->cpuGlobals.skyPhysical5[2] = aerialScale;
-        impl->cpuGlobals.aerialRange[0] = Impl::kAerialFar;
+        impl->cpuGlobals.skyPhysical5[2] = aerialDensityScale();
+        impl->cpuGlobals.aerialRange[0] = PhysicalSkySizes::AERIAL_FAR;
         impl->cpuGlobals.skyPhysical5[3] = static_cast<float>(impl->renderExtent.height);
         for (int k = 0; k < 9; ++k) {
             impl->cpuGlobals.skySH[k][0] = static_cast<float>(f.irradianceSH[k].x);
@@ -14735,8 +14678,8 @@ void VulkanRenderer::endFrame() {
         for (int k = 0; k < 3; ++k) pp[4 + k] = probesPick[k];
         pp[7] = probesPickSet ? 1.0f : 0.0f;
     }
-    impl->meterLowFrame = std::clamp(meterLow, 0.0f, 0.99f);   // (the eye's meter: ADR-0643)
-    impl->meterHighFrame = std::clamp(meterHigh, impl->meterLowFrame + 0.01f, 1.0f);
+    impl->meterLowFrame = meterLow;   // (the eye's meter: ADR-0643)
+    impl->meterHighFrame = meterHigh;
     impl->meterCentreFrame = meterCentre;
     // Carry the debug-view selector into the globals UBO (the unused counts.w) so
     // the lit pass can write debug content (shadow/albedo/facing/cascades/depth)

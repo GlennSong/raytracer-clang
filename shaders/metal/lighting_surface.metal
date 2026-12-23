@@ -84,6 +84,8 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          texture2d<float> emissiveMap,
                          texturecube<float> prefilteredEnv,
                          texturecube<float> irradianceEnv,
+                         texture3d<float> airLight,
+                         texture3d<float> airThrough,
                          sampler shadowSampler,
                          sampler envSampler,
                          sampler texSampler) {
@@ -408,10 +410,13 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                                    normalize(lightData.lights[i].direction));
         break;
     }
-    float3 directShadow  = mix(float3(1.0), shadowData.shadowTint,
+    // Under the physical sky (ADR-0367) neither is needed: a shadow is the sun's light missing, and the sky's own light
+    // fills it with its own blue.
+    const bool physical = env.mode == 0 && skyIsPhysical(lightData);
+    float3 directShadow  = mix(float3(1.0), physical ? float3(0.0) : shadowData.shadowTint,
                                (1.0 - sunV) * shadowData.shadowStrength);
-    float3 ambientShadow = mix(float3(1.0), shadowData.shadowTint,
-                               (1.0 - sunV) * shadowData.ambientStrength);
+    float3 ambientShadow = physical ? float3(1.0)
+                                    : mix(float3(1.0), shadowData.shadowTint, (1.0 - sunV) * shadowData.ambientStrength);
 
     float3 reflectDir = reflect(-viewDir, normal);
     float3 f0 = mix(float3(0.04), albedo, mtl);
@@ -425,7 +430,13 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     float3 envDiffuse = envIrradiance(normal, env, irradianceEnv, envSampler,
                                       lightData);
     float3 envSpecular;
-    if (probeParams.probeCount > 0) {
+    // A room's surfaces take the little sky that gets in, never the open dome (ADR-0377)
+    const bool indoors = physical && (mat.flags & MaterialFlag_Indoor) != 0u;
+    if (indoors) envDiffuse = indoorSkyFill(lightData);
+    if (indoors && probeParams.probeCount == 0) {
+        const float2 brdf = brdfLUT.sample(envSampler, float2(NdotV, rough)).rg;
+        envSpecular = (f0 * brdf.x + brdf.y) * envDiffuse;
+    } else if (probeParams.probeCount > 0) {
         envSpecular = sampleReflectionProbes(geom.worldPosition, reflectDir,
                                               rough, normal, NdotV, f0,
                                               probes, probeParams,
@@ -467,7 +478,8 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
 
     float3 ambientDiffuse = albedo * envDiffuse * lightData.ambientTint
                           * lightData.ambientMultiplier * (1.0 - mtl) * ao;
-    float3 color = emit + directLight
+    // (a glow's emission brought into the physical sky's units, ADR-0369; 1 under any other sky)
+    float3 color = emit * lightData.skyPhysical3.y + directLight
                  + (ambientDiffuse + envSpecular) * ambientShadow;
 
     float alpha = mat.opacity * mapAlpha;
@@ -505,7 +517,12 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // With fogHeightFalloff > 0 the density decays with altitude and the optical
     // depth uses the closed-form integral of exp(-b*y) along the ray — low-lying
     // haze a high camera looks down THROUGH, not a distance white-out.
-    if (lightData.skyModel > 0.5) {
+    if (physical) {
+        // The physical sky's air stands in front of everything; the authored fog has no part in it (ADR-0370).
+        if (lightData.skyPhysical2.w > 0.0)
+            color = throughTheAir(color, geom.pixel / camera.screenSize,
+                                  length(geom.worldPosition - camera.cameraPosition), airLight, airThrough, lightData);
+    } else if (lightData.skyModel > 0.5) {
         // Scattering sky (cinematic-sky): physically-based aerial perspective.
         // Per-channel Rayleigh + Mie optical depth along the ray (closed-form
         // integral of the exponential height profiles, flat-world — exact at
@@ -579,19 +596,20 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         if (own) {
             // the room behind the viewer: its walls in the day's light, its lamps, the ceiling's panels
             const float3 mirrored = reflect(-viewDir, dot(normal, viewDir) < 0.0 ? -normal : normal);
-            reflected = reflectance * (ambient * 0.35 + roomRadiance(lightData, geom.worldPosition) +
-                                       ceilingPanels(lightData, geom.worldPosition, mirrored));
+            const float3 wallsByDay = physical ? indoorSkyFill(lightData) * 0.7 : ambient * 0.35;
+            reflected = reflectance * (wallsByDay + roomRadiance(lightData, geom.worldPosition) +
+                                       ceilingPanels(lightData, geom.worldPosition, mirrored) * lightData.skyPhysical3.y);
         }
         const float4 pane = glassPane(lightData.glass.x, color, alpha, reflected, reflectance);
         color = pane.rgb;
         alpha = pane.a;
     }
 
-    // Exposure is applied once, uniformly, in the composite pass — sceneColor holds
-    // linear scene-referred radiance, so do NOT pre-expose here.
+    // The frame's exposure goes in here (preExposure, ADR-0366), so a night's tiny units and a noon's large ones both sit
+    // where a half float is fine. What is left of it, none by default, is the composite's.
     float3 viewN = normalize((camera.view * float4(normal, 0.0)).xyz);
     GBufferOut out;
-    out.color = float4(color, alpha);
+    out.color = float4(color * lightData.preExposure, alpha);
     // Pack perceptual roughness into .w so screen-space passes (SSR) can gate by
     // it — rough surfaces (ground, foliage) must not reflect like mirrors.
     out.viewNormal = float4(viewN * 0.5 + 0.5, rough);

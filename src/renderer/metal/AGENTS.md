@@ -107,8 +107,17 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   is GreaterEqual because the far sea is held on the far plane, where the cleared depth is also 0. The sea's three maps
   sit in the material's occlusion, metallic-roughness and emissive slots; the vertex stage reads them as well (vertex
   textures 0 to 2) to lift the waves. `DrawUniforms::sea*` say where they lie. Reflection probes do not draw water.
-- **Two Vulkan files are Metal's too:** `sea_waves.glsl` and `sea_caps.glsl` are in the module list as they are, after
-  `glsl_shared.metal`. Do not copy a function out of them; the CPU's swimmer reads the same text.
+- **Four Vulkan files are Metal's too:** `sea_waves.glsl`, `sea_caps.glsl`, `atmosphere_common.glsl` and
+  `sky_common.glsl` are in the module list as they are, after `glsl_shared.metal`. Do not copy a function out of them;
+  the CPU's swimmer reads the sea's text as well.
+- **The physical sky** (`physicalOn`, ADR-0367): `drawPhysicalSky` once a frame and `drawPhysicalAir` once a view, before
+  the main pass. Every lit fragment stage names the air's two volumes (textures 15 and 16), so an encoder that draws
+  with one binds them, or `defaultVolume`. `EnvUniforms.skyModel` and `LightUniforms.skyModel` are 2 while it is on.
+- **The exposure is already in the scene** (`LightUniforms::preExposure`, ADR-0366). A pass that adds light to
+  `sceneColorTexture` multiplies by it, and one that compares the scene with a fixed brightness (bloom's threshold)
+  scales that too. The composite's own `exposure` is then 1. Reflection probes are baked without it.
+- **Auto exposure** (`meterLuminance`, ADR-0368) counts the scene after the clouds and before the post stack; the GPU's
+  count is read when the frame completes, so the exposure follows a frame or two behind.
 - **A bark mesh's tangent is not a tangent** (`FLAG_UV_BLEND`): it is a second UV and its
   weight. The instanced vertex stage passes it through as it is; `vertexMain`, which does
   not know the flags, would normalise it, so the flag is in `kInstancedOnlyFlags`.
@@ -156,6 +165,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `surface_water.metal` | The sea: `seaMapAt`, `surfWater` (albedo, foam, surf), `surfaceReliefWater` (ripples). Rivers and lakes: `riverAt`, `riverColour`, `riverNormal`. Both: `waterOverBed`. After the two GLSL files |
 | `surface_terrain.metal` | `surfTerrain` (albedo) + `surfaceReliefTerrain` (slope-scaled relief); the layered ground: `terrainLayers`, `terrainRelief`, `terrainMapNormal`, `snowRise`. Before `shadows` and the lighting modules |
 | `surfaces.metal` | `applySurface` (albedo dispatch) + `applySurfaceRelief` (relief dispatch). Follows every `surface_*` module |
+| `sky_physical.metal` | The physical sky, read: `skyViewRadiance`, `skyLightDisc`, `skyIrradianceSH`, `indoorSkyFill`, `throughTheAir`. After the two sky GLSL files, before `environment` |
+| `sky_physical_bake.metal` | Compute: `physicalSkyView`, `physicalSkyCube`, `physicalSkyPrefilter`, `physicalAerialVolume`, and `luminanceHistogram`. After `environment` |
 | `environment.metal` | `vertexSkybox`/`fragmentSkybox`, `fragmentEquirectBake`, compute `integrateBRDF`/`prefilterEnvMap`/`convolveIrradiance` |
 | `shadows.metal` | `vertexShadow`(+`Instanced`), `terrainVertexShadow`, `computeShadow` (cascade select + PCF + cross-fade) |
 | `lighting_env.metal` | `envIrradiance`, `envPrefilteredRadiance`, `boxProjectReflection`, `sampleReflectionProbes` |

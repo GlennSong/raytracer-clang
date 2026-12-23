@@ -26,6 +26,8 @@
 #include "../../engine/xr/xr_backend.h"
 #include "../cube_faces.h"
 #include "../glass_look.h"    // glassLook: the panes' mode, the facades' reflectance, the viewer's box
+#include "../luminance_meter.h"      // the brightness histogram's bins and its reading (ADR-0368)
+#include "../physical_sky_params.h"  // what the physical sky's passes are given (ADR-0367)
 #include "../cloud_noise.h"   // Perlin-Worley 3D noise bake (volumetric clouds)
 
 #include <atomic>
@@ -736,12 +738,17 @@ static_assert(MaterialFlag_EmissionFollowsPaint == RenderMaterial::FLAG_EMISSION
 static_assert(MaterialFlag_Foliage == RenderMaterial::FLAG_FOLIAGE);
 static_assert(MaterialFlag_Clutter == RenderMaterial::FLAG_CLUTTER);
 static_assert(MaterialFlag_LampState == RenderMaterial::FLAG_LAMP_STATE);
+static_assert(MaterialFlag_Indoor == RenderMaterial::FLAG_INDOOR);
 static_assert(MaterialFlag_UvBlend == RenderMaterial::FLAG_UV_BLEND);
 static_assert(MaterialFlag_ImpostorViews == RenderMaterial::FLAG_IMPOSTOR_VIEWS);
 static_assert(MaterialFlag_Terrain == RenderMaterial::FLAG_TERRAIN);
 static_assert(RT_SURFACE_WATER == static_cast<uint32_t>(RenderMaterial::Surface::Water));
 static_assert(RT_SURFACE_TERRAIN_LAYERS == static_cast<uint32_t>(RenderMaterial::Surface::TerrainLayers));
 static_assert(RT_SURFACE_RIVER == static_cast<uint32_t>(RenderMaterial::Surface::River));
+// ...and what the physical sky's passes and the brightness count are given is what the shared headers fill
+static_assert(sizeof(SkyViewUniforms) == sizeof(SkyViewParams));
+static_assert(sizeof(AerialVolumeUniforms) == sizeof(AerialVolumeParams));
+static_assert(RT_LUMINANCE_BINS == LuminanceMeter::BINS);
 // ...and what only the instanced vertex stage does: a lone draw with one of these takes that path too, one instance
 static constexpr uint32_t kInstancedOnlyFlags = RenderMaterial::FLAG_WIND | RenderMaterial::FLAG_LAMP_STATE |
                                                 RenderMaterial::FLAG_SIGNAL_STATE | RenderMaterial::FLAG_GRASS |
@@ -947,6 +954,41 @@ struct MetalRenderer::Impl {
     float skyLastSunIntensity = -1.0f;    // sun illuminance is part of the key
     bool skyBaked = false;
     void updateSkyResources();
+
+    // THE PHYSICAL SKY (ADR-0367, sky_physical_bake.metal): the real air's own pictures, drawn afresh each frame from
+    // the two tables setSkyTables gave. While it is on, the scattering sky above is not.
+    id<MTLComputePipelineState> physicalViewPipeline;
+    id<MTLComputePipelineState> physicalCubePipeline;
+    id<MTLComputePipelineState> physicalPrefilterPipeline;
+    id<MTLComputePipelineState> physicalAerialPipeline;
+    TextureHandle physicalTransmittance, physicalMultiScatter;   // the tables, as textures
+    id<MTLTexture> physicalView;          // the dome from the camera's height
+    id<MTLTexture> physicalCube;          // the dome as a cubemap, and its plain halvings
+    id<MTLTexture> physicalRoughCube;     // ...blurred for each roughness: what surfaces reflect
+    id<MTLTexture> physicalRoughMips[PhysicalSkySizes::CUBE_ROUGH_MIPS];   // each of its levels, to write
+    id<MTLTexture> physicalAirLight;      // the air in front of the camera: the light it adds
+    id<MTLTexture> physicalAirThrough;    // ...and the share it lets through
+    id<MTLTexture> defaultVolume;         // a 1x1x1 stand-in for the last two
+    PhysicalSkyFrame physicalFrame;       // this frame's sun, moon and air
+    bool physicalOn = false;
+    bool physicalSkyBuilt() const {
+        return physicalViewPipeline && physicalCubePipeline && physicalPrefilterPipeline && physicalAerialPipeline;
+    }
+    void createPhysicalSky(id<MTLLibrary> library);
+    void drawPhysicalSky();        // the view and the cubemap: once a frame
+    void drawPhysicalAir();        // the air in front of this view's camera
+
+    // AUTO EXPOSURE's measurement (ADR-0368): the finished scene's pixels counted by brightness, read when the GPU is
+    // done with the frame. The reading is held by shared_ptr for the same reason gpuFrameMs is.
+    struct MeteredFrame {
+        std::mutex lock;
+        LuminanceReading reading;
+        bool valid = false;
+    };
+    id<MTLComputePipelineState> luminancePipeline;
+    id<MTLBuffer> luminanceBins[MAX_FRAMES_IN_FLIGHT];   // ring; see frameIndex
+    std::shared_ptr<MeteredFrame> metered = std::make_shared<MeteredFrame>();
+    void meterLuminance(float low, float high, float centre);
 
     // Volumetric clouds (cinematic-sky phase): half-res march target composited
     // onto the HDR scene with One+SourceAlpha blending (fragmentCloudComposite);
@@ -1250,7 +1292,11 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/surfaces.metal",        // applySurface + applySurfaceRelief
 
         // --- lighting ---
+        @"shaders/vulkan/atmosphere_common.glsl",// the air: its tables, phases and the sky view's mapping
+        @"shaders/vulkan/sky_common.glsl",       // the classic sky's horizon, warm only toward a low sun
+        @"shaders/metal/sky_physical.metal",     // the physical sky, sampled
         @"shaders/metal/environment.metal",// sky/HDR providers, IBL precompute
+        @"shaders/metal/sky_physical_bake.metal",// ...its pictures each frame, and the brightness count
         @"shaders/metal/shadows.metal",    // shadow pass + PCF lookup
         @"shaders/metal/lighting_env.metal",     // IBL sampling + reflection probes
         @"shaders/metal/lighting_brdf.metal",    // GGX terms + evaluateLighting
@@ -1526,6 +1572,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
             if (!impl->skyCubeBakePipeline) NSLog(@"Sky cube bake pipeline error: %@", error);
         }
     }
+
+    impl->createPhysicalSky(library);
 
     // Volumetric cloud pipelines (cinematic-sky phase): the half-res march and
     // its full-res composite onto the HDR scene. The composite blends
@@ -2729,6 +2777,171 @@ void MetalRenderer::Impl::bakeEnvironmentIBL() {
     envIrradianceCube = irradiance;
 }
 
+// The physical sky's passes and what they draw into. Any that does not build leaves the sky off, and the day model then
+// runs its classic day (supportsPhysicalSky), rather than a night in real units no shader here can show.
+void MetalRenderer::Impl::createPhysicalSky(id<MTLLibrary> library) {
+    const auto pipeline = [&](NSString* name) -> id<MTLComputePipelineState> {
+        NSError* error = nil;
+        id<MTLFunction> f = [library newFunctionWithName:name];
+        id<MTLComputePipelineState> p = f ? [device newComputePipelineStateWithFunction:f error:&error] : nil;
+        if (!p) NSLog(@"Physical sky: %@ did not build: %@", name, error);
+        return p;
+    };
+    physicalViewPipeline = pipeline(@"physicalSkyView");
+    physicalCubePipeline = pipeline(@"physicalSkyCube");
+    physicalPrefilterPipeline = pipeline(@"physicalSkyPrefilter");
+    physicalAerialPipeline = pipeline(@"physicalAerialVolume");
+    luminancePipeline = pipeline(@"luminanceHistogram");
+    for (auto& bins : luminanceBins)
+        bins = [device newBufferWithLength:LuminanceMeter::BINS * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+
+    const auto texture = [&](MTLTextureType type, NSUInteger w, NSUInteger h, NSUInteger d, NSUInteger mips) {
+        MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
+        desc.textureType = type;
+        desc.pixelFormat = MTLPixelFormatRGBA16Float;
+        desc.width = w;
+        desc.height = h;
+        desc.depth = d;
+        desc.mipmapLevelCount = mips;
+        desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        desc.storageMode = MTLStorageModePrivate;
+        return [device newTextureWithDescriptor:desc];
+    };
+    using Sizes = PhysicalSkySizes;
+    defaultVolume = texture(MTLTextureType3D, 1, 1, 1, 1);
+    physicalView = texture(MTLTextureType2D, Sizes::VIEW_W, Sizes::VIEW_H, 1, 1);
+    physicalCube = texture(MTLTextureTypeCube, Sizes::CUBE, Sizes::CUBE, 1, Sizes::CUBE_SOURCE_MIPS);
+    physicalRoughCube = texture(MTLTextureTypeCube, Sizes::CUBE, Sizes::CUBE, 1, Sizes::CUBE_ROUGH_MIPS);
+    for (uint32_t mip = 0; mip < Sizes::CUBE_ROUGH_MIPS; ++mip)
+        physicalRoughMips[mip] = [physicalRoughCube newTextureViewWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                      textureType:MTLTextureTypeCube
+                                                                           levels:NSMakeRange(mip, 1)
+                                                                           slices:NSMakeRange(0, 6)];
+    physicalAirLight = texture(MTLTextureType3D, Sizes::AERIAL, Sizes::AERIAL, Sizes::AERIAL, 1);
+    physicalAirThrough = texture(MTLTextureType3D, Sizes::AERIAL, Sizes::AERIAL, Sizes::AERIAL, 1);
+}
+
+// The dome from the camera's height, then the same as a cubemap blurred for each roughness.
+void MetalRenderer::Impl::drawPhysicalSky() {
+    using Sizes = PhysicalSkySizes;
+    const SkyViewParams params = skyViewParams(physicalFrame);
+    const MTLSize group = MTLSizeMake(8, 8, 1);
+    id<MTLComputeCommandEncoder> enc = [currentCommandBuffer computeCommandEncoder];
+    [enc setBytes:&params length:sizeof(params) atIndex:0];
+    [enc setComputePipelineState:physicalViewPipeline];
+    [enc setTexture:physicalView atIndex:0];
+    [enc setTexture:textureOrWhite(physicalTransmittance) atIndex:1];
+    [enc setTexture:textureOrWhite(physicalMultiScatter) atIndex:2];
+    [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(Sizes::VIEW_W, Sizes::VIEW_H, 1), group)
+        threadsPerThreadgroup:group];
+    [enc setComputePipelineState:physicalCubePipeline];
+    [enc setTexture:physicalCube atIndex:0];
+    [enc setTexture:physicalView atIndex:1];
+    [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(Sizes::CUBE, Sizes::CUBE, 6), group)
+        threadsPerThreadgroup:group];
+    [enc endEncoding];
+
+    id<MTLBlitCommandEncoder> halve = [currentCommandBuffer blitCommandEncoder];
+    [halve generateMipmapsForTexture:physicalCube];
+    [halve endEncoding];
+
+    enc = [currentCommandBuffer computeCommandEncoder];
+    [enc setComputePipelineState:physicalPrefilterPipeline];
+    [enc setTexture:physicalCube atIndex:1];
+    for (uint32_t mip = 0; mip < Sizes::CUBE_ROUGH_MIPS; ++mip) {
+        const float roughness = static_cast<float>(mip) / (Sizes::CUBE_ROUGH_MIPS - 1);
+        const NSUInteger side = std::max(Sizes::CUBE >> mip, 1u);
+        [enc setTexture:physicalRoughMips[mip] atIndex:0];
+        [enc setBytes:&roughness length:sizeof(roughness) atIndex:0];
+        [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(side, side, 6), group) threadsPerThreadgroup:group];
+    }
+    [enc endEncoding];
+}
+
+// The air between this view's camera and what it looks at.
+void MetalRenderer::Impl::drawPhysicalAir() {
+    const simd_float4x4& view = cameraUniforms.view;
+    const simd_float4x4& proj = cameraUniforms.projection;
+    // (the view's rows: x right, y up, z back -- it looks down -Z)
+    const auto row = [&](int r) { return Vec3(view.columns[0][r], view.columns[1][r], view.columns[2][r]); };
+    const Vec3 right = row(0) * static_cast<Real>(1.0f / proj.columns[0][0]);
+    const Vec3 up = row(1) * static_cast<Real>(1.0f / proj.columns[1][1]);
+    // (an eye's picture is not centred on where it looks: its projection says by how much)
+    const Vec3 forward = -row(2) + right * static_cast<Real>(proj.columns[2][0]) + up * static_cast<Real>(proj.columns[2][1]);
+    const AerialVolumeParams params = aerialVolumeParams(physicalFrame, right, up, forward);
+    const MTLSize group = MTLSizeMake(8, 8, 1);
+    id<MTLComputeCommandEncoder> enc = [currentCommandBuffer computeCommandEncoder];
+    [enc setComputePipelineState:physicalAerialPipeline];
+    [enc setTexture:physicalAirLight atIndex:0];
+    [enc setTexture:physicalAirThrough atIndex:1];
+    [enc setTexture:textureOrWhite(physicalTransmittance) atIndex:2];
+    [enc setTexture:textureOrWhite(physicalMultiScatter) atIndex:3];
+    [enc setBytes:&params length:sizeof(params) atIndex:0];
+    [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(PhysicalSkySizes::AERIAL, PhysicalSkySizes::AERIAL, 1), group)
+        threadsPerThreadgroup:group];
+    [enc endEncoding];
+}
+
+// Count the scene's pixels by brightness; the reading lands when the GPU has finished the frame.
+void MetalRenderer::Impl::meterLuminance(float low, float high, float centre) {
+    if (!luminancePipeline || !sceneColorTexture) return;
+    id<MTLBuffer> bins = luminanceBins[frameIndex];
+    id<MTLBlitCommandEncoder> clear = [currentCommandBuffer blitCommandEncoder];
+    [clear fillBuffer:bins range:NSMakeRange(0, bins.length) value:0];
+    [clear endEncoding];
+
+    LuminanceUniforms u;
+    u.log2Min = LuminanceMeter::LOG2_MIN;
+    u.binsPerStop = LuminanceMeter::BINS / LuminanceMeter::LOG2_RANGE;
+    u.stride = LuminanceMeter::STRIDE;
+    u.centreWeight = LuminanceMeter::centreWeight16(centre);
+    const NSUInteger stride = static_cast<NSUInteger>(LuminanceMeter::STRIDE);
+    const MTLSize counted = MTLSizeMake((sceneColorTexture.width + stride - 1) / stride,
+                                        (sceneColorTexture.height + stride - 1) / stride, 1);
+    const MTLSize group = MTLSizeMake(16, 16, 1);   // (at least one thread to a bin: each carries one out)
+    id<MTLComputeCommandEncoder> enc = [currentCommandBuffer computeCommandEncoder];
+    [enc setComputePipelineState:luminancePipeline];
+    [enc setTexture:sceneColorTexture atIndex:0];
+    [enc setBuffer:bins offset:0 atIndex:0];
+    [enc setBytes:&u length:sizeof(u) atIndex:1];
+    [enc dispatchThreadgroups:threadgroupsCovering(counted, group) threadsPerThreadgroup:group];
+    [enc endEncoding];
+
+    const float exposed = lightUniforms.preExposure;
+    auto slot = metered;
+    [currentCommandBuffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        (void)done;
+        LuminanceReading reading;
+        if (!readLuminance(static_cast<const uint32_t*>([bins contents]), low, high, exposed, reading)) return;
+        const std::lock_guard<std::mutex> hold(slot->lock);
+        slot->reading = reading;
+        slot->valid = true;
+    }];
+}
+
+bool MetalRenderer::supportsPhysicalSky() const { return impl->physicalSkyBuilt(); }
+
+void MetalRenderer::setSkyTables(const float* transmittance, int tw, int th, const float* multiScatter, int mw, int mh) {
+    if (!transmittance || !multiScatter) return;
+    // (a frame still drawing holds on to the textures it was given)
+    if (impl->physicalTransmittance.valid()) removeTexture(impl->physicalTransmittance);
+    if (impl->physicalMultiScatter.valid()) removeTexture(impl->physicalMultiScatter);
+    impl->physicalTransmittance = uploadTextureHDR(tw, th, 3, transmittance);
+    impl->physicalMultiScatter = uploadTextureHDR(mw, mh, 3, multiScatter);
+}
+
+bool MetalRenderer::measuredSceneLuminance(float& log2Units) const {
+    const std::lock_guard<std::mutex> hold(impl->metered->lock);
+    if (impl->metered->valid) log2Units = impl->metered->reading.meanLog2;
+    return impl->metered->valid;
+}
+
+bool MetalRenderer::measuredSceneHighlight(float& log2Units) const {
+    const std::lock_guard<std::mutex> hold(impl->metered->lock);
+    if (impl->metered->valid) log2Units = impl->metered->reading.highlightLog2;
+    return impl->metered->valid;
+}
+
 // Scattering sky (cinematic-sky): recompute the LUTs and re-bake the sky cube +
 // IBL cubes when the cache key (sun direction, camera altitude band, params)
 // changes. One command buffer, committed without waiting — the queue is FIFO,
@@ -3466,9 +3679,10 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
     }
 
     lu.lightCount = idx;
-    lu.exposure = lighting.exposure;
+    // The scene passes draw with the exposure already in, and the composite applies what is left of it: none (ADR-0366)
+    lu.preExposure = preExposureOn() ? lighting.exposure : 1.0f;
+    lu.exposure = preExposureOn() ? 1.0f : lighting.exposure;
     lu.ambientMultiplier = lighting.ambientMultiplier;
-    lu._pad[0] = 0;
 
     // Artistic shadow response (ADR-0017 Phase 2)
     impl->shadowUniforms.shadowTint = toSimd3(lighting.shadowArtistic.tint);
@@ -3520,10 +3734,26 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
     // disc + LUT frame follow the SCENE sun (SceneLighting::sun), so shadows,
     // direct light, and the backdrop agree; physically-based aerial perspective
     // then replaces the exp fog (fog params keep working for other levels).
+    // The physical sky (ADR-0367) takes its place wherever the day model runs it.
+    const PhysicalSkyFrame& air = lighting.physicalSky;
+    impl->physicalFrame = air;
+    impl->physicalOn = air.enabled && impl->physicalSkyBuilt() && impl->textures.get(impl->physicalTransmittance) &&
+                       impl->textures.get(impl->physicalMultiScatter) &&
+                       !(impl->environmentTexture && environmentMapEnabled);
+    lu.skyPhysical = simd_make_float4(air.groundRadius, air.cameraHeight, air.lightTop, std::cos(air.sunAngularRadius));
+    lu.skyPhysical2 = simd_make_float4(air.sunDisc, impl->physicalOn ? air.celestialScale : 1.0f, air.topRadius,
+                                       PhysicalSkySizes::AERIAL_FAR);
+    lu.skyPhysical3 = simd_make_float4(air.lightIsSun ? 1.0f : 0.0f, impl->physicalOn ? air.emissionScale : 1.0f,
+                                       impl->physicalOn ? air.cityGlowScale : 1.0f, 0.0f);
+    lu.skyMoonLook = simd_make_float4(sky.moonLook[0], sky.moonLook[1], sky.moonLook[2], sky.moonLook[3]);
+    for (int k = 0; k < 9; ++k)
+        lu.skySH[k] = simd_make_float4(static_cast<float>(air.irradianceSH[k].x), static_cast<float>(air.irradianceSH[k].y),
+                                       static_cast<float>(air.irradianceSH[k].z), 0.0f);
+
     const SkyScatteringParams& sp = lighting.skyScattering;
     impl->skyParams = sp;
-    impl->skyActive = sp.enabled && skyScatteringEnabled && !impl->environmentTexture;
-    lu.skyModel = impl->skyActive ? 1.0f : 0.0f;
+    impl->skyActive = sp.enabled && skyScatteringEnabled && !impl->environmentTexture && !impl->physicalOn;
+    lu.skyModel = impl->physicalOn ? 2.0f : impl->skyActive ? 1.0f : 0.0f;
     if (impl->skyActive) {
         Vec3 sunDir = normalize(lighting.sun.direction);
         lu.skySunDir = toSimd3(sunDir);
@@ -3645,6 +3875,14 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
     if (!impl->probesBaked) {
         int size = Impl::PROBE_CUBEMAP_SIZE;
 
+        // A probe holds the light itself, not a picture of it: this frame's lights, without its exposure
+        LightUniforms bakeLights = impl->lightUniforms;
+        bakeLights.exposure *= bakeLights.preExposure;
+        bakeLights.preExposure = 1.0f;
+        id<MTLBuffer> bakeLightBuffer = [impl->device newBufferWithBytes:&bakeLights
+                                                                  length:sizeof(bakeLights)
+                                                                 options:MTLResourceStorageModeShared];
+
         // Temporary per-face render target for baking (we'll blit to the array)
         MTLTextureDescriptor* faceDesc = [MTLTextureDescriptor
             texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
@@ -3741,6 +3979,8 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                                                 : impl->defaultCubemap) atIndex:8];
                 [enc setFragmentTexture:(skyIBL ? impl->skyIrradianceCube
                                                 : impl->defaultCubemap) atIndex:9];
+                [enc setFragmentTexture:impl->defaultVolume atIndex:15];   // (the physical sky's air: never on here)
+                [enc setFragmentTexture:impl->defaultVolume atIndex:16];
                 impl->bindGroundMaps(enc);
 
                 // Draw skybox (HDR equirect or procedural — see ADR-0016). Baking
@@ -3756,7 +3996,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                     [enc setRenderPipelineState:impl->skyboxPipeline];
                     [enc setDepthStencilState:impl->skyboxDepthState];
                     [enc setVertexBytes:&faceCam length:sizeof(CameraUniforms) atIndex:1];
-                    [enc setFragmentBuffer:impl->lightBufferCurrent() offset:0 atIndex:4];
+                    [enc setFragmentBuffer:bakeLightBuffer offset:0 atIndex:4];
                     // cloudsEnabled = 0: clouds are never baked into probes.
                     // The scattering sky's baked cube stands in for a captured
                     // HDR here, so probes reflect the same sky the screen shows.
@@ -3816,7 +4056,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                     [enc setFragmentBytes:&faceCam length:sizeof(CameraUniforms) atIndex:1];
                     [enc setFragmentBytes:&matU length:sizeof(MaterialUniforms) atIndex:3];
                     [enc setFragmentBytes:&dc.draw length:sizeof(DrawUniforms) atIndex:9];
-                    [enc setFragmentBuffer:impl->lightBufferCurrent() offset:0 atIndex:4];
+                    [enc setFragmentBuffer:bakeLightBuffer offset:0 atIndex:4];
                     // (a probe bakes the paint alone, but the layered ground's colour IS its four textures)
                     const auto layerOr = [&](TextureHandle h) {
                         return impl->textureOrWhite(layeredGround(dc.material) ? h : TextureHandle{});
@@ -3945,8 +4185,10 @@ void MetalRenderer::endFrame() {
     // frame renders the new sky into the probes (FIFO queue order).
     impl->updateSkyResources();
 
-    // Bake reflection probes on first frame when draw calls exist
-    if (impl->probesPendingBake && !impl->opaqueDrawCalls.empty()) {
+    // Bake reflection probes on first frame when draw calls exist. Not under the physical sky: its noon is some hundred
+    // thousand times its night, and these are baked once, so they would soon mirror another hour's light. Surfaces
+    // reflect its cubemap there instead, which is drawn every frame.
+    if (impl->probesPendingBake && !impl->opaqueDrawCalls.empty() && !impl->physicalOn) {
         Impl::bakeProbes(impl.get(), impl->pendingProbes);
         impl->probesPendingBake = false;
         impl->pendingProbes.clear();
@@ -4192,6 +4434,12 @@ void MetalRenderer::endFrame() {
                                   worldFromEye, xrProj);
     }
 
+    // The physical sky's pictures, before anything reads them: the dome is the same for both eyes, the air is not
+    if (impl->physicalOn) {
+        if (viewPass == 0) impl->drawPhysicalSky();
+        impl->drawPhysicalAir();
+    }
+
     // --- Main color pass ---
     impl->currentEncoder = [impl->currentCommandBuffer
         renderCommandEncoderWithDescriptor:impl->currentPassDesc];
@@ -4226,7 +4474,7 @@ void MetalRenderer::endFrame() {
 
     // Bind reflection probe resources for the entire main pass
     ProbeUniforms activeProbeUniforms = impl->probeUniforms;
-    if (!reflectionProbesEnabled) {
+    if (!reflectionProbesEnabled || impl->physicalOn) {   // (see the bake, above)
         activeProbeUniforms.probeCount = 0;
     }
     [impl->currentEncoder setFragmentBytes:&activeProbeUniforms
@@ -4256,6 +4504,14 @@ void MetalRenderer::endFrame() {
                                          : impl->defaultCubemap;
         EnvUniforms litEnv = {(hasIBL || skyIBLActive) ? 1 : 0, 0,
                               Impl::ENV_PREFILTER_MIPS - 1, 0};
+        if (impl->physicalOn) {   // (its light on surfaces is in the light uniforms: skySH)
+            pre = impl->physicalRoughCube;
+            litEnv = {0, 0, static_cast<int32_t>(PhysicalSkySizes::CUBE_ROUGH_MIPS) - 1, 2};
+        }
+        [impl->currentEncoder setFragmentTexture:(impl->physicalOn ? impl->physicalAirLight : impl->defaultVolume)
+                                         atIndex:15];
+        [impl->currentEncoder setFragmentTexture:(impl->physicalOn ? impl->physicalAirThrough : impl->defaultVolume)
+                                         atIndex:16];
         [impl->currentEncoder setFragmentBytes:&litEnv length:sizeof(litEnv) atIndex:8];
         [impl->currentEncoder setFragmentTexture:pre atIndex:8];
         [impl->currentEncoder setFragmentTexture:irr atIndex:9];
@@ -4282,18 +4538,20 @@ void MetalRenderer::endFrame() {
         // LUT textures live at 10/11 — above the lit pass's slots, so no
         // post-skybox restore is needed for them.
         bool skyLut = !envCube && impl->skyActive && impl->skyBaked && impl->skyViewLUT;
-        EnvUniforms envU = {envCube ? 1 : 0,
-                            impl->skyCloudsEnabled ? 1 : 0, 0, skyLut ? 1 : 0};
+        id<MTLTexture> skyView = skyLut ? impl->skyViewLUT : impl->defaultWhiteTexture;
+        id<MTLTexture> skyTransmittance = skyLut ? impl->skyTransmittanceLUT : impl->defaultWhiteTexture;
+        if (impl->physicalOn) {
+            skyView = impl->physicalView;
+            skyTransmittance = impl->textureOrWhite(impl->physicalTransmittance);
+        }
+        EnvUniforms envU = {envCube ? 1 : 0, impl->skyCloudsEnabled ? 1 : 0, 0,
+                            impl->physicalOn ? 2 : skyLut ? 1 : 0};
         [impl->currentEncoder setFragmentBytes:&envU length:sizeof(envU) atIndex:5];
         [impl->currentEncoder setFragmentTexture:(envCube ? envCube
                                                           : impl->defaultCubemap)
                                          atIndex:0];
-        [impl->currentEncoder setFragmentTexture:(skyLut ? impl->skyViewLUT
-                                                         : impl->defaultWhiteTexture)
-                                         atIndex:10];
-        [impl->currentEncoder setFragmentTexture:(skyLut ? impl->skyTransmittanceLUT
-                                                         : impl->defaultWhiteTexture)
-                                         atIndex:11];
+        [impl->currentEncoder setFragmentTexture:skyView atIndex:10];
+        [impl->currentEncoder setFragmentTexture:skyTransmittance atIndex:11];
         [impl->currentEncoder setFragmentSamplerState:impl->equirectSampler atIndex:0];
         [impl->currentEncoder drawPrimitives:MTLPrimitiveTypeTriangle
                                  vertexStart:0 vertexCount:3];
@@ -4767,7 +5025,8 @@ void MetalRenderer::endFrame() {
         au.sunDirection = simd_make_float4(sun.direction.x, sun.direction.y, sun.direction.z, 0.0f);
         au.planetCenter = simd_make_float4((float)ap.planetCenter.x, (float)ap.planetCenter.y,
                                            (float)ap.planetCenter.z, 0.0f);
-        au.sunColor = simd_make_float4(sun.color.x, sun.color.y, sun.color.z, ap.sunIntensity);
+        au.sunColor = simd_make_float4(sun.color.x, sun.color.y, sun.color.z,
+                                       ap.sunIntensity * impl->lightUniforms.preExposure);
         au.rayleighCoeff = simd_make_float4((float)ap.rayleighCoeff.x, (float)ap.rayleighCoeff.y,
                                             (float)ap.rayleighCoeff.z, 0.0f);
         au.radii = simd_make_float4(ap.planetRadius, ap.atmosphereRadius,
@@ -4864,6 +5123,16 @@ void MetalRenderer::endFrame() {
             float lumT = 0.2126f * t.x + 0.7152f * t.y + 0.0722f * t.z;
             amb = amb * (0.25f + 0.75f * lumT);
         }
+        // Under the physical sky the deck has its own sun, seen from its own height: after sunset at the street it is
+        // still lit, through the long reddening air (ADR-0369)
+        if (impl->physicalOn) {
+            const Vec3 d = normalize(impl->physicalFrame.cloudLightDir);
+            const Vec3 c = impl->physicalFrame.cloudLightColor;
+            cu.sunDirection = simd_make_float4(static_cast<float>(d.x), static_cast<float>(d.y), static_cast<float>(d.z), 0.0f);
+            cu.sunColor = simd_make_float4(static_cast<float>(c.x), static_cast<float>(c.y), static_cast<float>(c.z), 1.0f);
+        }
+        cu.sunColor.w *= impl->lightUniforms.preExposure;   // (into the picture as the scene is: ADR-0366)
+        amb = amb * impl->lightUniforms.preExposure;
         cu.skyAmbient = simd_make_float4(amb.x, amb.y, amb.z,
                                          impl->cameraUniforms.windTime);
         cu.planetCenter = simd_make_float4(0, 0, 0, 0);
@@ -4903,6 +5172,9 @@ void MetalRenderer::endFrame() {
         [compEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [compEnc endEncoding];
     }
+
+    // How bright the scene came out, for the exposure to follow (not a debug view's false colours)
+    if (impl->physicalOn && debugView == 0 && viewPass == 0) impl->meterLuminance(meterLow, meterHigh, meterCentre);
 
     // Lens effects (virtual-camera plan Phase 4). Both passes are skipped
     // entirely — zero GPU cost — when toggled off or visually inert (no
@@ -5065,10 +5337,11 @@ void MetalRenderer::endFrame() {
                 id<MTLTexture> src = (m == 0) ? impl->sceneColorTexture : impl->bloomMips[m - 1];
                 id<MTLTexture> dst = impl->bloomMips[m];
 
+                const float exposed = impl->lightUniforms.preExposure;   // (the bright pass, in the picture's units)
                 BloomUniforms bp = {
-                    bloomParams.threshold, bloomParams.knee, bloomParams.intensity,
+                    bloomParams.threshold * exposed, bloomParams.knee * exposed, bloomParams.intensity,
                     static_cast<int32_t>(src.width), static_cast<int32_t>(src.height),
-                    m == 0 ? 1 : 0,   // the bright pass runs ONCE, on the scene
+                    m == 0 ? 1 : 0,  // the bright pass runs ONCE, on the scene
                     {}
                 };
 

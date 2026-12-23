@@ -72,6 +72,7 @@ enum MaterialFlag : uint32_t {
     MaterialFlag_Terrain            = 1u << 25,
     MaterialFlag_Clutter            = 1u << 26,
     MaterialFlag_LampState          = 1u << 27,
+    MaterialFlag_Indoor             = 1u << 28,
 };
 // RenderMaterial::Surface: the sea, the layered ground, the rivers and lakes (asserted likewise)
 #define RT_SURFACE_WATER 12
@@ -171,7 +172,7 @@ struct LightUniforms {
     int32_t  lightCount;
     float    exposure;
     float    ambientMultiplier;
-    float    _pad[1];
+    float    preExposure;    // the exposure already in what the scene passes draw (ADR-0366); `exposure` is what is left
     // Procedural sky (ADR-0016, day/night). Written from `SceneLighting::sky`
     // in setLights(); the skybox, composite, and IBL-fallback paths read it.
     simd_float3 skySunDir;   float skySunIntensity;  // disc brightness, 0 at night
@@ -200,7 +201,8 @@ struct LightUniforms {
     // replaces the exp fog with physically-based aerial perspective (per-channel
     // Rayleigh+Mie transmittance fading toward the sky radiance in the view
     // direction), and IBL rides the sky-baked environment cubes. 0 = legacy
-    // gradient sky; every field below is then ignored.
+    // gradient sky; every field below is then ignored. 2 = the physical sky
+    // (sky_physical.metal), which reads skyPhysical* below instead.
     float skyModel;
     float skyMieG;             // Mie phase asymmetry (sun-ward haze glow)
     float skyAerial;           // aerial-perspective density multiplier (1 = physical)
@@ -226,6 +228,33 @@ struct LightUniforms {
     simd_float4 viewerBoxB;    // xy the axis u (x, z), z half across it, w half up
     simd_float4 glass;         // x 1 a filter, 0 the old pane, 2 none; y the ceiling over the viewer (0: none);
                                // z how many times its tint a facade's glass reflects
+    // The physical sky (ADR-0367; PhysicalSkyFrame, renderer.h): read where skyModel is 2, but for the three scales,
+    // which are 1 under any other sky
+    simd_float4 skyPhysical;   // x the ground's radius, y the camera's height over it (m), z the active light's
+                               // illuminance above the air (units), w the cosine of its disc's radius
+    simd_float4 skyPhysical2;  // x how much of the sun's disc shows, y the stars' and the moon's scale, z the air's top
+                               // radius, w how far the aerial volume reaches (m; 0: none, as in a probe's bake)
+    simd_float4 skyPhysical3;  // x 1 the active light is the sun, y the emission scale, z the city glow's scale
+    simd_float4 skyMoonLook;   // the moon's: x radius, y halo width (radians), z halo strength, w its brightest white
+    simd_float4 skySH[9];      // rgb the dome's light on a surface over pi, as spherical harmonics (ADR-0371)
+};
+
+// What the physical sky's passes are given: SkyViewParams and AerialVolumeParams (src/renderer/physical_sky_params.h),
+// which own the fields' meanings and fill them; metal_renderer.mm asserts that the sizes agree.
+struct SkyViewUniforms {
+    simd_float4 planet, rayleigh, mie, sun, moon, ground, ozone;
+};
+struct AerialVolumeUniforms {
+    simd_float4 planet, rayleigh, mie, sun, ozone, camRight, camUp, camForward;
+};
+
+// The frame's brightness, counted (luminanceHistogram): LuminanceMeter's numbers (src/renderer/luminance_meter.h)
+#define RT_LUMINANCE_BINS 64
+struct LuminanceUniforms {
+    float   log2Min;
+    float   binsPerStop;
+    int32_t stride;
+    int32_t centreWeight;   // the middle pixels' extra weight, in 16ths
 };
 
 // Sky LUT bake (cinematic-sky phase): parameters for the transmittance +
@@ -287,7 +316,8 @@ struct EnvUniforms {
     int32_t cloudsEnabled;
     int32_t envMaxMip;
     // Scattering sky (cinematic-sky): 1 = mode-0 sky pixels sample the sky-view
-    // LUT (+ analytic sun disc) instead of the gradient. Ignored when mode == 1.
+    // LUT (+ analytic sun disc) instead of the gradient. 2 = the physical sky, whose light on surfaces is its harmonics
+    // and its own cubemap (envMaxMip its mips). Ignored when mode == 1.
     int32_t skyModel;
 };
 
