@@ -703,7 +703,12 @@ void DayNightSystem::applyLighting(FrameContext& ctx) {
     lit.exposure = baseExposure_ * (1.0f + (kNightAdapt - 1.0f) * (1.0f - dayEase));
     nightAdapt_ = baseExposure_ > 0.0f ? lit.exposure / baseExposure_ : 1.0f;
 
-    if (physicalSky_) {
+    const bool canPhysical = ctx.renderer.supportsPhysicalSky();
+    if (physicalSky_ && !canPhysical && !saidClassic_) {
+        saidClassic_ = true;
+        LOG_INFO << "[sky] this renderer has no physical sky: the classic one is drawn";
+    }
+    if (physicalSky_ && canPhysical) {
         applyPhysicalSky(ctx, st);
     } else {
         lit.physicalSky.enabled = false;
@@ -1274,7 +1279,9 @@ void DayNightSystem::render(FrameContext& ctx) {
         }
         // THE PHYSICAL SKY (ADR-0367; on by default since ADR-0505): off draws the old analytic day model, and the
         // ray-traced reflections (which need it) stop.
+        ImGui::BeginDisabled(!ctx.renderer.supportsPhysicalSky());
         if (ImGui::Checkbox("Physical sky##physsky", &physicalSky_)) { if (enabled) applyLighting(ctx); }
+        ImGui::EndDisabled();
         // The stars.
         if (ImGui::Checkbox("Stars##stars", &stars_)) { if (enabled) applyLighting(ctx); }
         ImGui::SameLine();

@@ -2531,10 +2531,13 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
     const uint64_t picturesKey =
         recipeSpeciesKey(recipeFileForKey, "forest-pictures", fj.dump() + "|normals:" + (normalsEnv ? normalsEnv : ""),
                          {static_cast<uint32_t>(nVar)}, RecipeLodBands());
-    // THE IMPOSTOR ATLAS: a column per variant, two side pictures (the second the tree turned a quarter, for the
-    // crossed card) over the top picture
+    // THE IMPOSTOR ATLAS: a block per variant, two side pictures (the second the tree turned a quarter, for the
+    // crossed card) over the top picture; kAtlasCols blocks a row, so no side passes the 8192 px every GPU takes (one
+    // row of them did past 128 variants: 16896 px, over Apple's 16384)
+    constexpr int kAtlasCols = 64;
     const int cw = 128, sh = 256, th = 128, colourScale = 3;
-    const int aw = cw * nVar, ah = 2 * sh + th;
+    const int blockH = 2 * sh + th;
+    const int aw = cw * std::clamp(nVar, 1, kAtlasCols), ah = blockH * std::max(1, (nVar + kAtlasCols - 1) / kAtlasCols);
     // the tree turned 90 deg about +y, (x, z) -> (z, -x): its side picture is the view the crossed card faces
     auto turned = [](const RealTree& t) {
         RealTree r = t;
@@ -2562,8 +2565,10 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
     for (int i = 0; i < nVar && !crossedHit; ++i) {
         Var& var = vars[i];
         if (var.species < 0) continue;
-        uint8_t* col = atlas.data() + static_cast<std::size_t>(i) * cw * 4;
-        uint8_t* nrm = normalAtlas.data() + static_cast<std::size_t>(i) * cw * 4;
+        const int bx = (i % kAtlasCols) * cw, by = (i / kAtlasCols) * blockH;
+        const std::size_t at = (static_cast<std::size_t>(by) * aw + bx) * 4;
+        uint8_t* col = atlas.data() + at;
+        uint8_t* nrm = normalAtlas.data() + at;
         renderImpostor(var.tree, folData[var.species], false, cw, sh, colourScale, col, aw * 4, nrm);
         const std::size_t row2 = static_cast<std::size_t>(sh) * aw * 4, rowTop = static_cast<std::size_t>(2 * sh) * aw * 4;
         renderImpostor(turned(var.tree), folData[var.species], false, cw, sh, colourScale, col + row2, aw * 4, nrm + row2);
@@ -2576,11 +2581,11 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
         sl.height = var.tree.height * 1.03;
         sl.crownBase = var.tree.crownBase;
         const double eps = 0.5;
-        sl.u0 = (i * cw + eps) / aw; sl.u1 = ((i + 1) * cw - eps) / aw;
-        sl.v0 = eps / ah; sl.v1 = (sh - eps) / ah;
-        sl.sv0 = (sh + eps) / ah; sl.sv1 = (2 * sh - eps) / ah;
+        sl.u0 = (bx + eps) / aw; sl.u1 = (bx + cw - eps) / aw;
+        sl.v0 = (by + eps) / ah; sl.v1 = (by + sh - eps) / ah;
+        sl.sv0 = (by + sh + eps) / ah; sl.sv1 = (by + 2 * sh - eps) / ah;
         sl.tu0 = sl.u0; sl.tu1 = sl.u1;
-        sl.tv0 = (2 * sh + eps) / ah; sl.tv1 = (2 * sh + th - eps) / ah;
+        sl.tv0 = (by + 2 * sh + eps) / ah; sl.tv1 = (by + blockH - eps) / ah;
     }
     if (!crossedHit && picturesKey) {
         ImpostorViewAtlas keep{aw, ah, atlas, normalAtlas};
@@ -2593,7 +2598,8 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
     // MANY-VIEW IMPOSTORS (Glenn, 2026-10-18: "So can we make multi angle imposter cards"; forest.h): each variant
     // seen from kImpostorAzimuths round it at kImpostorElevations, a block of cells a variant, the blocks in a grid;
     // RT_IMPOSTOR_VIEWS=0 for the crossed cards above (the A/B)
-    const bool impViews = !(std::getenv("RT_IMPOSTOR_VIEWS") && std::string(std::getenv("RT_IMPOSTOR_VIEWS")) == "0");
+    // ...and where the renderer cannot draw them: their card is data to any other shader (a red and yellow smear)
+    const bool impViews = renderer.supportsImpostorViews() && !(std::getenv("RT_IMPOSTOR_VIEWS") && std::string(std::getenv("RT_IMPOSTOR_VIEWS")) == "0");
     if (impViews) {
         // (bakeImpostorViews, the one builder: the city's recipe trees bake theirs with it too, ADR-0586)
         std::vector<const RealTree*> viewTrees(nVar, nullptr);

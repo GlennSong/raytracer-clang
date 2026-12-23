@@ -85,6 +85,8 @@ public:
     // the GPU crowd (crowd.comp)
     bool supportsGpuCrowd() const override;
     bool supportsLodBand() const override { return true; }
+    bool supportsImpostorViews() const override { return true; }
+    bool supportsPhysicalSky() const override { return true; }
     int lightCapacity() const override;
     void setCrowdKinds(const std::vector<CrowdKind>& kinds) override;
     void setCrowdLinks(const std::vector<float>& sixPerLink) override;

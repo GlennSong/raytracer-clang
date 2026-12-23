@@ -719,6 +719,10 @@ static simd_float4x4 toSimdModel(const Mat4& m) {
     r.columns[0][3] = 0.0f; r.columns[1][3] = 0.0f; r.columns[2][3] = 0.0f; r.columns[3][3] = 1.0f;
     return r;
 }
+// The material flags as the shaders take them: a float, exact to 24 bits. A flag past bit 23 would round the low ones
+// away (a far tree card lost its alpha cut) or overflow int() into every flag at once (the sea's bit 31), and no Metal
+// shader reads one, so they stay on the CPU. A shader that needs one needs `flags` made a uint first.
+static float shaderFlags(uint32_t flags) { return static_cast<float>(flags & 0x00FFFFFFu); }
 static float lampMaskOf(const Mat4& m, uint32_t flags) {
     return (flags & RenderMaterial::FLAG_LAMP_STATE) ? static_cast<float>(m.m[3][0]) : 0.0f;
 }
@@ -2044,6 +2048,12 @@ void MetalRenderer::removeMesh(MeshHandle handle) {
 
 TextureHandle MetalRenderer::uploadTexture(int width, int height, int channels,
                                             const uint8_t* data) {
+    // Past the device's limit Metal aborts the process; an invalid handle draws the material without this map.
+    constexpr int kMaxTextureSide = 16384;
+    if (width <= 0 || height <= 0 || width > kMaxTextureSide || height > kMaxTextureSide) {
+        NSLog(@"uploadTexture: %d x %d refused (this GPU takes 1 to %d a side)", width, height, kMaxTextureSide);
+        return TextureHandle{};
+    }
     MTLTextureDescriptor* desc = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                      width:width height:height mipmapped:YES];
@@ -3632,6 +3642,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                 // Draw opaque scene geometry
                 [enc setDepthStencilState:impl->depthStateOpaqueForwardZ];
                 for (auto& dc : impl->opaqueDrawCalls) {
+                    if (dc.material.flags & RenderMaterial::FLAG_SHADOW_ONLY) continue;
                     const GPUMesh* mesh = impl->meshes.get(dc.meshHandle);
                     if (!mesh) continue;
 
@@ -3646,7 +3657,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                     matU.metallic = dc.material.metallic;
                     matU.roughness = dc.material.roughness;
                     matU.opacity = dc.material.opacity;
-                    matU.flags = static_cast<float>(dc.material.flags & ~RenderMaterial::FLAG_LAMP_STATE);
+                    matU.flags = shaderFlags(dc.material.flags);
                     matU.textureFlags = 0;
                     matU.emission = {static_cast<float>(dc.material.emission.x),
                                      static_cast<float>(dc.material.emission.y),
@@ -3725,6 +3736,9 @@ void MetalRenderer::drawMesh(MeshHandle handle, const Mat4& transform,
         // foliage passes, which run later — painted straight over them
         // (device: "the visualization doesn't show for the agents").
         impl->overlayDrawCalls.push_back(dc);
+    } else if (material.flags & RenderMaterial::FLAG_SHADOW_ONLY) {
+        // Kept with the opaque casters for the shadow pass; endFrame drops it before anything is drawn in colour.
+        if (material.opacity >= 1.0f) impl->opaqueDrawCalls.push_back(dc);
     } else if (material.opacity < 1.0f) {
         impl->transparentDrawCalls.push_back(dc);
     } else {
@@ -3783,6 +3797,14 @@ void MetalRenderer::endFrame() {
         impl->probesPendingBake = false;
         impl->pendingProbes.clear();
     }
+
+    // Room for every draw of the frame in the instance ring, before anything is encoded from it: a batch that did not
+    // fit was drawn one object at a time (a far crowd: thousands of draws). Half as much again, so it grows seldom.
+    const size_t frameDraws = impl->opaqueDrawCalls.size() + impl->transparentDrawCalls.size() +
+                              impl->overlayDrawCalls.size();
+    if (frameDraws > impl->maxInstances)
+        setInstanceCapacities(static_cast<uint32_t>(frameDraws + frameDraws / 2), impl->shadowMaxInstances,
+                              impl->foliageMaxInstances);
 
     impl->currentCommandBuffer = [impl->commandQueue commandBuffer];
 
@@ -3867,6 +3889,7 @@ void MetalRenderer::endFrame() {
                             stats.shadowOverflow++;  // caster DROPPED this frame
                             continue;
                         }
+                        if (impl->opaqueDrawCalls[j].material.noShadow) continue;
                         // Debug-gizmo overlays (FLAG_OVERLAY) never cast shadows.
                         if (int(impl->opaqueDrawCalls[j].material.flags) &
                             RenderMaterial::FLAG_OVERLAY) continue;
@@ -3952,6 +3975,15 @@ void MetalRenderer::endFrame() {
             [shadowEncoder endEncoding];
         }
     }
+
+    // SHADOW-ONLY DRAWS END HERE (FLAG_SHADOW_ONLY): the cascades above were their one use, and every pass below draws
+    // what the camera sees.
+    impl->opaqueDrawCalls.erase(
+        std::remove_if(impl->opaqueDrawCalls.begin(), impl->opaqueDrawCalls.end(),
+                       [](const Impl::DrawCall& dc) {
+                           return (dc.material.flags & RenderMaterial::FLAG_SHADOW_ONLY) != 0;
+                       }),
+        impl->opaqueDrawCalls.end());
 
     // --- Per-view render loop -------------------------------------------
     // XR surfaces render the entire view-dependent pipeline (scene color,
@@ -4100,6 +4132,9 @@ void MetalRenderer::endFrame() {
         if (mat.normalMap.valid())            tf |= 4u;
         if (mat.aoMap.valid())                tf |= 8u;
         if (mat.emissiveMap.valid())          tf |= 16u;
+        // The sea's rings carry their depth maps in these two slots (metres, read by Vulkan's mesh.frag): as occlusion
+        // and roughness they multiplied the light by the depth. The rings' baked u/v carry the depth here.
+        if (mat.flags & RenderMaterial::FLAG_CAMERA_GRID) tf &= ~(2u | 8u);
         return tf;
     };
 
@@ -4128,7 +4163,7 @@ void MetalRenderer::endFrame() {
         inst.roughness = dc.material.roughness;
         inst.opacity = dc.material.opacity;
         // (the lamp bit stripped: past bit 24 a float drops the low flags; the mask in albedo.w says it all)
-        inst.flags = static_cast<float>(dc.material.flags & ~RenderMaterial::FLAG_LAMP_STATE);
+        inst.flags = shaderFlags(dc.material.flags);
         inst.emission = {static_cast<float>(dc.material.emission.x),
                          static_cast<float>(dc.material.emission.y),
                          static_cast<float>(dc.material.emission.z), 0};
@@ -4153,7 +4188,7 @@ void MetalRenderer::endFrame() {
         matUniforms.metallic = dc.material.metallic;
         matUniforms.roughness = dc.material.roughness;
         matUniforms.opacity = dc.material.opacity;
-        matUniforms.flags = static_cast<float>(dc.material.flags & ~RenderMaterial::FLAG_LAMP_STATE);
+        matUniforms.flags = shaderFlags(dc.material.flags);
         matUniforms.textureFlags = tf;
         matUniforms.emission = {static_cast<float>(dc.material.emission.x),
                                 static_cast<float>(dc.material.emission.y),
@@ -4420,7 +4455,7 @@ void MetalRenderer::endFrame() {
             matU.metallic = tdc.material.metallic;
             matU.roughness = tdc.material.roughness;
             matU.opacity = tdc.material.opacity;
-            matU.flags = static_cast<float>(tdc.material.flags);
+            matU.flags = shaderFlags(tdc.material.flags);
             matU.textureFlags = tf;
             matU.emission = {static_cast<float>(tdc.material.emission.x),
                              static_cast<float>(tdc.material.emission.y),

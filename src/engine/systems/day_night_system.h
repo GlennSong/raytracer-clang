@@ -248,6 +248,7 @@ private:
     void applyPhysicalSky(FrameContext& ctx, const DayNightState& st);
     // on unless RT_SKY=classic; the Debug window's Day / Night header switches it (ADR-0505)
     bool physicalSky_ = [] { const char* e = std::getenv("RT_SKY"); return !(e && std::string(e) == "classic"); }();
+    bool saidClassic_ = false;   // (logged once: the renderer has no physical sky)
     AtmosphereTables skyTables_;
     bool skyTablesBuilt_ = false;
     SkyReading sunReading_, moonReading_;
