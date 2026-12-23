@@ -209,7 +209,7 @@ struct RenderMaterial {
         return !(flags & FLAG_SHADOW_FAR_HALF) || count < 2 || cascade < count - 1;
     }
     float lodIn0 = 0.0f, lodIn1 = 0.0f, lodOut0 = 0.0f, lodOut1 = 0.0f;
-    // Drawn, but never into the shadow maps (the far crowd's stand-ins, ADR-0761). A field: every flag bit is taken.
+    // Drawn, but never into the shadow maps (the far crowd's stand-ins, ADR-0790). A field: every flag bit is taken.
     // The engine's out-of-view casters and Metal read it; Vulkan's shadow pass does not yet.
     bool noShadow = false;
     float fadeStart = 0.0f, fadeEnd = 0.0f;   // FLAG_GRASS only

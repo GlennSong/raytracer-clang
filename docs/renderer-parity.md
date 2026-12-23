@@ -137,7 +137,7 @@ How to read the columns:
 | Tree cards fade edge-on; alpha coverage kept down the mips | ✅ | ❌ | ❌ | ADR-0190 (81a81ef9) + the Golus coverage fix for grass and banded tree cards. Elsewhere edge-on cards show as slivers and far cards thin away. |
 | LOD band: dithered per-pixel crossfade (FLAG_LOD_BAND) | ✅ | ❌ | ❌ | ADR-0129, 331d136f (complementary Bayer edges). `supportsLodBand()` is false on Metal/WebGPU, but the forest still flags its near models and impostors with the band, so on those backends **both draw at once** inside the band. |
 | City tier crossfade | ✅ | ❌ | ❌ | ADR-0226 (6419faea): a city cell crossfades between its LOD tiers through FLAG_LOD_BAND. `render_system.cpp` checks `supportsLodBand()`, so Metal/WebGPU fall back to a hard swap (graceful). |
-| Many-view impostors (FLAG_IMPOSTOR_VIEWS) | ✅ | ❌ | ❌ | ADR-0193 (c8708759): one card per far tree, turned to the camera in `mesh.vert`; `mesh.frag` blends the 4 nearest of 8x3 baked views. On by default (`RT_IMPOSTOR_VIEWS=0` turns it off). Without `supportsImpostorViews()` (Metal, WebGPU) the forest draws the plain crossed cards instead (ADR-0761; seen on Metal 2026-12-22). |
+| Many-view impostors (FLAG_IMPOSTOR_VIEWS) | ✅ | ❌ | ❌ | ADR-0193 (c8708759): one card per far tree, turned to the camera in `mesh.vert`; `mesh.frag` blends the 4 nearest of 8x3 baked views. On by default (`RT_IMPOSTOR_VIEWS=0` turns it off). Without `supportsImpostorViews()` (Metal, WebGPU) the forest draws the plain crossed cards instead (ADR-0790; seen on Metal 2026-12-22). |
 | Impostor self-shadow | ✅ | ❌ | ❌ | ADR-0202 (9966d6f3): a far crown shadows itself from its sun-side views' depth. `RT_IMPOSTOR_SELF_SHADOW=0` A/B. |
 | Alpha-cut shadow casters | ✅ | ❌ | ❌ | ADR-0129 (0759b53f): `mesh_shadow_alpha.vert/.frag` discards under the leaf mask in the shadow pass. Metal's and WebGPU's shadow pipelines are depth-only (no fragment stage), so leaf cards cast solid quad shadows. |
 | Wind from the weather, gust fronts | ✅ | ⚠️ | ⚠️ | ADR-0337 (34143f25): one weather wind for everything; travelling gust bands and a mean downwind lean in `mesh.vert`. Metal/WebGPU have the basic FLAG_WIND sway only. |
@@ -194,8 +194,8 @@ How to read the columns:
 | 32-byte packed vertex | ✅ | ❌ | ❌ | ADR-0096 (04d4d5fb): octahedral snorm16 normal/tangent + 8-bit colour, the full layout only where data needs it (`RT_VERTEX_FULL=1` A/B). Metal and WebGPU upload the full float vertex (WebGPU's `GpuVertex` is 56 bytes). Memory, not looks. |
 | Two-phase mesh upload (pack on a worker) | ✅ | ❌ | ❌ | 8749dba4: `prepareMesh` on a residency worker, `uploadPrepared` on the render thread. Others use the default raw path (hitches, not looks). |
 | Occlusion culling against a recent frame's depth | ✅ | ❌ | ❌ | ADR-0100 (a5e18463): `occlusion_reduce.comp` reduces depth, the CPU tests boxes; hidden objects still cast shadows via FLAG_SHADOW_ONLY. `occlusionDepth()` is null elsewhere, so they simply draw everything (graceful). |
-| FLAG_SHADOW_ONLY honoured | ✅ | 🟡 | ❌ | Shadow-map-only draws: occlusion (Vulkan only) and the shadow cards of the forest and the recipe trees. Metal drops them after the cascades (ADR-0761), not yet A/B'd by eye; WebGPU draws them visibly. |
-| GPU crowd (far travellers placed by compute) | ✅ | ⚠️ | ⚠️ | 92308af3 (`crowd.comp`): far people placed from their route and clock on the GPU (100k–515k agents). Without `supportsGpuCrowd()` near walkers fall back to entities, and `CityRenderSystem::placeFarCrowd` places the same far records on the CPU each frame (ADR-0761; seen on Metal 2026-12-22, WebGPU not run). `RT_NO_GPU_CROWD=1` on Vulkan is the A/B. |
+| FLAG_SHADOW_ONLY honoured | ✅ | 🟡 | ❌ | Shadow-map-only draws: occlusion (Vulkan only) and the shadow cards of the forest and the recipe trees. Metal drops them after the cascades (ADR-0790), not yet A/B'd by eye; WebGPU draws them visibly. |
+| GPU crowd (far travellers placed by compute) | ✅ | ⚠️ | ⚠️ | 92308af3 (`crowd.comp`): far people placed from their route and clock on the GPU (100k–515k agents). Without `supportsGpuCrowd()` near walkers fall back to entities, and `CityRenderSystem::placeFarCrowd` places the same far records on the CPU each frame (ADR-0790; seen on Metal 2026-12-22, WebGPU not run). `RT_NO_GPU_CROWD=1` on Vulkan is the A/B. |
 | GPU erosion bake (compute) | ✅ | ✅ | ❌ | ADR-0122 / 0123: `erosion.comp` + `erosion_water.comp`, the Linux twin of the Metal bake. A bake, not a frame pass. |
 | Present sync off for benchmarks (`RT_VSYNC=0`) | ✅ | ✅ | — | `setPresentSync`. The browser owns WebGPU's present. |
 
@@ -345,7 +345,7 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   Under the default physical sky night is pure white (`RT_SKY=classic` is fine); `river_town` aborts on a texture wider
   than Metal's 16,384. Features with no row here, the route test and an order of work:
   [metal-parity-audit.md](metal-parity-audit.md). No row was flipped to ✅.
-- **2026-12-22, later (same Mac):** step 0 of the audit's order of work (ADR-0761). `ci_town` and `river_town` run at
+- **2026-12-22, later (same Mac):** step 0 of the audit's order of work (ADR-0790). `ci_town` and `river_town` run at
   noon and 22:00: no crash, no white night, far walkers on their pavements, far trees with their cut-outs, a blue sea.
   Not compared with Vulkan. Seen and left for the lit pass (step 2): the ground's colour is a dark maroon.
 

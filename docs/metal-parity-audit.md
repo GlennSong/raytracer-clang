@@ -10,12 +10,12 @@ route decision (#390), and an order of work.
 - Metal builds and runs, but three things are broken today, one of them a crash. None needs the route decision.
 - The gap is structural, not a list of tweaks: Vulkan overrides 47 `Renderer` functions that Metal does not, and
   since 2026-11-07 there are 113 commits to Vulkan's renderer and shaders against 1 to Metal's.
-- **Route decided (ADR-0762): native Metal, its shaders written by hand.** The Vulkan GLSL is the reference for the look.
+- **Route decided (ADR-0791): native Metal, its shaders written by hand.** The Vulkan GLSL is the reference for the look.
 - The simulation is shared code and needs no port. What is missing on the Mac is how the crowd is *drawn*.
 
 ## Broken now
 
-**Fixed the same day (step 0, ADR-0761);** kept as found.
+**Fixed the same day (step 0, ADR-0790);** kept as found.
 
 | # | What happens | Cause | Fix |
 | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ Vulkan-only work the ledger had no row for, or only touched in passing:
 
 ## The route (#390)
 
-**Decided 2026-12-22 (ADR-0762): the hand-port,** for the sake of running natively on each platform's GPU. The audit had
+**Decided 2026-12-22 (ADR-0791): the hand-port,** for the sake of running natively on each platform's GPU. The audit had
 recommended generating the MSL; the comparison and the conversion test below are kept as the record.
 
 | Route | Ray tracing | visionOS | The audit's verdict |

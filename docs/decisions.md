@@ -33723,7 +33723,7 @@ the file passes 4/4 for the first time since ADR-0671.
 **Not changed (owed).** The drawing: at such a drop each lane's car still steps sideways about 1.9 m in no distance
 where 804/805 end and 811 begins. A real lane drop tapers; drawing one is a road-build change of its own.
 
-## ADR-0761 — What a renderer cannot draw, the engine does not ask of it (Metal, step 0 of the parity work)
+## ADR-0790 — What a renderer cannot draw, the engine does not ask of it (Metal, step 0 of the parity work)
 
 **Why.** The Mac audit (docs/metal-parity-audit.md) found the default settings asking Metal for things it does not have:
 `river_town` aborted on a 16,896 px atlas, night under the physical sky was a white screen, far walkers were not drawn.
@@ -33747,7 +33747,7 @@ Fixing those showed three more: far trees as uncut squares, no usable stand-in f
 **Not changed (owed).** On Metal a near tree and its far card both draw (no LOD band), and the ground's layers are not
 read: both come with the lit pass. The stand-ins go as each feature is ported.
 
-## ADR-0762 — Each platform runs its GPU natively: Metal shaders are written by hand (#390)
+## ADR-0791 — Each platform runs its GPU natively: Metal shaders are written by hand (#390)
 
 **Why.** Glenn, 2026-12-22: "we want to run as natively as possible between Windows, Linux and Mac, and just so happens
 Mac has its own GPU architecture." Vulkan is the native path on Windows and Linux; on a Mac it is Metal, on a tile-based
