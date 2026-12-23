@@ -737,7 +737,9 @@ static_assert(MaterialFlag_Clutter == RenderMaterial::FLAG_CLUTTER);
 static_assert(MaterialFlag_LampState == RenderMaterial::FLAG_LAMP_STATE);
 static_assert(MaterialFlag_UvBlend == RenderMaterial::FLAG_UV_BLEND);
 static_assert(MaterialFlag_Terrain == RenderMaterial::FLAG_TERRAIN);
+static_assert(RT_SURFACE_WATER == static_cast<uint32_t>(RenderMaterial::Surface::Water));
 static_assert(RT_SURFACE_TERRAIN_LAYERS == static_cast<uint32_t>(RenderMaterial::Surface::TerrainLayers));
+static_assert(RT_SURFACE_RIVER == static_cast<uint32_t>(RenderMaterial::Surface::River));
 // ...and what only the instanced vertex stage does: a lone draw with one of these takes that path too, one instance
 static constexpr uint32_t kInstancedOnlyFlags = RenderMaterial::FLAG_WIND | RenderMaterial::FLAG_LAMP_STATE |
                                                 RenderMaterial::FLAG_SIGNAL_STATE | RenderMaterial::FLAG_GRASS |
@@ -754,7 +756,14 @@ static DrawUniforms drawUniformsOf(const RenderMaterial& m) {
     d.featureMap = simd_make_float4(m.triplanarScale, m.variation, m.topAmount, m.topThreshold);
     d.featureTop = simd_make_float4(static_cast<float>(m.topColor.x), static_cast<float>(m.topColor.y),
                                     static_cast<float>(m.topColor.z), m.topNoiseScale);
-    d.featureStrength = simd_make_float4(m.normalStrength, 0.0f, 0.0f, 0.0f);
+    d.featureStrength = simd_make_float4(m.normalStrength, m.seaLevelOver, 0.0f, 0.0f);
+    if (m.flags & RenderMaterial::FLAG_CAMERA_GRID) {
+        d.seaRings = simd_make_float4(m.gridCell, m.gridCells, m.gridLevels, m.emissiveMap.valid() ? 1.0f : 0.0f);
+        d.seaMap = simd_make_float4(m.waterMapOrigin[0], m.waterMapOrigin[1], m.aoMap.valid() ? m.waterMapCell : 0.0f,
+                                    m.metallicRoughnessMap.valid() ? m.waterOuterCell : 0.0f);
+        d.seaTint = simd_make_float4(m.seaTint[0], m.seaTint[1], m.seaTint[2], 0.0f);
+        d.seaClock = simd_make_float4(m.seaWaveTime, m.seaSurfPhase, 0.0f, 0.0f);
+    }
     return d;
 }
 
@@ -791,6 +800,9 @@ struct MetalRenderer::Impl {
     id<MTLRenderPipelineState> transparentPipeline;
     id<MTLRenderPipelineState> opaqueInstancedPipeline;
     id<MTLRenderPipelineState> transparentInstancedPipeline;
+    // WATER: blended over its bed like glass, but it writes depth and its normal: it is what the reflections start from
+    id<MTLRenderPipelineState> waterPipeline;
+    id<MTLDepthStencilState> depthStateWater;         // reverse-Z: GreaterEqual (the far sea lies ON the far plane), write
     id<MTLRenderPipelineState> foliageDepthPipeline;   // alpha-cut depth prepass (perf)
     id<MTLRenderPipelineState> foliageLitPipeline;     // foliage lit w/ early depth test
     id<MTLDepthStencilState> depthStateOpaque;        // reverse-Z: Greater, write
@@ -1076,6 +1088,7 @@ struct MetalRenderer::Impl {
 
     std::vector<DrawCall> opaqueDrawCalls;
     std::vector<DrawCall> transparentDrawCalls;
+    std::vector<DrawCall> waterDrawCalls;     // the sea, pools, rivers and lakes: after the ground, before the glass
     std::vector<DrawCall> overlayDrawCalls;   // FLAG_OVERLAY gizmos, issued last
 
     // CDLOD terrain nodes (ADR-0036): drawn with the morph pipeline after opaque.
@@ -1227,7 +1240,10 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         // surfaces.metal dispatches, so it comes last)
         @"shaders/metal/surfaces_facade.metal", // brick/concrete/…/wood
         @"shaders/metal/surface_road.metal",    // after facade: calls surfAsphalt
-        @"shaders/metal/surface_water.metal",
+        @"shaders/metal/glsl_shared.metal",     // (what the next two, Vulkan's and the CPU's own text, need here)
+        @"shaders/vulkan/sea_waves.glsl",       // the sea's height
+        @"shaders/vulkan/sea_caps.glsl",        // its wave trains and whitecaps
+        @"shaders/metal/surface_water.metal",   // the sea, rivers and lakes
         @"shaders/metal/surface_terrain.metal",
         @"shaders/metal/surfaces.metal",        // applySurface + applySurfaceRelief
 
@@ -1364,6 +1380,14 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
 
     impl->transparentPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc
                                                                              error:&error];
+
+    // Water: the same blend through its own vertex stage
+    pipelineDesc.vertexFunction = [library newFunctionWithName:@"vertexWater"];
+    impl->waterPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc error:&error];
+    if (!impl->waterPipeline) {
+        NSLog(@"Water pipeline error: %@", error);
+        return false;
+    }
 
     // Transparent instanced pipeline
     pipelineDesc.vertexFunction = vertexInstancedFunc;
@@ -1927,6 +1951,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     depthDesc.depthCompareFunction = MTLCompareFunctionGreaterEqual;
     depthDesc.depthWriteEnabled = NO;
     impl->depthStateWireOverlay = [impl->device newDepthStencilStateWithDescriptor:depthDesc];
+    depthDesc.depthWriteEnabled = YES;
+    impl->depthStateWater = [impl->device newDepthStencilStateWithDescriptor:depthDesc];
 
     // Debug-gizmo overlay: always pass, never write — FLAG_OVERLAY draws sit on
     // top of the world geometry drawn before them in the pass.
@@ -2973,6 +2999,7 @@ void MetalRenderer::beginFrame() {
     }
     impl->opaqueDrawCalls.clear();
     impl->transparentDrawCalls.clear();
+    impl->waterDrawCalls.clear();
     impl->overlayDrawCalls.clear();
     impl->terrainDrawCalls.clear();
     // Advance the dynamic-buffer ring so this frame writes a slot the GPU isn't
@@ -3851,6 +3878,8 @@ void MetalRenderer::drawMesh(MeshHandle handle, const Mat4& transform,
     } else if (material.flags & RenderMaterial::FLAG_SHADOW_ONLY) {
         // Kept with the opaque casters for the shadow pass; endFrame drops it before anything is drawn in colour.
         if (material.opacity >= 1.0f) impl->opaqueDrawCalls.push_back(dc);
+    } else if (material.surface() == RenderMaterial::Surface::Water || material.surface() == RenderMaterial::Surface::River) {
+        impl->waterDrawCalls.push_back(dc);
     } else if (material.opacity < 1.0f) {
         impl->transparentDrawCalls.push_back(dc);
     } else {
@@ -4276,9 +4305,9 @@ void MetalRenderer::endFrame() {
         if (mat.normalMap.valid())            tf |= 4u;
         if (mat.aoMap.valid())                tf |= 8u;
         if (mat.emissiveMap.valid())          tf |= 16u;
-        // The sea's rings carry their depth maps in these two slots (metres, read by Vulkan's mesh.frag): as occlusion
-        // and roughness they multiplied the light by the depth. The rings' baked u/v carry the depth here.
-        if (mat.flags & RenderMaterial::FLAG_CAMERA_GRID) tf &= ~(2u | 8u);
+        // The sea's rings carry the sea's maps in these three slots (metres, and the wind): the water reads them by
+        // DrawUniforms::seaMap and seaRings, and they are no roughness, occlusion or glow.
+        if (mat.flags & RenderMaterial::FLAG_CAMERA_GRID) tf &= ~(2u | 8u | 16u);
         return tf;
     };
 
@@ -4567,7 +4596,7 @@ void MetalRenderer::endFrame() {
     };
 
     stats.entitiesSubmitted = static_cast<uint32_t>(
-        impl->opaqueDrawCalls.size() + impl->transparentDrawCalls.size());
+        impl->opaqueDrawCalls.size() + impl->transparentDrawCalls.size() + impl->waterDrawCalls.size());
 
     // Wireframe-only (mode 1): draw the geometry passes as lines. The skybox
     // already drew filled above; overlay (mode 2) re-draws lines after the fills.
@@ -4637,6 +4666,22 @@ void MetalRenderer::endFrame() {
     // Drawn here, after solids + terrain, so leaves occlude against them and the
     // shaded background shows through alpha holes. Off -> drawn in issuePass above.
     if (depthPrepassEnabled) issueFoliage();
+
+    // Water, over the bed drawn above and under any glass. Both sides (a swimmer looks up at it); each body is one
+    // mesh, so each is one plain draw. The vertex stage reads the sea's maps too, to lift its waves.
+    if (!impl->waterDrawCalls.empty()) {
+        [impl->currentEncoder setRenderPipelineState:impl->waterPipeline];
+        [impl->currentEncoder setDepthStencilState:impl->depthStateWater];
+        [impl->currentEncoder setCullMode:MTLCullModeNone];
+        for (const auto& dc : impl->waterDrawCalls) {
+            [impl->currentEncoder setVertexBytes:&dc.draw length:sizeof(DrawUniforms) atIndex:3];
+            [impl->currentEncoder setVertexTexture:impl->textureOrWhite(dc.material.aoMap) atIndex:0];
+            [impl->currentEncoder setVertexTexture:impl->textureOrWhite(dc.material.metallicRoughnessMap) atIndex:1];
+            [impl->currentEncoder setVertexTexture:impl->textureOrWhite(dc.material.emissiveMap) atIndex:2];
+            issueSingleDraw(dc);
+        }
+        [impl->currentEncoder setCullMode:MTLCullModeBack];
+    }
 
     std::sort(impl->transparentDrawCalls.begin(), impl->transparentDrawCalls.end(),
               [](const Impl::DrawCall& a, const Impl::DrawCall& b) {

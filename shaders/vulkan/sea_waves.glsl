@@ -1,7 +1,8 @@
 // THE SEA'S HEIGHT (ADR-0632): ONE wave function, this text, run by the GPU (mesh.vert lifts the sea's rings by it)
 // and by the CPU (engine/sea_waves.h includes this file through a few C++ stand-ins for GLSL's vec2/vec3), so a
-// swimmer, a boat and the camera's "am I under the water" ride exactly the surface that is drawn.
-// Written in the subset the two languages share: floats, vec2/vec3 construction and + - *, dot, sin, cos, sqrt, pow,
+// swimmer, a boat and the camera's "am I under the water" ride exactly the surface that is drawn. Metal loads this same
+// file (shaders/metal/glsl_shared.metal), so it must stay in the words all three languages have.
+// Written in the subset they share: floats, vec2/vec3 construction and + - *, dot, sin, cos, sqrt, pow,
 // min, max, clamp. No swizzles but .x .y .z, no out parameters, no overloads the stand-ins lack.
 //
 // The waves: the three long trains of the sea's normals (surfaceReliefWater), as plain sines -- a height at a point,

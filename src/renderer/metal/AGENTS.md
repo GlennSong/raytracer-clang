@@ -97,10 +97,18 @@ shadow setup and the skybox** — the skybox clobbers texture 0 / sampler 0 /
 fragment buffer 5, so they are **restored after the skybox** or the lit pass
 reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 
-- **`DrawUniforms`** (one batch's distance bands and material features): vertex buffer
+- **`DrawUniforms`** (one batch's distance bands, material features and sea): vertex buffer
   3 in the instanced stage, fragment buffer 9 in every lit fragment stage. A pass that
   draws with one of those and does not bind it reads garbage. Draws batch only where mesh
   **and** these match (`DrawCall::batchesWith`), so they are bound once a batch.
+- **Water** (`Surface::Water`, `Surface::River`) never enters the opaque or transparent lists. `drawMesh` puts it in
+  `waterDrawCalls`, drawn one mesh at a time after the ground and foliage and before the glass, through `waterPipeline`
+  (`vertexWater`): blended over its bed, but writing depth and its normal, which reflections start from. Its depth test
+  is GreaterEqual because the far sea is held on the far plane, where the cleared depth is also 0. The sea's three maps
+  sit in the material's occlusion, metallic-roughness and emissive slots; the vertex stage reads them as well (vertex
+  textures 0 to 2) to lift the waves. `DrawUniforms::sea*` say where they lie. Reflection probes do not draw water.
+- **Two Vulkan files are Metal's too:** `sea_waves.glsl` and `sea_caps.glsl` are in the module list as they are, after
+  `glsl_shared.metal`. Do not copy a function out of them; the CPU's swimmer reads the same text.
 - **A bark mesh's tangent is not a tangent** (`FLAG_UV_BLEND`): it is a second UV and its
   weight. The instanced vertex stage passes it through as it is; `vertexMain`, which does
   not know the flags, would normalise it, so the flag is in `kInstancedOnlyFlags`.
@@ -138,7 +146,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `common.metal` | `Vertex`/`VertexOut`/`GBufferOut`, Fresnel/BRDF helpers, and the surface **primitives** (`hash21`/`vnoise2`/`fbm2`/`tile1`/`surfUV`) the library below is built from |
 | `surfaces_facade.metal` | The ten `(base, u, v)` tiling patterns: `surfBrick`, `surfConcrete`, `surfStucco`, `surfRoofTile`, `surfShingle`, `surfCorrugated`, `surfAsphalt`, `surfPavement`, `surfCobble`, `surfWood` |
 | `surface_road.metal` | `surfRoadMarkings` (albedo) + `surfaceReliefRoad` (normal/roughness). Must follow `surfaces_facade` — it calls `surfAsphalt` |
-| `surface_water.metal` | `surfWater` (albedo) + `surfaceReliefWater` (animated wave normals, sea-state roughness) |
+| `glsl_shared.metal` | The few names GLSL has and Metal lacks, for `shaders/vulkan/sea_waves.glsl` and `sea_caps.glsl`, which follow it |
+| `surface_water.metal` | The sea: `seaMapAt`, `surfWater` (albedo, foam, surf), `surfaceReliefWater` (ripples). Rivers and lakes: `riverAt`, `riverColour`, `riverNormal`. Both: `waterOverBed`. After the two GLSL files |
 | `surface_terrain.metal` | `surfTerrain` (albedo) + `surfaceReliefTerrain` (slope-scaled relief); the layered ground: `terrainLayers`, `terrainRelief`, `terrainMapNormal`, `snowRise`. Before `shadows` and the lighting modules |
 | `surfaces.metal` | `applySurface` (albedo dispatch) + `applySurfaceRelief` (relief dispatch). Follows every `surface_*` module |
 | `environment.metal` | `vertexSkybox`/`fragmentSkybox`, `fragmentEquirectBake`, compute `integrateBRDF`/`prefilterEnvMap`/`convolveIrradiance` |
@@ -147,7 +156,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `lighting_brdf.metal` | `distributionGGX`, `visibilitySmithGGX`, `distanceAttenuation`, `evaluateLighting` (Cook-Torrance) |
 | `material_features.metal` | `featureTriplanar`, `featureVariation`, `featureTopLayer` (`DrawUniforms::feature*`), `derivedNormal` (bark blend). Before `lighting_surface` |
 | `lighting_surface.metal` | `SurfaceMaterial`/`SurfaceGeometry`, `shadeSurface` — the shared body both fragment entry points call. Needs `surfaces.metal` |
-| `lighting_entry.metal` | `vertexMain`/`terrainVertexMain`/`vertexMainInstanced`; `fragmentMain`(+`Instanced`); foliage depth/lit variants |
+| `lighting_entry.metal` | `vertexMain`/`terrainVertexMain`/`vertexWater`/`vertexMainInstanced`; `fragmentMain`(+`Instanced`); foliage depth/lit variants |
 | `post_common.metal` | `ssrViewPos` (unproject), `linearizeReverseZ`, `bilateralDepthWeight`. Shared by SSR, AO **and** composite — must precede all three |
 | `post_ssr.metal` | `ssrRayMarch`, `ssrBlurH`/`ssrBlurV` |
 | `post_ao.metal` | `aoCoordToGBuffer`, `gtaoCompute`, `aoBlurH`/`aoBlurV`, `aoTemporal` |

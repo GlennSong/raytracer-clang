@@ -49,6 +49,60 @@ vertex VertexOut terrainVertexMain(
     return out;
 }
 
+// WATER: the sea, a pool, a river, a lake. Its tangent goes on as it is (a river's is the way it flows, and may be
+// nothing). The sea's rings move with the camera and rise and fall by the waves the swimmer rides (sea_waves.glsl).
+// Follows shaders/vulkan/mesh.vert at cc84070.
+vertex VertexOut vertexWater(
+    const device Vertex* vertices [[buffer(0)]],
+    constant CameraUniforms& camera [[buffer(1)]],
+    constant ModelUniforms& model [[buffer(2)]],
+    constant DrawUniforms& draw [[buffer(3)]],
+    texture2d<float> seaMap [[texture(0)]],
+    texture2d<float> seaOuterMap [[texture(1)]],
+    texture2d<float> seaStateMap [[texture(2)]],
+    uint vid [[vertex_id]]
+) {
+    const float3 local = float3(vertices[vid].position);
+    float4 world = model.model * float4(local, 1.0);
+    float3 normal = normalize((model.normalMatrix * float4(vertices[vid].normal, 0.0)).xyz);
+    const bool rings = draw.seaRings.x > 0.0;
+    if (rings) {
+        // each vertex moves by the camera's place floored to ITS step, the cell of the coarsest ring it belongs to
+        // (engine seaRingSnap is the same rule): it stays on its ring's world grid, and no seam opens between rings
+        const float cell = draw.seaRings.x, width0 = draw.seaRings.y * cell;
+        const int levels = int(draw.seaRings.z + 0.5);
+        const float d = max(abs(local.x), abs(local.z)) + 0.5 * cell;
+        float ringStep = cell;
+        for (int k = 0; k < levels - 1 && d >= width0 * exp2(float(k)); ++k) ringStep *= 2.0;
+        world.xz += floor(camera.cameraPosition.xz / ringStep) * ringStep;
+        if (draw.seaMap.z > 0.0 && draw.seaRings.w > 0.0) {
+            bool dry;
+            const float depth = seaMapAt(draw, seaMap, seaOuterMap, world.xz, dry).r;
+            const float open = seaStateAt(draw, seaMap, seaStateMap, world.xz).b;
+            // (past about a kilometre the waves are too small to see and the rings too coarse to carry them)
+            const float fade = 1.0 - smoothstep(700.0, 1400.0, distance(world.xz, camera.cameraPosition.xz));
+            const float amp = seaWaveAmp(open, depth) * fade;
+            if (amp > 0.0) {
+                const float2 wind = normalize(camera.windDir.xz + float2(1e-5, 0.0));
+                const float3 h = seaWavesOnGrid(world.xz, draw.seaClock.x, wind, amp, ringStep);
+                world.y += h.x;
+                normal = normalize(float3(-h.y, 1.0, -h.z));
+            }
+        }
+    }
+    VertexOut out;
+    out.position = camera.viewProjection * world;
+    // past the far plane the rings are held on it (reverse-Z: depth 0), so the sea runs into the haze, not to a line
+    if (rings && out.position.w > 0.0) out.position.z = max(out.position.z, 0.0);
+    out.worldPosition = world.xyz;
+    out.worldNormal = normal;
+    out.worldTangent = (model.model * float4(float3(vertices[vid].tangent), 0.0)).xyz;
+    out.texcoord = vertices[vid].texcoord;
+    out.vertexColor = vertices[vid].color;
+    out.origin = model.model[3].xyz;
+    return out;
+}
+
 // How far the wind pushes a point (xz), its model's base at `baseY`: a lean downwind that flutters back toward upright,
 // never past it into the wind, rippling downwind and stronger where a gust crosses (ADR-0337).
 // Follows shaders/vulkan/mesh.vert windSway at 3a19d8b.
@@ -208,7 +262,10 @@ fragment GBufferOut fragmentMain(
                             in.position.xy, float2(0.0), in.origin};
     // Per-vertex tint (default white) modulates the material albedo — this is
     // the procedural coloration channel (e.g. terrain grass/rock by height/slope).
-    SurfaceMaterial mat = {((material.flags & MaterialFlag_EmissiveVertexTint) ? material.albedo : material.albedo * in.vertexColor), material.metallic,
+    // (a river's vertex colour is its speed, fade and depth, not a tint)
+    const bool untinted = (material.flags & MaterialFlag_EmissiveVertexTint) != 0u ||
+                          ((material.flags >> 8) & 0xFFu) == RT_SURFACE_RIVER;
+    SurfaceMaterial mat = {untinted ? material.albedo : material.albedo * in.vertexColor, material.metallic,
                            material.roughness, material.opacity,
                            material.flags, material.emission,
                            material.textureFlags};

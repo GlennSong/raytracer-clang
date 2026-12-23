@@ -185,7 +185,7 @@ struct RenderMaterial {
     // (rings of gridCells half-width cells of gridCell metres, doubling, gridLevels of them; engine seaRingSnap is
     // the same rule), so every vertex stays on its ring's world grid. Past the far plane it is held on it, so the
     // sea reaches the haze. A Water material with it reads its sea map in the AO slot (waterMapOrigin, waterMapCell:
-    // a texel's centre on each map corner). Vulkan; Metal and WebGPU draw the rings unmoved, with the u/v baked at rest.
+    // a texel's centre on each map corner). Vulkan and Metal; WebGPU draws the rings unmoved, with the u/v baked at rest.
     static constexpr uint32_t FLAG_CAMERA_GRID = 1u << 31;
     float gridCell = 0.0f, gridCells = 0.0f, gridLevels = 0.0f;
     float waterMapOrigin[2] = {0.0f, 0.0f};

@@ -2,8 +2,9 @@
 // applySurface  -> patterned albedo (called before the normal-map sample)
 // applySurfaceRelief -> normal/roughness perturbation (called after it)
 
+// `sea` is read, and its foam written, by the sea alone (12).
 float3 applySurface(uint id, float3 base, float3 worldPos, float3 n, float2 meshUV,
-                    float time) {
+                    float time, thread SeaHere& sea) {
     float2 uv = surfUV(worldPos, n);
     float3 c;
     switch (id) {
@@ -18,7 +19,7 @@ float3 applySurface(uint id, float3 base, float3 worldPos, float3 n, float2 mesh
         case 9u:  c = surfCobble(base, uv.x, uv.y); break;
         case 10u: c = surfWood(base, uv.x, uv.y); break;
         case 11u: c = surfRoadMarkings(base, meshUV.x, meshUV.y, uv.x, uv.y); break;
-        case 12u: c = surfWater(base, meshUV.x, meshUV.y, worldPos, time); break;
+        case RT_SURFACE_WATER: c = surfWater(base, meshUV.x, meshUV.y, worldPos, time, sea); break;
         case 13u: c = surfTerrain(base, worldPos); break;
         default:  return base;
     }
@@ -32,11 +33,9 @@ float3 applySurface(uint id, float3 base, float3 worldPos, float3 n, float2 mesh
 //
 // The three ids are mutually exclusive, so this else-if chain is equivalent to
 // the three sequential `if (surfId == …)` blocks it replaces.
-void applySurfaceRelief(uint id, float3 worldPos, float2 meshUV, float time,
-                        float3 cameraPos,
+void applySurfaceRelief(uint id, float3 worldPos, float2 meshUV, float time, SeaHere sea,
                         thread float3& normal, thread float& rough) {
     if (id == 11u)      surfaceReliefRoad(worldPos, normal, rough);
     else if (id == 13u) surfaceReliefTerrain(worldPos, normal, rough);
-    else if (id == 12u) surfaceReliefWater(worldPos, meshUV, time, cameraPos,
-                                           normal, rough);
+    else if (id == RT_SURFACE_WATER) surfaceReliefWater(worldPos, meshUV.x, time, sea, normal, rough);
 }

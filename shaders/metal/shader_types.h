@@ -72,8 +72,10 @@ enum MaterialFlag : uint32_t {
     MaterialFlag_Clutter            = 1u << 26,
     MaterialFlag_LampState          = 1u << 27,
 };
-// RenderMaterial::Surface::TerrainLayers, the layered ground (asserted likewise)
+// RenderMaterial::Surface: the sea, the layered ground, the rivers and lakes (asserted likewise)
+#define RT_SURFACE_WATER 12
 #define RT_SURFACE_TERRAIN_LAYERS 19
+#define RT_SURFACE_RIVER 20
 
 struct ModelUniforms {
     simd_float4x4 model;
@@ -103,16 +105,22 @@ struct MaterialUniforms {
     simd_float3 emission;
 };
 
-// What one batch's material says beyond its colours: its distance bands (metres from the camera) and its features
-// (material_features.metal). Draws are batched only where these are equal, so they are bound once a batch, not carried
-// by every instance.
+// What one batch's material says beyond its colours: its distance bands (metres from the camera), its features
+// (material_features.metal), and the sea's own numbers (surface_water.metal). Draws are batched only where these are
+// equal, so they are bound once a batch, not carried by every instance.
 struct DrawUniforms {
     simd_float4 lodBand;     // FLAG_LOD_BAND: in over x..y, out over z..w (an equal pair is open)
     simd_float4 grassFade;   // FLAG_GRASS: xy shrinks away over, zw grows in over
     simd_float4 grassThin;   // FLAG_GRASS: xy the thinning band, z the share kept past it, w how much those grow
     simd_float4 featureMap;       // x triplanarScale (m), y variation, z topAmount, w topThreshold; each off at 0
     simd_float4 featureTop;       // rgb topColor, w topNoiseScale (m)
-    simd_float4 featureStrength;  // x normalStrength
+    simd_float4 featureStrength;  // x normalStrength; y the layered ground's: the sea's level over it (-1e30: no sea)
+    // The sea's rings (FLAG_CAMERA_GRID; all zero for anything else). Its maps ride the material's texture slots: the
+    // sea map in the occlusion's, the open ocean's in the metallic-roughness', the sea's state in the emissive.
+    simd_float4 seaRings;    // x ring 0's cell (m), y its half-width in cells, z how many rings, w 1: the state map is in
+    simd_float4 seaMap;      // xy the sea map's corner, z its cell (m; 0: no map), w the open ocean map's cell (0: none)
+    simd_float4 seaTint;     // rgb the weather's colour over the water's own
+    simd_float4 seaClock;    // x the waves' clock (s), y the surf's phase (breaker cycles)
 };
 
 // The leaf casters' cut (fragmentShadowCut): the band a card casts in, by its distance from the camera.

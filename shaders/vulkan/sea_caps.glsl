@@ -1,9 +1,10 @@
 // THE SEA'S WHITECAPS AND ITS WAVE TRAINS' PHASES (ADR-0621; shared text since ADR-0619): moved whole from mesh.frag's
 // seaTrain and surfWater, so the GPU draws the whitecaps from this text and the CPU reads the very same crests -- the
 // spray thrown off a breaking cap (SeaSpraySystem) rises where a cap is drawn breaking, with no second copy of the
-// crest logic. The CPU includes it through engine/glsl_shared.h (and noise2.glsl before it). Written in the subset the
-// two languages share: floats, ints, vec2/vec3 construction, dot, sin, cos, exp, floor, fract, min, max, clamp,
-// smoothstep, the ternary; no swizzles but .x .y .z, no out parameters, no arrays.
+// crest logic. The CPU includes it through engine/glsl_shared.h (and noise2.glsl before it), and Metal loads
+// this same file (shaders/metal/glsl_shared.metal). Written in the subset the three languages share: floats, ints,
+// vec2/vec3 construction, dot, sin, cos, exp, floor, fract, min, max, clamp, smoothstep, the ternary; no swizzles but
+// .x .y .z, no out parameters, no arrays.
 #ifndef SHARED_INLINE
 #define SHARED_INLINE
 #endif

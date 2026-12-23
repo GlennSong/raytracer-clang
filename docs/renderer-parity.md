@@ -103,7 +103,7 @@ How to read the columns:
 | Cloud history: reprojected temporal resolve | ✅ | ❌ | ❌ | ADR-0328 / 0334 / 0335 (#187, 2026-11-05): `clouds_resolve.frag` blends the half-res march with last frame's clouds, reprojected by each pixel's cloud depth, camera-relative in double; clamped to the 3x3 neighbourhood. `RT_CLOUD_HISTORY` / `RT_CLOUD_DEPTH` A/B. Metal has no cloud history. |
 | Cloud march: per-pixel offsets, sun cone, haze on cloud only | ✅ | ❌ | ❌ | ADR-0332 / 0333 (#187): each pixel's own march offset inside every step (the island's far-cloud blocks), rays from 100 m out, the sun's light march in a cone, haze applied to cloud only. `RT_CLOUD_JITTER=coherent` A/B. |
 | Cloud types per weather | ✅ | ❌ | ❌ | ADR-0336 (91ef1d97): the weather map's G channel is a cloud-type field; each weather its own clouds. The shared `cloud_noise.h` bakes the map, but only `clouds.frag` reads the types. `RT_CLOUD_TYPES=0` A/B. |
-| Water surface (glint / Fresnel / depth-tint) | ❌ | 🟡 | 🟡 | A separate water SURFACE shader (procedural-planet-plan P2): animated ripple normals, GGX sun glint, Schlick-Fresnel sky reflection, depth-tinted transmission + shoreline foam. Reads the existing `Surface::Water` UV convention (uv.x depth, uv.y shore). `shaders/metal/water.metal`, `shaders/webgpu/water.wgsl` (**naga-validated WGSL**). **Pipeline wiring not done** on either. No Vulkan shader (its unwired GLSL copy was deleted in #117 wave 0; status corrected from 🟡 to ❌) — Vulkan shades water in `mesh.frag` instead (see the Water rows under Materials). |
+| Water surface (glint / Fresnel / depth-tint) | ❌ | 🟡 | 🟡 | A separate water SURFACE shader (procedural-planet-plan P2): animated ripple normals, GGX sun glint, Schlick-Fresnel sky reflection, depth-tinted transmission + shoreline foam. Reads the existing `Surface::Water` UV convention (uv.x depth, uv.y shore). `shaders/metal/water.metal`, `shaders/webgpu/water.wgsl` (**naga-validated WGSL**). **Pipeline wiring not done** on either. No Vulkan shader (its unwired GLSL copy was deleted in #117 wave 0; status corrected from 🟡 to ❌) — Vulkan shades water in `mesh.frag` instead (see the Water rows under Materials), and since 2026-12-23 Metal does the same in `surface_water.metal`, so `water.metal` has no job left. |
 | Star / sun disc (blackbody + limb darkening) | ❌ | 🟡 | 🟡 | Fullscreen star pass (procedural-planet-plan P6): a bright HDR disc with limb darkening + a Planckian blackbody colour from temperature, plus a bloom-friendly glow, gated on the reverse-Z far plane. `shaders/metal/star.metal`, `shaders/webgpu/star.wgsl` (**naga-validated WGSL**). No Vulkan shader (status corrected from 🟡 to ❌). **Pipeline wiring not done** anywhere. No device run. |
 
 ### Lighting (new since August)
@@ -117,12 +117,13 @@ How to read the columns:
 | --- | --- | --- | --- | --- |
 | Material features: triplanar, per-instance variation, top layer | ✅ | 🟡 | ❌ | ADR-0098 (9d2249a9): world-space triplanar albedo/normal, brightness/hue hashed per instance, moss/snow/dust on up-facing faces. Metal: `material_features.metal`. Rocks and other kit meshes look flat/untextured without it. |
 | UV blend (bark crossfade, FLAG_UV_BLEND) | ✅ | 🟡 | ❌ | ADR-0183: the tangent slot carries a second UV + weight; albedo and normal are sampled at both and mixed. Metal: `shadeSurface`, `derivedNormal`. WebGPU reads the first UV and treats the data as a tangent, so tree normal maps are wrong where it is set. |
-| Terrain layers (textured ground: grass/dirt/sand/rock, hex tiling, rock sub-layers) | ✅ | 🟡 | ❌ | 40768737, ADR-0209 / 0210 (`terrainLayers`, `texHex`, `layerRock` in `terrain_albedo.glsl`; Metal: `surface_terrain.metal`, 2026-12-23). Before it, Metal took the layers for an ordinary material and drew the ground dark maroon. Metal shades the deep sea floor in full, where Vulkan fills it with black: that waits for Metal's own sea. WebGPU shades the ground with the vertex colour. |
+| Terrain layers (textured ground: grass/dirt/sand/rock, hex tiling, rock sub-layers) | ✅ | 🟡 | ❌ | 40768737, ADR-0209 / 0210 (`terrainLayers`, `texHex`, `layerRock` in `terrain_albedo.glsl`; Metal: `surface_terrain.metal`, 2026-12-23). Before it, Metal took the layers for an ordinary material and drew the ground dark maroon. WebGPU shades the ground with the vertex colour. |
 | Terrain normal map + cover / macro maps (FLAG_TERRAIN) | ✅ | 🟡 | ❌ | ADR-0205 / 0208 (a1aace05, 8c5e07e2): far ground lit by a baked normal map, cover weights and macro shading (gullies darker, ridges paler) per texel; set 0 bindings 5–7 (Metal: fragment textures 12–14). `setTerrainNormalMap` / `setTerrainSurfaceMaps` are no-ops on WebGPU. The CDLOD coarse-normal morph (ADR-0204) is on all three. |
 | Ground surface relief, crags, stains | ✅ | 🟡 | ❌ | ADR-0207 (layer heights + hummock field), ADR-0120 (rock crags, snow ripple), ADR-0213 (streak stains under ledges), and the ground raised under deep snow (ADR-0210). Vulkan `mesh.frag`, Metal `terrainRelief`. `RT_TERRAIN_DETAIL=0` A/B on both. |
-| Rivers and lakes: one water mesh with a flow map (Surface::River, id 20) | ✅ | ❌ | ❌ | ADR-0099 (d0818ed8): flow direction in the tangent, speed/fade in colour; two-phase advected noise (Vlachos). Metal/WebGPU have no id 20 and draw the base colour. |
-| Water composite: depth opacity, Fresnel sky, sparkle, shore foam | ✅ | ⚠️ | ❌ | ADR-0099 (3fdcce6a): Beer-Lambert depth over the bed, Fresnel sky, per-cell sun sparkle, shore foam, SSR mirror. Metal has `surfWater` albedo + wave relief (id 12) but not this composite. WebGPU has neither. |
-| Surf: breakers on a signed waterline distance | ✅ | ❌ | ❌ | ADR-0330 (92bc4f73). |
+| Rivers and lakes: one water mesh with a flow map (Surface::River, id 20) | ✅ | 🟡 | ❌ | ADR-0099 (d0818ed8): flow direction in the tangent, speed/fade in colour; two-phase advected noise (Vlachos). Metal since 2026-12-23 (`riverAt`, `riverColour`, `riverNormal` in `surface_water.metal`), not yet seen on a Mac. WebGPU has no id 20 and draws the base colour. |
+| Water composite: depth opacity, Fresnel sky, sparkle, shore foam | ✅ | 🟡 | ❌ | ADR-0099 (3fdcce6a): Beer-Lambert depth over the bed, Fresnel sky, per-cell sun sparkle, shore foam, SSR mirror. Metal since 2026-12-23 (`waterOverBed`; water has its own pass between the ground and the glass), not yet seen on a Mac; it lacks the rain's rings and the softening of distant glints, and its baked reflection probes leave water out. WebGPU has none of it. |
+| The sea: rings that follow the camera, depth and state maps, waves, whitecaps, dark deep floor | ✅ | 🟡 | ❌ | ADR-0620, 0621, 0630 to 0632. Metal since 2026-12-23 (`vertexWater`, `seaMapAt`), not yet seen on a Mac. It loads `sea_waves.glsl` and `sea_caps.glsl` themselves, so the wave heights and whitecaps have one text for Vulkan, Metal and the CPU. WebGPU draws the rings where they were built, with the depth baked into them. |
+| Surf: breakers on a signed waterline distance | ✅ | 🟡 | ❌ | ADR-0330 (92bc4f73). Metal since 2026-12-23 (`surfWater`), not yet seen on a Mac. |
 | SSAO fades with camera distance | ✅ | 🟡 | ❌ | ADR-0128: AO fades out over 120–350 m (`SSAOParams::FADE_NEAR`, `FADE_FAR`) so the far kernel stops darkening whole hillsides (Vulkan: `gtao.frag` since ADR-0651; Metal: `gtaoCompute`). `ssao.wgsl` has no distance fade. |
 
 ### Foliage & impostors (new since August)
@@ -223,7 +224,7 @@ goes ✅/🟡.
 1. Many-view forest impostors: the crossed cards stand in (FLAG_IMPOSTOR_VIEWS).
 2. ~~LOD band crossfade~~ (written 2026-12-23, unrun).
 3. ~~Terrain layers, terrain normal/cover/macro maps, surface relief, crags, stains~~ (written 2026-12-23, unrun).
-4. Rivers/lakes flow-map water (id 20) and the water composite (depth opacity, Fresnel, sparkle, foam), surf.
+4. ~~Rivers/lakes flow-map water (id 20) and the water composite (depth opacity, Fresnel, sparkle, foam), surf, the sea's rings and waves~~ (written 2026-12-23, unrun).
 5. ~~Grass: fade/thinning, far camera-facing cards, transmission, ground-normal shading~~ (written 2026-12-23, unrun).
 6. ~~Foliage card lighting, leaf transmission, edge-on card fade, alpha-cut shadow casters~~ (written 2026-12-23, unrun).
 7. ~~Traffic signal state~~ (written 2026-12-23, unrun).
@@ -363,6 +364,12 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   `metal-frames.yml`, which now draws `ci_town` too, for its ground.
 - **2026-12-23, last of the day (Linux, no Mac):** bark and rock written blind for Metal: the bark's two mappings
   crossfaded, and the material features (textures laid from three sides, each copy its own, moss on top).
+- **2026-12-23, water (Linux, no Mac):** the sea, rivers and lakes written blind for Metal. Until now the sea stayed
+  where it was built while the camera moved on, and rivers and lakes were flat paint. Checked without a Mac by building
+  the Metal and the Vulkan text of the water's colour, foam, ripples and roughness as C++ and comparing them at 400,000
+  random points: no difference. The laying of water over its bed, the rings' movement and the renderer's own code are
+  not covered by that. Neither this nor bark and rock has been compiled on a Mac yet: no machine was free (run
+  51406937890, cancelled).
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

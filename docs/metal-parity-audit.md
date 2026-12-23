@@ -102,8 +102,8 @@ Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's save
    and fewer full-screen loads and stores.
 2. **The lit pass, a feature at a time (begun 2026-12-23, not yet run on a Mac).** Written: foliage, grass, LOD bands,
    leaf shadows, wind, signals, vehicle finishes, the ground's textures and relief, bark blending and
-   the material features (rock). Still to do: many-view tree cards, water (with it, the black fill of the deep sea
-   floor), glass.
+   the material features (rock), water (the sea, rivers and lakes, and the dark fill of the deep sea floor). Still to
+   do: many-view tree cards, glass.
 3. **Sky and exposure.** Physical sky, sky cube, aerial volume, auto exposure, clouds. Removes the classic-sky fallback.
 4. **Depth prepass, motion, MetalFX.** Before the costly effects, given the frame time above. MetalFX in place of a TAA
    or FSR 2 port.

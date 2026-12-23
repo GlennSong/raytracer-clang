@@ -14,7 +14,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$REPO/src/renderer/metal/metal_renderer.mm"
 OUT="${TMPDIR:-/tmp}/rt_metal_concat.metal"
 
-files=$(sed -n 's/^[[:space:]]*@"\(shaders\/metal\/[^"]*\)".*/\1/p' "$SRC")
+files=$(sed -n 's/^[[:space:]]*@"\(shaders\/[a-z]*\/[^"]*\)".*/\1/p' "$SRC")
 [ -n "$files" ] || { echo "error: no shader list found in $SRC" >&2; exit 1; }
 
 : > "$OUT"

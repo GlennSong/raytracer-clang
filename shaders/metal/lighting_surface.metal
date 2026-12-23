@@ -197,6 +197,45 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     const bool layered = surfId == RT_SURFACE_TERRAIN_LAYERS;
     // (the layered ground's slots are its layers, not an albedo, a roughness, a normal and an occlusion)
     uint tf = layered ? 0u : mat.textureFlags;
+    // THE GROUND UNDER THE SEA: too deep to be seen through the water over it, so it is filled dark, not shaded layer by
+    // layer (ADR-0631). A camera at the water or under it (a swimmer) sees it all.
+    if (layered && geom.worldPosition.y < draw.featureStrength.y - seaHiddenDepth() &&
+        camera.cameraPosition.y > draw.featureStrength.y + 5.0) {
+        GBufferOut hidden;
+        hidden.color = float4(0.0, 0.0, 0.0, 1.0);
+        hidden.viewNormal = float4(normalize((camera.view * float4(geom.worldNormal, 0.0)).xyz) * 0.5 + 0.5, 1.0);
+        return hidden;
+    }
+    // WATER (surface_water.metal): the sea reads its depth, its distance to the shore and its state here from its maps;
+    // a pool has the first two in its u and v, and the one wind; a river or a lake has its own in its mesh
+    const bool isSea = surfId == RT_SURFACE_WATER, isRiver = surfId == RT_SURFACE_RIVER;
+    float2 meshUV = geom.texcoord;
+    SeaHere sea = {normalize(camera.windDir.xz + float2(1e-5, 0.0)), camera.cameraPosition, float3(1.0),
+                   camera.windSpeed, 1.0, 24.0, -1.0, -1.0, 0.0};
+    if (isSea && draw.seaRings.x > 0.0) {
+        sea.tint = draw.seaTint.rgb;
+        if (draw.seaMap.z > 0.0) {
+            bool dry;
+            const float4 here = seaMapAt(draw, aoMap, metalRoughMap, geom.worldPosition.xz, dry);
+            if (dry) discard_fragment();
+            meshUV = here.rg;
+            sea.offshore = here.a;
+            sea.surfPhase = draw.seaClock.y;
+            if (draw.seaRings.w > 0.0) {
+                const float4 state = seaStateAt(draw, aoMap, emissiveMap, geom.worldPosition.xz);
+                sea.wind = state.r;
+                sea.developed = state.g;
+                sea.surfSpacing = state.a;
+            }
+        }
+    }
+    River river = {};
+    if (isRiver) {
+        river = riverAt(geom.worldTangent, geom.vertexColor, camera.windTime);
+        albedo = riverColour(river, mat.albedo, geom.worldPosition.xz, geom.texcoord.x, camera.windTime);
+        rough = mix(0.05, 0.45, river.foam);
+        tf = 0u;
+    }
     float3 normal = normalize(geom.worldNormal);
     // MATERIAL FEATURES (material_features.metal); the top layer comes after the normal
     float featureHeight = 0.5;
@@ -230,7 +269,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // flag as provenance for save/load) lets its textures drive the look.
     if (surfId != 0u && !(tf & 1u))
         albedo = applySurface(surfId, albedo, geom.worldPosition, normalize(geom.worldNormal),
-                              geom.texcoord, camera.windTime);
+                              meshUV, camera.windTime, sea);
 
     const bool terrain = (mat.flags & MaterialFlag_Terrain) != 0u;
     if (terrain)
@@ -301,8 +340,9 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     featureTopLayer(draw, geom.worldPosition, normal, featureHeight, albedo, rough);
     // Procedural relief for surfaces with no baked normal/roughness map (road,
     // water, terrain). Lives with each material in surface_*.metal.
-    applySurfaceRelief(surfId, geom.worldPosition, geom.texcoord, camera.windTime,
-                       camera.cameraPosition, normal, rough);
+    applySurfaceRelief(surfId, geom.worldPosition, meshUV, camera.windTime, sea, normal, rough);
+    if (isSea) rough = mix(rough, 0.6, sea.foam);
+    if (isRiver) normal = riverNormal(river, geom.worldPosition.xz, normal);
     float3 viewDir = normalize(camera.cameraPosition - geom.worldPosition);
     // FLAG_FRONT_ONLY (128): the back of this surface does not exist.
     if ((mat.flags & MaterialFlag_FrontOnly) && dot(normal, viewDir) < 0.0) discard_fragment();
@@ -413,7 +453,32 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                  + (ambientDiffuse + envSpecular) * ambientShadow;
 
     float alpha = mat.opacity * mapAlpha;
-    if (alpha < 1.0) {
+    if (isSea || isRiver) {
+        float foam = river.foam, depth = river.depth, absorb = river.absorb;
+        if (isSea) { foam = sea.foam; depth = max(meshUV.x, 0.0); absorb = SEA_ABSORB; }
+        const float2 brdf = brdfLUT.sample(envSampler, float2(NdotV, rough)).rg;
+        const float3 sky = envPrefilteredRadiance(reflectDir, normal, rough, env, prefilteredEnv, envSampler, lightData);
+        const float4 water = waterOverBed(color, sky, f0 * brdf.x + brdf.y, depth, absorb, foam);
+        color = water.rgb;
+        alpha = water.a;
+        // SPARKLE: the sun caught by facets smaller than a ripple -- a leaning normal for each 30 cm cell, drawn again a
+        // few times a second, and only a small disc at a random spot in the cell. Under a pixel far off, and gone by 3 km.
+        const float glintNear = 1.0 - smoothstep(1500.0, 3000.0, length(toEye));
+        for (int i = 0; i < lightData.lightCount && i < RT_MAX_LIGHTS && glintNear > 0.0; i++) {
+            if (lightData.lights[i].type != LightType_Directional) continue;   // the sun
+            const float2 cell = floor(geom.worldPosition.xz * 3.3);
+            const float tick = floor(camera.windTime * 8.0 + featureHash(float3(cell, 1.0)) * 8.0);
+            const float h1 = featureHash(float3(cell, tick)), h2 = featureHash(float3(cell.yx, tick + 3.1));
+            const float3 facet = normalize(normal + float3(h1 - 0.5, 0.0, h2 - 0.5) * 0.35);
+            const float2 spot = fract(geom.worldPosition.xz * 3.3) -
+                                float2(featureHash(float3(cell, 7.0)), featureHash(float3(cell, 9.0)));
+            const float disc = 1.0 - smoothstep(0.06, 0.14, length(spot - round(spot)));
+            const float3 toSun = normalize(lightData.lights[i].direction);
+            const float glint = pow(max(dot(reflect(-toSun, facet), viewDir), 0.0), 900.0) * disc * (1.0 - foam);
+            color += lightData.lights[i].color * (lightData.lights[i].intensity * glint * 4.0 * sunV * glintNear);
+            break;
+        }
+    } else if (alpha < 1.0) {
         float fresnelTerm = fresnelSchlick(NdotV, 0.04);
         alpha = mix(alpha, 1.0, fresnelTerm);
         color += envReflection * fresnelTerm * 0.8;
