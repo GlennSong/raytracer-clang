@@ -115,8 +115,8 @@ How to read the columns:
 ### Materials & surfaces (new since August)
 | Feature | Vulkan | Metal | WebGPU | Notes |
 | --- | --- | --- | --- | --- |
-| Material features: triplanar, per-instance variation, top layer | ✅ | ❌ | ❌ | ADR-0098 (9d2249a9): world-space triplanar albedo/normal, brightness/hue hashed per instance, moss/snow/dust on up-facing faces. `renderer.h` says "Metal owed". Rocks and other kit meshes look flat/untextured without it. |
-| UV blend (bark crossfade, FLAG_UV_BLEND) | ✅ | ❌ | ❌ | ADR-0183: the tangent slot carries a second UV + weight; albedo and normal are sampled at both and mixed. Metal/WebGPU read the first UV and treat the data as a tangent, so tree normal maps are wrong where it is set. |
+| Material features: triplanar, per-instance variation, top layer | ✅ | 🟡 | ❌ | ADR-0098 (9d2249a9): world-space triplanar albedo/normal, brightness/hue hashed per instance, moss/snow/dust on up-facing faces. Metal: `material_features.metal`. Rocks and other kit meshes look flat/untextured without it. |
+| UV blend (bark crossfade, FLAG_UV_BLEND) | ✅ | 🟡 | ❌ | ADR-0183: the tangent slot carries a second UV + weight; albedo and normal are sampled at both and mixed. Metal: `shadeSurface`, `derivedNormal`. WebGPU reads the first UV and treats the data as a tangent, so tree normal maps are wrong where it is set. |
 | Terrain layers (textured ground: grass/dirt/sand/rock, hex tiling, rock sub-layers) | ✅ | 🟡 | ❌ | 40768737, ADR-0209 / 0210 (`terrainLayers`, `texHex`, `layerRock` in `terrain_albedo.glsl`; Metal: `surface_terrain.metal`, 2026-12-23). Before it, Metal took the layers for an ordinary material and drew the ground dark maroon. Metal shades the deep sea floor in full, where Vulkan fills it with black: that waits for Metal's own sea. WebGPU shades the ground with the vertex colour. |
 | Terrain normal map + cover / macro maps (FLAG_TERRAIN) | ✅ | 🟡 | ❌ | ADR-0205 / 0208 (a1aace05, 8c5e07e2): far ground lit by a baked normal map, cover weights and macro shading (gullies darker, ridges paler) per texel; set 0 bindings 5–7 (Metal: fragment textures 12–14). `setTerrainNormalMap` / `setTerrainSurfaceMaps` are no-ops on WebGPU. The CDLOD coarse-normal morph (ADR-0204) is on all three. |
 | Ground surface relief, crags, stains | ✅ | 🟡 | ❌ | ADR-0207 (layer heights + hummock field), ADR-0120 (rock crags, snow ripple), ADR-0213 (streak stains under ledges), and the ground raised under deep snow (ADR-0210). Vulkan `mesh.frag`, Metal `terrainRelief`. `RT_TERRAIN_DETAIL=0` A/B on both. |
@@ -232,7 +232,7 @@ goes ✅/🟡.
 10. Terrain horizon shadows (mountains at sunset).
 11. Sky horizon by direction (ADR-0339).
 12. Underwater.
-13. Material features (triplanar, variation, top layer) and UV blend.
+13. ~~Material features (triplanar, variation, top layer) and UV blend~~ (written 2026-12-23, unrun).
 14. Game UI layer (map tool, UI text, watch).
 15. ~~SSAO distance fade; emission follows paint; gust wind~~ (written 2026-12-23, unrun).
 16. Run the blind Metal ports once on a Mac: everything struck out above, vehicle finishes, lamp mask, interior map, front-only panes, lit-pane decode, sprites, stars/moon/light pollution.
@@ -361,6 +361,8 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   its four textures are those layers, but Metal painted the ground with the first and read the sand as a normal map.
   It compiles on GitHub's Mac, renderer and shaders both (run 51340796782). Not drawn: no Mac was free for
   `metal-frames.yml`, which now draws `ci_town` too, for its ground.
+- **2026-12-23, last of the day (Linux, no Mac):** bark and rock written blind for Metal: the bark's two mappings
+  crossfaded, and the material features (textures laid from three sides, each copy its own, moss on top).
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

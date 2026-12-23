@@ -152,7 +152,7 @@ struct RenderMaterial {
     // slot is DATA (RenderMesh::tangentIsData) -- a second UV and a weight (u2, v2, w) -- and the albedo and normal maps
     // are sampled at both UVs and mixed by w: where a tree's trunk meets a limb or a root, each in its own bark mapping,
     // the bark crossfades instead of cutting. The tangent frames come from the screen-space derivatives of each UV.
-    // Vulkan (Metal and WebGPU draw the first UV and a tangent that is not one).
+    // Vulkan + Metal (WebGPU draws the first UV and a tangent that is not one).
     static constexpr uint32_t FLAG_UV_BLEND = 1u << 23;
     // FLAG_IMPOSTOR_VIEWS (bit 24; Glenn, 2026-10-18: "So can we make multi angle imposter cards"): a forest's far
     // trees as MANY-VIEW impostors (forest.h appendImpostorViews): mesh.vert turns each tree's one card to the
@@ -222,7 +222,7 @@ struct RenderMaterial {
     // (to `keepFar`) shrink away and the rest grow toward `growFar` -- so the sparse outer ring,
     // exactly the survivors of the dense inner one, swaps in with nothing left to pop.
     float thinStart = 0.0f, thinEnd = 0.0f, keepFar = 1.0f, growFar = 1.0f;
-    // MATERIAL FEATURES (ADR-0098): generic, any surface, each off at 0 (Vulkan; Metal owed).
+    // MATERIAL FEATURES (ADR-0098): generic, any surface, each off at 0 (Vulkan + Metal).
     // Triplanar: the albedo and normal maps are sampled in WORLD space, one tile per
     // `triplanarScale` metres, on three axes blended by the normal -- no UVs needed, nothing
     // stretches. Feature albedo maps are sRGB (gamma-encoded, the procedural bakes' convention).

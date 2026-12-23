@@ -17,6 +17,7 @@ struct VertexOut {
     float3 worldTangent;
     float2 texcoord;
     float3 vertexColor;
+    float3 origin [[flat]];     // where its model stands: what each copy's own look is hashed from
 };
 
 // VertexOut + per-instance material values carried through interpolation
@@ -26,9 +27,10 @@ struct FragmentData {
     float4 position [[position, invariant]];
     float3 worldPosition;
     float3 worldNormal;
-    float3 worldTangent;
+    float3 worldTangent;        // FLAG_UV_BLEND: a second UV and its weight, as the mesh carries them
     float2 texcoord;
     float3 vertexColor;
+    float3 origin [[flat]];     // as VertexOut's
     float3 albedo;
     float metallic;
     float roughness;

@@ -97,10 +97,13 @@ shadow setup and the skybox** — the skybox clobbers texture 0 / sampler 0 /
 fragment buffer 5, so they are **restored after the skybox** or the lit pass
 reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 
-- **`DrawUniforms`** (one batch's distance bands): vertex buffer 3 in the instanced
-  stage, fragment buffer 9 in every lit fragment stage. A pass that draws with one
-  of those and does not bind it reads garbage. Draws batch only where mesh **and**
-  bands match (`DrawCall::batchesWith`), so they are bound once a batch.
+- **`DrawUniforms`** (one batch's distance bands and material features): vertex buffer
+  3 in the instanced stage, fragment buffer 9 in every lit fragment stage. A pass that
+  draws with one of those and does not bind it reads garbage. Draws batch only where mesh
+  **and** these match (`DrawCall::batchesWith`), so they are bound once a batch.
+- **A bark mesh's tangent is not a tangent** (`FLAG_UV_BLEND`): it is a second UV and its
+  weight. The instanced vertex stage passes it through as it is; `vertexMain`, which does
+  not know the flags, would normalise it, so the flag is in `kInstancedOnlyFlags`.
 - **`GroundUniforms`** and the level's ground maps: fragment buffer 10, textures 12 to
   14 (normal, cover, macro). Every lit fragment stage names them, so every encoder that
   draws with one calls `bindGroundMaps` once, ground in it or not.
@@ -142,6 +145,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `shadows.metal` | `vertexShadow`(+`Instanced`), `terrainVertexShadow`, `computeShadow` (cascade select + PCF + cross-fade) |
 | `lighting_env.metal` | `envIrradiance`, `envPrefilteredRadiance`, `boxProjectReflection`, `sampleReflectionProbes` |
 | `lighting_brdf.metal` | `distributionGGX`, `visibilitySmithGGX`, `distanceAttenuation`, `evaluateLighting` (Cook-Torrance) |
+| `material_features.metal` | `featureTriplanar`, `featureVariation`, `featureTopLayer` (`DrawUniforms::feature*`), `derivedNormal` (bark blend). Before `lighting_surface` |
 | `lighting_surface.metal` | `SurfaceMaterial`/`SurfaceGeometry`, `shadeSurface` — the shared body both fragment entry points call. Needs `surfaces.metal` |
 | `lighting_entry.metal` | `vertexMain`/`terrainVertexMain`/`vertexMainInstanced`; `fragmentMain`(+`Instanced`); foliage depth/lit variants |
 | `post_common.metal` | `ssrViewPos` (unproject), `linearizeReverseZ`, `bilateralDepthWeight`. Shared by SSR, AO **and** composite — must precede all three |

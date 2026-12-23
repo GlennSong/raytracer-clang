@@ -14,6 +14,7 @@ vertex VertexOut vertexMain(
     out.worldTangent = normalize((model.model * float4(float3(vertices[vid].tangent), 0.0)).xyz);
     out.texcoord = vertices[vid].texcoord;
     out.vertexColor = vertices[vid].color;
+    out.origin = model.model[3].xyz;
     return out;
 }
 
@@ -44,6 +45,7 @@ vertex VertexOut terrainVertexMain(
     out.worldTangent = float3(1.0, 0.0, 0.0);   // unused: the ground's normal map is in world space
     out.texcoord = vertices[vid].texcoord;
     out.vertexColor = vertices[vid].color;
+    out.origin = float3(0.0);
     return out;
 }
 
@@ -113,9 +115,12 @@ vertex FragmentData vertexMainInstanced(
     out.position = camera.viewProjection * worldPos;
     out.worldPosition = worldPos.xyz;
     out.worldNormal = normalize((inst.normalMatrix * float4(vertices[vid].normal, 0.0)).xyz);
-    out.worldTangent = normalize((inst.model * float4(float3(vertices[vid].tangent), 0.0)).xyz);
+    out.worldTangent = (inst.flags & MaterialFlag_UvBlend)
+                           ? float3(vertices[vid].tangent)
+                           : normalize((inst.model * float4(float3(vertices[vid].tangent), 0.0)).xyz);
     out.texcoord = vertices[vid].texcoord;
     out.vertexColor = vertices[vid].color;
+    out.origin = origin;
     out.albedo = inst.albedo.xyz;
     out.metallic = inst.metallic;
     out.roughness = inst.roughness;
@@ -200,7 +205,7 @@ fragment GBufferOut fragmentMain(
     }
     SurfaceGeometry geom = {in.worldPosition, in.worldNormal,
                             in.worldTangent, in.texcoord, in.vertexColor,
-                            in.position.xy, float2(0.0)};
+                            in.position.xy, float2(0.0), in.origin};
     // Per-vertex tint (default white) modulates the material albedo — this is
     // the procedural coloration channel (e.g. terrain grass/rock by height/slope).
     SurfaceMaterial mat = {((material.flags & MaterialFlag_EmissiveVertexTint) ? material.albedo : material.albedo * in.vertexColor), material.metallic,
@@ -249,7 +254,7 @@ fragment GBufferOut fragmentMainInstanced(
     }
     SurfaceGeometry geom = {in.worldPosition, in.worldNormal,
                             in.worldTangent, in.texcoord, in.vertexColor,
-                            in.position.xy, in.groundXZ};
+                            in.position.xy, in.groundXZ, in.origin};
     SurfaceMaterial mat = {((in.flags & MaterialFlag_EmissiveVertexTint) ? in.albedo : in.albedo * in.vertexColor), in.metallic, in.roughness,
                            in.opacity, in.flags, in.emission, in.textureFlags};
     return shadeSurface(geom, mat, draw, camera, lightData, shadowData,
@@ -328,7 +333,7 @@ fragment GBufferOut fragmentMainInstancedFoliage(
     }
     SurfaceGeometry geom = {in.worldPosition, in.worldNormal,
                             in.worldTangent, in.texcoord, in.vertexColor,
-                            in.position.xy, in.groundXZ};
+                            in.position.xy, in.groundXZ, in.origin};
     SurfaceMaterial mat = {((in.flags & MaterialFlag_EmissiveVertexTint) ? in.albedo : in.albedo * in.vertexColor), in.metallic, in.roughness,
                            in.opacity, in.flags, in.emission, in.textureFlags};
     return shadeSurface(geom, mat, draw, camera, lightData, shadowData,

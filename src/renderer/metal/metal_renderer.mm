@@ -735,11 +735,13 @@ static_assert(MaterialFlag_EmissionFollowsPaint == RenderMaterial::FLAG_EMISSION
 static_assert(MaterialFlag_Foliage == RenderMaterial::FLAG_FOLIAGE);
 static_assert(MaterialFlag_Clutter == RenderMaterial::FLAG_CLUTTER);
 static_assert(MaterialFlag_LampState == RenderMaterial::FLAG_LAMP_STATE);
+static_assert(MaterialFlag_UvBlend == RenderMaterial::FLAG_UV_BLEND);
 static_assert(MaterialFlag_Terrain == RenderMaterial::FLAG_TERRAIN);
 static_assert(RT_SURFACE_TERRAIN_LAYERS == static_cast<uint32_t>(RenderMaterial::Surface::TerrainLayers));
 // ...and what only the instanced vertex stage does: a lone draw with one of these takes that path too, one instance
 static constexpr uint32_t kInstancedOnlyFlags = RenderMaterial::FLAG_WIND | RenderMaterial::FLAG_LAMP_STATE |
-                                                RenderMaterial::FLAG_SIGNAL_STATE | RenderMaterial::FLAG_GRASS;
+                                                RenderMaterial::FLAG_SIGNAL_STATE | RenderMaterial::FLAG_GRASS |
+                                                RenderMaterial::FLAG_UV_BLEND;
 
 static DrawUniforms drawUniformsOf(const RenderMaterial& m) {
     DrawUniforms d = {};
@@ -749,6 +751,10 @@ static DrawUniforms drawUniformsOf(const RenderMaterial& m) {
         d.grassFade = simd_make_float4(m.fadeStart, m.fadeEnd, m.fadeInStart, m.fadeInEnd);
         d.grassThin = simd_make_float4(m.thinStart, m.thinEnd, m.keepFar, m.growFar);
     }
+    d.featureMap = simd_make_float4(m.triplanarScale, m.variation, m.topAmount, m.topThreshold);
+    d.featureTop = simd_make_float4(static_cast<float>(m.topColor.x), static_cast<float>(m.topColor.y),
+                                    static_cast<float>(m.topColor.z), m.topNoiseScale);
+    d.featureStrength = simd_make_float4(m.normalStrength, 0.0f, 0.0f, 0.0f);
     return d;
 }
 
@@ -1230,6 +1236,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/shadows.metal",    // shadow pass + PCF lookup
         @"shaders/metal/lighting_env.metal",     // IBL sampling + reflection probes
         @"shaders/metal/lighting_brdf.metal",    // GGX terms + evaluateLighting
+        @"shaders/metal/material_features.metal",// triplanar, variation, top layer, bark blend
         @"shaders/metal/lighting_surface.metal", // shadeSurface (needs surfaces.metal)
         @"shaders/metal/lighting_entry.metal",   // vertex/fragment entry points
 

@@ -15,11 +15,12 @@ struct SurfaceMaterial {
 struct SurfaceGeometry {
     float3 worldPosition;
     float3 worldNormal;
-    float3 worldTangent;
+    float3 worldTangent;  // FLAG_UV_BLEND: a second UV (xy) and its weight (z)
     float2 texcoord;
     float3 vertexColor;   // the emission tint, and a lit pane's packed glass + lit tint
     float2 pixel;         // the fragment's place on the screen, for the dithered cuts
     float2 groundXZ;      // FLAG_GRASS: its ground's normal, x and z
+    float3 origin;        // where its model stands
 };
 
 // The cuts and the foliage lighting below follow shaders/vulkan/mesh.frag at cc84070.
@@ -91,6 +92,9 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     const float2 uvDx = dfdx(geom.texcoord), uvDy = dfdy(geom.texcoord);
     const float3 faceN = cross(posDx, posDy);
     const float2 uvPixel = abs(uvDx) + abs(uvDy);
+    const float2 uv2 = geom.worldTangent.xy, uv2Dx = dfdx(uv2), uv2Dy = dfdy(uv2);   // (FLAG_UV_BLEND's second UV)
+    const bool uvBlend = (mat.flags & MaterialFlag_UvBlend) != 0u;
+    const float blendWeight = clamp(geom.worldTangent.z, 0.0, 1.0);
     const float3 toEye = camera.cameraPosition - geom.worldPosition;
     if (outsideLodBand(mat.flags, draw.lodBand, length(toEye), geom.pixel)) discard_fragment();
     // Shadow debug view: the sun's shadow factor as grayscale (white = lit,
@@ -193,8 +197,17 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     const bool layered = surfId == RT_SURFACE_TERRAIN_LAYERS;
     // (the layered ground's slots are its layers, not an albedo, a roughness, a normal and an occlusion)
     uint tf = layered ? 0u : mat.textureFlags;
+    float3 normal = normalize(geom.worldNormal);
+    // MATERIAL FEATURES (material_features.metal); the top layer comes after the normal
+    float featureHeight = 0.5;
+    if (!layered)
+        featureHeight = featureTriplanar(draw, albedoMap, normalMap, texSampler, geom.worldPosition, geom.origin,
+                                         tf, albedo, normal);
+    albedo = featureVariation(draw, geom.origin, albedo);
     if ((tf & 1u) && !interiorMap) {
         float4 base = albedoMap.sample(texSampler, geom.texcoord);
+        // FLAG_UV_BLEND: where a trunk meets a limb or a root, each in its own bark mapping, the bark crossfades
+        if (uvBlend) base = mix(base, albedoMap.sample(texSampler, uv2), blendWeight);
         // Alpha-cut foliage (FLAG_ALPHA_TEST): drop fragments under the leaf
         // silhouette so cards stay crisp in the opaque pass.
         if (mat.flags & MaterialFlag_AlphaTest) {
@@ -219,7 +232,6 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         albedo = applySurface(surfId, albedo, geom.worldPosition, normalize(geom.worldNormal),
                               geom.texcoord, camera.windTime);
 
-    float3 normal = normalize(geom.worldNormal);
     const bool terrain = (mat.flags & MaterialFlag_Terrain) != 0u;
     if (terrain)
         normal = terrainMapNormal(groundNormalMap, texSampler, ground, geom.worldPosition, length(toEye), normal);
@@ -269,7 +281,13 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         const float3 slope = sign(det) * deep * ((-ha * uvDx.x + hp * uvDx.y) * r1 + (-ha * uvDy.x + hp * uvDy.y) * r2);
         if (abs(det) > 1e-12) normal = normalize(abs(det) * normal - slope);
     }
-    if (tf & 4u) {
+    if ((tf & 4u) && uvBlend) {
+        // each mapping's relief in its own frame, mixed by the second's weight (the mesh has no tangent to give)
+        const float3 ts1 = normalMap.sample(texSampler, geom.texcoord).xyz * 2.0 - 1.0;
+        const float3 ts2 = normalMap.sample(texSampler, uv2).xyz * 2.0 - 1.0;
+        normal = normalize(mix(derivedNormal(normal, posDx, posDy, uvDx, uvDy, ts1),
+                               derivedNormal(normal, posDx, posDy, uv2Dx, uv2Dy, ts2), blendWeight));
+    } else if (tf & 4u) {
         float3 T = normalize(geom.worldTangent - normal * dot(normal, geom.worldTangent));
         float3 B = cross(normal, T);
         float3 tsNormal = normalMap.sample(texSampler, geom.texcoord).xyz * 2.0 - 1.0;
@@ -280,6 +298,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             normal = normalize(mix(normal, float3(0.0, 1.0, 0.0), 0.2));
         }
     }
+    featureTopLayer(draw, geom.worldPosition, normal, featureHeight, albedo, rough);
     // Procedural relief for surfaces with no baked normal/roughness map (road,
     // water, terrain). Lives with each material in surface_*.metal.
     applySurfaceRelief(surfId, geom.worldPosition, geom.texcoord, camera.windTime,

@@ -67,6 +67,7 @@ enum MaterialFlag : uint32_t {
     MaterialFlag_SignalState        = 1u << 20,
     MaterialFlag_EmissionFollowsPaint = 1u << 21,
     MaterialFlag_Foliage            = 1u << 22,
+    MaterialFlag_UvBlend            = 1u << 23,
     MaterialFlag_Terrain            = 1u << 25,
     MaterialFlag_Clutter            = 1u << 26,
     MaterialFlag_LampState          = 1u << 27,
@@ -102,12 +103,16 @@ struct MaterialUniforms {
     simd_float3 emission;
 };
 
-// What one batch's material says beyond its colours: its distance bands (metres from the camera). Draws are batched only
-// where these are equal, so they are bound once a batch, not carried by every instance.
+// What one batch's material says beyond its colours: its distance bands (metres from the camera) and its features
+// (material_features.metal). Draws are batched only where these are equal, so they are bound once a batch, not carried
+// by every instance.
 struct DrawUniforms {
     simd_float4 lodBand;     // FLAG_LOD_BAND: in over x..y, out over z..w (an equal pair is open)
     simd_float4 grassFade;   // FLAG_GRASS: xy shrinks away over, zw grows in over
     simd_float4 grassThin;   // FLAG_GRASS: xy the thinning band, z the share kept past it, w how much those grow
+    simd_float4 featureMap;       // x triplanarScale (m), y variation, z topAmount, w topThreshold; each off at 0
+    simd_float4 featureTop;       // rgb topColor, w topNoiseScale (m)
+    simd_float4 featureStrength;  // x normalStrength
 };
 
 // The leaf casters' cut (fragmentShadowCut): the band a card casts in, by its distance from the camera.
