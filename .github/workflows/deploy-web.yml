@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: recursive   # Jolt (physics) + Lua (scripting); imgui is off for web
+          submodules: true   # Jolt (physics) + Lua (scripting); imgui is off for web
 
       - name: Install Emscripten (emsdk)
         uses: mymindstorm/setup-emsdk@v14

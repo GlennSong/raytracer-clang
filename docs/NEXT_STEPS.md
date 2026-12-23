@@ -303,7 +303,7 @@ session.
   cover pause/step). GLFW + Qt6 dev packages install in the remote env, so
   everything except Metal compiles and smoke-runs on Linux.
 
-Build on a Mac: `brew install qt`, `git submodule update --init --recursive`
+Build on a Mac: `brew install qt`, `git submodule update --init`
 (JoltPhysics, imgui, ImGuizmo), then
 `cmake -B build -DRT_ENABLE_IMGUI=ON && cmake --build build`.
 Targets: `editor_app` (the editor), `viewer` (the game; boots into play,

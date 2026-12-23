@@ -129,7 +129,7 @@ struct RenderMaterial {
     static constexpr uint32_t FLAG_GRASS = 1u << 17;
     // FLAG_SHADOW_ONLY (bit 18): drawn into the shadow maps and nowhere else -- an object the
     // occlusion test hid from the camera (engine/occlusion.h) still shades what the camera sees.
-    // Set by RenderSystem per draw, never by a level. Vulkan (the only backend with occlusion).
+    // Set by RenderSystem per draw and by the forest's shadow cards, never by a level. Vulkan + Metal.
     static constexpr uint32_t FLAG_SHADOW_ONLY = 1u << 18;
     // FLAG_LOD_BAND (bit 19, ADR-0129): the surface is drawn only inside a distance band from the
     // camera, dithered in over [lodIn0, lodIn1] and out over [lodOut0, lodOut1] (an edge pair left
@@ -209,6 +209,9 @@ struct RenderMaterial {
         return !(flags & FLAG_SHADOW_FAR_HALF) || count < 2 || cascade < count - 1;
     }
     float lodIn0 = 0.0f, lodIn1 = 0.0f, lodOut0 = 0.0f, lodOut1 = 0.0f;
+    // Drawn, but never into the shadow maps (the far crowd's stand-ins, ADR-0790). A field: every flag bit is taken.
+    // The engine's out-of-view casters and Metal read it; Vulkan's shadow pass does not yet.
+    bool noShadow = false;
     float fadeStart = 0.0f, fadeEnd = 0.0f;   // FLAG_GRASS only
     // FLAG_GRASS: grows in over [fadeInStart, fadeInEnd] (the far field's cards, arriving as the
     // clumps leave); off when equal. With FLAG_ALPHA_TEST the cut-out keeps its coverage down the
@@ -1208,7 +1211,7 @@ public:
     //   links:  6 floats per road link (its from and to ends, heights included), the routes' geometry
     //   routes: 2 uints per entry (link, the route's running distance at that link's start, as float bits)
     //   agents: one CrowdAgent per traveller slot; `dirty` the slots changed since the last call (all: everything)
-    // A backend without it returns false from supportsGpuCrowd and the caller draws its own (the CPU band).
+    // A backend without it returns false from supportsGpuCrowd and the caller places them itself (CityRenderSystem::placeFarCrowd).
     struct CrowdKind {
         MeshHandle mesh;
         RenderMaterial material;
@@ -1255,6 +1258,11 @@ public:
         float fps = 30, duration = 0;   // (frames / fps = duration for a loop)
     };
     virtual bool supportsGpuCrowd() const { return false; }
+    // FLAG_IMPOSTOR_VIEWS drawn: without it the forest's far trees are the crossed cards
+    virtual bool supportsImpostorViews() const { return false; }
+    // The physical sky (ADR-0367) drawn, its real-units light and night exposure with it: where it is not,
+    // DayNightSystem runs the classic day model instead (a physical night under the old shaders is a white screen)
+    virtual bool supportsPhysicalSky() const { return false; }
     // FLAG_LOD_BAND drawn (the dithered band): without it a surface draws whole, so a caller crossfading two
     // models with it would draw both at once
     virtual bool supportsLodBand() const { return false; }
