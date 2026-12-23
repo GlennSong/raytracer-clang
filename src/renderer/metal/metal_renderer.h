@@ -49,6 +49,10 @@ public:
     void setAtmosphere(const AtmosphereRenderParams& atmosphere) override;
     void drawTerrain(MeshHandle handle, const RenderMaterial& material,
                      float morphStart, float morphEnd) override;
+    void setTerrainNormalMap(TextureHandle map, float originX, float originZ, float extent,
+                             float fadeStart, float fadeEnd) override;
+    void setTerrainSurfaceMaps(TextureHandle cover, TextureHandle macro, float originX, float originZ, float extent,
+                               float fadeStart, float fadeEnd) override;
     void endFrame() override;
 
     void initDebugUi(void* windowHandle) override;

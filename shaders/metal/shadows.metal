@@ -80,6 +80,7 @@ vertex float4 terrainVertexShadow(
     float k = saturate((dist - terrain.morphStart) /
                        max(terrain.morphEnd - terrain.morphStart, 1e-3));
     float3 worldPos = float3(pos.x, mix(pos.y, morphTarget.y, k), pos.z);   // (the target's x, z: its normal)
+    worldPos.y += snowRise(vertices[vid].texcoord[0], terrain.snowRises);
     return lightCamera.viewProjection * float4(worldPos, 1.0);
 }
 

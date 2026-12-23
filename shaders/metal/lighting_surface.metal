@@ -69,6 +69,10 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          constant ProbeUniforms& probeParams,
                          device const GPUReflectionProbe* probes,
                          constant EnvUniforms& env,
+                         constant GroundUniforms& ground,
+                         texture2d<float> groundNormalMap,
+                         texture2d<float> groundCoverMap,
+                         texture2d<float> groundMacroMap,
                          depth2d_array<float> shadowMap,
                          texturecube_array<float> cubemapArray,
                          texture2d<float> brdfLUT,
@@ -184,7 +188,11 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     }
     float ao = 1.0;
     float mapAlpha = 1.0;   // FLAG_ALPHA_FROM_MAP (64): the albedo map's alpha shapes the fragment
-    uint tf = mat.textureFlags;
+    // Procedural surface library: a Surface id packed into flag bits 8..15.
+    const uint surfId = (mat.flags >> 8) & 0xFFu;
+    const bool layered = surfId == RT_SURFACE_TERRAIN_LAYERS;
+    // (the layered ground's slots are its layers, not an albedo, a roughness, a normal and an occlusion)
+    uint tf = layered ? 0u : mat.textureFlags;
     if ((tf & 1u) && !interiorMap) {
         float4 base = albedoMap.sample(texSampler, geom.texcoord);
         // Alpha-cut foliage (FLAG_ALPHA_TEST): drop fragments under the leaf
@@ -204,16 +212,37 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     if (tf & 8u) ao = aoMap.sample(texSampler, geom.texcoord).r;
     if (tf & 16u) emit *= emissiveMap.sample(texSampler, geom.texcoord).rgb;
     if (!(tf & 1u) && (mat.flags & MaterialFlag_Checkerboard)) albedo = applyCheckerboard(albedo, geom.worldPosition);
-    // Procedural surface library: a Surface id packed into flag bits 8..15
-    // (brick/concrete/asphalt/...) shades the facade in world space — but only
+    // The library (brick/concrete/asphalt/...) shades the facade in world space — but only
     // when there's no baked albedo map, so a textured material (which keeps the
     // flag as provenance for save/load) lets its textures drive the look.
-    uint surfId = (mat.flags >> 8) & 0xFFu;
     if (surfId != 0u && !(tf & 1u))
         albedo = applySurface(surfId, albedo, geom.worldPosition, normalize(geom.worldNormal),
                               geom.texcoord, camera.windTime);
 
     float3 normal = normalize(geom.worldNormal);
+    const bool terrain = (mat.flags & MaterialFlag_Terrain) != 0u;
+    if (terrain)
+        normal = terrainMapNormal(groundNormalMap, texSampler, ground, geom.worldPosition, length(toEye), normal);
+    if (layered) {
+        // THE COVER MAP (ADR-0208): far off, where a triangle is tens of metres wide, the layers' weights per texel
+        // instead of per vertex; and the macro map, which shades the ground everywhere it reaches.
+        float4 cover = float4(geom.vertexColor, geom.texcoord.x);   // (w: the snow)
+        float4 macro = float4(0.5, 0.0, 0.5, 0.0);
+        if (terrain && ground.surfaceMaps.w > 0.5) {
+            const float2 uv = (geom.worldPosition.xz - ground.surfaceMaps.xy) * ground.surfaceMaps.z;
+            const float4 mapCover = groundCoverMap.sample(texSampler, uv);
+            const float4 mapMacro = groundMacroMap.sample(texSampler, uv);
+            if (all(uv >= 0.0) && all(uv <= 1.0)) {
+                cover = mix(cover, mapCover, clamp((length(toEye) - ground.fades.z) * ground.fades.w, 0.0, 1.0));
+                macro = mapMacro;
+            }
+        }
+        const GroundPoint at = {geom.worldPosition, posDx, posDy, normal, length(abs(posDx) + abs(posDy))};
+        GroundShade shade = {0.0, 0.0, 0.0};
+        albedo = terrainLayers(albedoMap, metalRoughMap, normalMap, aoMap, texSampler, cover.rgb, cover.a, macro, at, shade);
+        rough = 0.95 - 0.3 * macro.y * (1.0 - shade.snow);   // (wet ground is less rough)
+        terrainRelief(at, shade, dfdx(shade.height), dfdy(shade.height), ground.detail > 0.5, normal, rough);
+    }
     // FOLIAGE CARDS: a card lit by its own flat normal shows its orientation, its back face dark. Turn the normal to the
     // viewer, then bend it: grass mostly to its ground's normal (a meadow shades as the slope it grows on), a tree's
     // leaf cards part way to the sky. A card WITH a normal picture (a far tree) is turned after its picture is read.

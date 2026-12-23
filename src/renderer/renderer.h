@@ -160,7 +160,7 @@ struct RenderMaterial {
     // them by their normals. Casts no shadow (FLAG_SHADOW_ONLY crossed cards do). Vulkan.
     static constexpr uint32_t FLAG_IMPOSTOR_VIEWS = 1u << 24;
     // FLAG_TERRAIN (bit 25): the CDLOD ground, set by the backends' drawTerrain (never by a material) -- the lit pass
-    // reads the terrain normal map for it (setTerrainNormalMap). Vulkan.
+    // reads the terrain normal map for it (setTerrainNormalMap). Vulkan + Metal.
     static constexpr uint32_t FLAG_TERRAIN = 1u << 25;
     // FLAG_CLUTTER (bit 26, with FLAG_GRASS): ground clutter planted like grass (GrassSystem: its rank, its fade) but a
     // SOLID little mesh -- not a blade turned to the viewer and bent to the sky, no light through it. Vulkan + Metal.
@@ -1027,14 +1027,14 @@ public:
     // TERRAIN NORMAL MAP (ADR-0205, engine/procgen/terrain_world_map.h): a two-channel texture of the ground's normal
     // (x, z; 0..1 for -1..1) over the square [originX, originX + extent)^2. The terrain (FLAG_TERRAIN) lights by it
     // instead of its vertex normals beyond the camera distance where its mesh grows coarser than a texel, blended in
-    // over [fadeStart, fadeEnd]. An invalid handle switches it off. No-op by default (Vulkan).
+    // over [fadeStart, fadeEnd]. An invalid handle switches it off. No-op by default (Vulkan and Metal have it).
     virtual void setTerrainNormalMap(TextureHandle /*map*/, float /*originX*/, float /*originZ*/, float /*extent*/,
                                      float /*fadeStart*/, float /*fadeEnd*/) {}
     // TERRAIN SURFACE MAPS (ADR-0208, the same square): `cover`, four channels -- the ground-cover weights grass, dirt,
     // sand, snow (rock the rest) -- which the terrain's layers take over from its vertices' over [fadeStart, fadeEnd];
     // `macro`, four -- convexity (0.5 flat, 0 a gully, 1 a ridge), wetness, the rock's band tone (0.5: none) and its
     // stains (ADR-0213: streaks below ledges, creases) -- shading the ground everywhere. Invalid
-    // handles switch them off. No-op by default (Vulkan).
+    // handles switch them off. No-op by default (Vulkan and Metal have it).
     virtual void setTerrainSurfaceMaps(TextureHandle /*cover*/, TextureHandle /*macro*/, float /*originX*/, float /*originZ*/,
                                        float /*extent*/, float /*fadeStart*/, float /*fadeEnd*/) {}
     virtual RenderStats getRenderStats() const = 0;

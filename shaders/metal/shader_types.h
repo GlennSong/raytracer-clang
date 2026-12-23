@@ -67,9 +67,12 @@ enum MaterialFlag : uint32_t {
     MaterialFlag_SignalState        = 1u << 20,
     MaterialFlag_EmissionFollowsPaint = 1u << 21,
     MaterialFlag_Foliage            = 1u << 22,
+    MaterialFlag_Terrain            = 1u << 25,
     MaterialFlag_Clutter            = 1u << 26,
     MaterialFlag_LampState          = 1u << 27,
 };
+// RenderMaterial::Surface::TerrainLayers, the layered ground (asserted likewise)
+#define RT_SURFACE_TERRAIN_LAYERS 19
 
 struct ModelUniforms {
     simd_float4x4 model;
@@ -303,7 +306,17 @@ struct SSRUniforms {
 struct TerrainUniforms {
     float morphStart;
     float morphEnd;
-    float _pad[2];
+    float snowRises;   // 1: snow raises the drawn ground (snowRise); 0 where it is not the layered ground
+    float _pad;
+};
+
+// The level's baked ground maps (Renderer::setTerrainNormalMap, setTerrainSurfaceMaps), for every lit draw.
+struct GroundUniforms {
+    simd_float4 normalMap;     // xy the map's corner in the world, z 1 / its side, w 1: there is one
+    simd_float4 surfaceMaps;   // the cover and macro maps', likewise
+    simd_float4 fades;         // the distance each takes over from the vertices at: x and 1/length y the normals, zw cover
+    float       detail;        // 1: surface relief (0: RT_TERRAIN_DETAIL=0)
+    float       _pad[3];
 };
 
 struct SSAOUniforms {

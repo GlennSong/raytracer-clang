@@ -34,13 +34,14 @@ vertex VertexOut terrainVertexMain(
     float k = saturate((dist - terrain.morphStart) /
                        max(terrain.morphEnd - terrain.morphStart, 1e-3));
     float3 worldPos = float3(pos.x, mix(pos.y, morphTarget.y, k), pos.z);
+    worldPos.y += snowRise(vertices[vid].texcoord[0], terrain.snowRises);
     float3 coarseN = float3(morphTarget.x, sqrt(max(0.0, 1.0 - morphTarget.x * morphTarget.x - morphTarget.z * morphTarget.z)), morphTarget.z);
 
     VertexOut out;
     out.position = camera.viewProjection * float4(worldPos, 1.0);
     out.worldPosition = worldPos;
     out.worldNormal = normalize(mix(normalize(float3(vertices[vid].normal)), coarseN, k));
-    out.worldTangent = float3(1.0, 0.0, 0.0);   // unused: terrain has no normal map
+    out.worldTangent = float3(1.0, 0.0, 0.0);   // unused: the ground's normal map is in world space
     out.texcoord = vertices[vid].texcoord;
     out.vertexColor = vertices[vid].color;
     return out;
@@ -184,6 +185,10 @@ fragment GBufferOut fragmentMain(
     texture2d<float> emissiveMap [[texture(7)]],
     texturecube<float> prefilteredEnv [[texture(8)]],
     texturecube<float> irradianceEnv [[texture(9)]],
+    constant GroundUniforms& ground [[buffer(10)]],
+    texture2d<float> groundNormalMap [[texture(12)]],
+    texture2d<float> groundCoverMap [[texture(13)]],
+    texture2d<float> groundMacroMap [[texture(14)]],
     sampler shadowSampler [[sampler(0)]],
     sampler envSampler [[sampler(1)]],
     sampler texSampler [[sampler(2)]]
@@ -204,6 +209,7 @@ fragment GBufferOut fragmentMain(
                            material.textureFlags};
     return shadeSurface(geom, mat, draw, camera, lightData, shadowData,
                         probeParams, probes, env,
+                        ground, groundNormalMap, groundCoverMap, groundMacroMap,
                         shadowMap, cubemapArray, brdfLUT,
                         albedoMap, metalRoughMap, normalMap, aoMap,
                         emissiveMap, prefilteredEnv, irradianceEnv,
@@ -212,6 +218,10 @@ fragment GBufferOut fragmentMain(
 
 fragment GBufferOut fragmentMainInstanced(
     FragmentData in [[stage_in]],
+    constant GroundUniforms& ground [[buffer(10)]],
+    texture2d<float> groundNormalMap [[texture(12)]],
+    texture2d<float> groundCoverMap [[texture(13)]],
+    texture2d<float> groundMacroMap [[texture(14)]],
     constant CameraUniforms& camera [[buffer(1)]],
     device const LightUniforms& lightData [[buffer(4)]],
     constant ShadowUniforms& shadowData [[buffer(5)]],
@@ -244,6 +254,7 @@ fragment GBufferOut fragmentMainInstanced(
                            in.opacity, in.flags, in.emission, in.textureFlags};
     return shadeSurface(geom, mat, draw, camera, lightData, shadowData,
                         probeParams, probes, env,
+                        ground, groundNormalMap, groundCoverMap, groundMacroMap,
                         shadowMap, cubemapArray, brdfLUT,
                         albedoMap, metalRoughMap, normalMap, aoMap,
                         emissiveMap, prefilteredEnv, irradianceEnv,
@@ -286,6 +297,10 @@ fragment void fragmentFoliageDepthInstanced(
 [[early_fragment_tests]]
 fragment GBufferOut fragmentMainInstancedFoliage(
     FragmentData in [[stage_in]],
+    constant GroundUniforms& ground [[buffer(10)]],
+    texture2d<float> groundNormalMap [[texture(12)]],
+    texture2d<float> groundCoverMap [[texture(13)]],
+    texture2d<float> groundMacroMap [[texture(14)]],
     constant CameraUniforms& camera [[buffer(1)]],
     device const LightUniforms& lightData [[buffer(4)]],
     constant ShadowUniforms& shadowData [[buffer(5)]],
@@ -318,6 +333,7 @@ fragment GBufferOut fragmentMainInstancedFoliage(
                            in.opacity, in.flags, in.emission, in.textureFlags};
     return shadeSurface(geom, mat, draw, camera, lightData, shadowData,
                         probeParams, probes, env,
+                        ground, groundNormalMap, groundCoverMap, groundMacroMap,
                         shadowMap, cubemapArray, brdfLUT,
                         albedoMap, metalRoughMap, normalMap, aoMap,
                         emissiveMap, prefilteredEnv, irradianceEnv,

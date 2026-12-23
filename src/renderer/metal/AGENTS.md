@@ -101,6 +101,11 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   stage, fragment buffer 9 in every lit fragment stage. A pass that draws with one
   of those and does not bind it reads garbage. Draws batch only where mesh **and**
   bands match (`DrawCall::batchesWith`), so they are bound once a batch.
+- **`GroundUniforms`** and the level's ground maps: fragment buffer 10, textures 12 to
+  14 (normal, cover, macro). Every lit fragment stage names them, so every encoder that
+  draws with one calls `bindGroundMaps` once, ground in it or not.
+- **The layered ground** (`Surface::TerrainLayers`) uses the material's texture slots for
+  its layers: albedo is grass, metallic-roughness dirt, normal sand, AO the rock atlas.
 - **`GPUInstanceData::rowData`** is the engine transform's bottom row, which carries
   data (lamp mask, signal state, grass rank and ground). Only the instanced vertex
   stage reads it, so a lone draw with a flag in `kInstancedOnlyFlags` goes through it.
@@ -131,7 +136,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `surfaces_facade.metal` | The ten `(base, u, v)` tiling patterns: `surfBrick`, `surfConcrete`, `surfStucco`, `surfRoofTile`, `surfShingle`, `surfCorrugated`, `surfAsphalt`, `surfPavement`, `surfCobble`, `surfWood` |
 | `surface_road.metal` | `surfRoadMarkings` (albedo) + `surfaceReliefRoad` (normal/roughness). Must follow `surfaces_facade` — it calls `surfAsphalt` |
 | `surface_water.metal` | `surfWater` (albedo) + `surfaceReliefWater` (animated wave normals, sea-state roughness) |
-| `surface_terrain.metal` | `surfTerrain` (albedo) + `surfaceReliefTerrain` (slope-scaled relief) |
+| `surface_terrain.metal` | `surfTerrain` (albedo) + `surfaceReliefTerrain` (slope-scaled relief); the layered ground: `terrainLayers`, `terrainRelief`, `terrainMapNormal`, `snowRise`. Before `shadows` and the lighting modules |
 | `surfaces.metal` | `applySurface` (albedo dispatch) + `applySurfaceRelief` (relief dispatch). Follows every `surface_*` module |
 | `environment.metal` | `vertexSkybox`/`fragmentSkybox`, `fragmentEquirectBake`, compute `integrateBRDF`/`prefilterEnvMap`/`convolveIrradiance` |
 | `shadows.metal` | `vertexShadow`(+`Instanced`), `terrainVertexShadow`, `computeShadow` (cascade select + PCF + cross-fade) |

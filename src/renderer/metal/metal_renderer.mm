@@ -735,6 +735,8 @@ static_assert(MaterialFlag_EmissionFollowsPaint == RenderMaterial::FLAG_EMISSION
 static_assert(MaterialFlag_Foliage == RenderMaterial::FLAG_FOLIAGE);
 static_assert(MaterialFlag_Clutter == RenderMaterial::FLAG_CLUTTER);
 static_assert(MaterialFlag_LampState == RenderMaterial::FLAG_LAMP_STATE);
+static_assert(MaterialFlag_Terrain == RenderMaterial::FLAG_TERRAIN);
+static_assert(RT_SURFACE_TERRAIN_LAYERS == static_cast<uint32_t>(RenderMaterial::Surface::TerrainLayers));
 // ...and what only the instanced vertex stage does: a lone draw with one of these takes that path too, one instance
 static constexpr uint32_t kInstancedOnlyFlags = RenderMaterial::FLAG_WIND | RenderMaterial::FLAG_LAMP_STATE |
                                                 RenderMaterial::FLAG_SIGNAL_STATE | RenderMaterial::FLAG_GRASS;
@@ -748,6 +750,17 @@ static DrawUniforms drawUniformsOf(const RenderMaterial& m) {
         d.grassThin = simd_make_float4(m.thinStart, m.thinEnd, m.keepFar, m.growFar);
     }
     return d;
+}
+
+// The ground's surface relief and the snow's depth: RT_TERRAIN_DETAIL=0 for the smooth ground, as on Vulkan
+static bool terrainDetail() {
+    static const bool on = [] { const char* e = std::getenv("RT_TERRAIN_DETAIL"); return !(e && std::string(e) == "0"); }();
+    return on;
+}
+static bool layeredGround(const RenderMaterial& m) { return m.surface() == RenderMaterial::Surface::TerrainLayers; }
+// One CDLOD node's vertex uniforms, the same for its drawing and its shadow
+static TerrainUniforms terrainUniformsOf(const RenderMaterial& m, float morphStart, float morphEnd) {
+    return {morphStart, morphEnd, layeredGround(m) && terrainDetail() ? 1.0f : 0.0f, 0.0f};
 }
 
 static simd_float4x4 inverseTranspose(simd_float4x4 m) {
@@ -1067,6 +1080,22 @@ struct MetalRenderer::Impl {
         float morphEnd;
     };
     std::vector<TerrainDrawCall> terrainDrawCalls;
+
+    // The level's baked ground maps (setTerrainNormalMap, setTerrainSurfaceMaps), and where they lie. Every lit
+    // encoder binds them, whatever it draws: the lit fragment stages name their slots.
+    TextureHandle terrainNormalTex, terrainCoverTex, terrainMacroTex;
+    GroundUniforms ground = {};
+    void bindGroundMaps(id<MTLRenderCommandEncoder> encoder) {
+        const auto orWhite = [&](TextureHandle h) {
+            id<MTLTexture>* t = h.valid() ? textures.get(h) : nullptr;
+            return t ? *t : defaultWhiteTexture;
+        };
+        ground.detail = terrainDetail() ? 1.0f : 0.0f;
+        [encoder setFragmentBytes:&ground length:sizeof(ground) atIndex:10];
+        [encoder setFragmentTexture:orWhite(terrainNormalTex) atIndex:12];
+        [encoder setFragmentTexture:orWhite(terrainCoverTex) atIndex:13];
+        [encoder setFragmentTexture:orWhite(terrainMacroTex) atIndex:14];
+    }
 
     Vec3 currentCameraPos;
     RenderStats lastStats;
@@ -3486,6 +3515,26 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
     memcpy([impl->lightBufferCurrent() contents], &lu, sizeof(LightUniforms));
 }
 
+void MetalRenderer::setTerrainNormalMap(TextureHandle map, float originX, float originZ, float extent,
+                                        float fadeStart, float fadeEnd) {
+    const bool on = map.valid() && impl->textures.get(map) && extent > 0.0f;
+    impl->terrainNormalTex = on ? map : TextureHandle{};
+    impl->ground.normalMap = simd_make_float4(originX, originZ, on ? 1.0f / extent : 0.0f, on ? 1.0f : 0.0f);
+    impl->ground.fades.x = fadeStart;
+    impl->ground.fades.y = 1.0f / std::max(1.0f, fadeEnd - fadeStart);
+}
+
+void MetalRenderer::setTerrainSurfaceMaps(TextureHandle cover, TextureHandle macro, float originX, float originZ,
+                                          float extent, float fadeStart, float fadeEnd) {
+    const bool on = cover.valid() && macro.valid() && impl->textures.get(cover) && impl->textures.get(macro) &&
+                    extent > 0.0f;
+    impl->terrainCoverTex = on ? cover : TextureHandle{};
+    impl->terrainMacroTex = on ? macro : TextureHandle{};
+    impl->ground.surfaceMaps = simd_make_float4(originX, originZ, on ? 1.0f / extent : 0.0f, on ? 1.0f : 0.0f);
+    impl->ground.fades.z = fadeStart;
+    impl->ground.fades.w = 1.0f / std::max(1.0f, fadeEnd - fadeStart);
+}
+
 void MetalRenderer::setAtmosphere(const AtmosphereRenderParams& atmosphere) {
     impl->atmosphere = atmosphere;
 }
@@ -3644,6 +3693,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                                                 : impl->defaultCubemap) atIndex:8];
                 [enc setFragmentTexture:(skyIBL ? impl->skyIrradianceCube
                                                 : impl->defaultCubemap) atIndex:9];
+                impl->bindGroundMaps(enc);
 
                 // Draw skybox (HDR equirect or procedural — see ADR-0016). Baking
                 // it into the cube faces is what makes IBL track the environment.
@@ -3718,10 +3768,15 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                     [enc setFragmentBytes:&matU length:sizeof(MaterialUniforms) atIndex:3];
                     [enc setFragmentBytes:&dc.draw length:sizeof(DrawUniforms) atIndex:9];
                     [enc setFragmentBuffer:impl->lightBufferCurrent() offset:0 atIndex:4];
-                    [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:3];
-                    [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:4];
-                    [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:5];
-                    [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:6];
+                    // (a probe bakes the paint alone, but the layered ground's colour IS its four textures)
+                    const auto layerOr = [&](TextureHandle h) {
+                        id<MTLTexture>* t = layeredGround(dc.material) && h.valid() ? impl->textures.get(h) : nullptr;
+                        return t ? *t : impl->defaultWhiteTexture;
+                    };
+                    [enc setFragmentTexture:layerOr(dc.material.albedoMap) atIndex:3];
+                    [enc setFragmentTexture:layerOr(dc.material.metallicRoughnessMap) atIndex:4];
+                    [enc setFragmentTexture:layerOr(dc.material.normalMap) atIndex:5];
+                    [enc setFragmentTexture:layerOr(dc.material.aoMap) atIndex:6];
                     [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:7];
                     [enc setFragmentSamplerState:impl->linearWrapSampler atIndex:2];
                     [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
@@ -4039,7 +4094,7 @@ void MetalRenderer::endFrame() {
                     }
                     stats.shadowTerrainNodes++;
 
-                    TerrainUniforms tu = {tdc.morphStart, tdc.morphEnd, {0.0f, 0.0f}};
+                    const TerrainUniforms tu = terrainUniformsOf(tdc.material, tdc.morphStart, tdc.morphEnd);
                     [shadowEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
                     [shadowEncoder setVertexBytes:&terrainCascadeCam
                                            length:sizeof(CameraUniforms) atIndex:1];
@@ -4155,6 +4210,7 @@ void MetalRenderer::endFrame() {
         [impl->currentEncoder setFragmentTexture:pre atIndex:8];
         [impl->currentEncoder setFragmentTexture:irr atIndex:9];
     }
+    impl->bindGroundMaps(impl->currentEncoder);
 
     // Draw skybox first (behind everything, no depth write)
     if (impl->skyboxPipeline) {
@@ -4544,14 +4600,14 @@ void MetalRenderer::endFrame() {
             matU.metallic = tdc.material.metallic;
             matU.roughness = tdc.material.roughness;
             matU.opacity = tdc.material.opacity;
-            matU.flags = tdc.material.flags;
+            matU.flags = tdc.material.flags | RenderMaterial::FLAG_TERRAIN;   // (lit by the ground's maps far off)
             matU.textureFlags = tf;
             matU.emission = {static_cast<float>(tdc.material.emission.x),
                              static_cast<float>(tdc.material.emission.y),
                              static_cast<float>(tdc.material.emission.z)};
             bindMaterialTextures(tdc.material, tf);
 
-            TerrainUniforms tu = {tdc.morphStart, tdc.morphEnd, {0.0f, 0.0f}};
+            const TerrainUniforms tu = terrainUniformsOf(tdc.material, tdc.morphStart, tdc.morphEnd);
             [impl->currentEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
             [impl->currentEncoder setVertexBytes:&impl->cameraUniforms
                                           length:sizeof(CameraUniforms) atIndex:1];

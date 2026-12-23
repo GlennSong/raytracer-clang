@@ -19,9 +19,9 @@ on:
 
 jobs:
   frames:
-    name: macOS — draw prefab_street by day and by night
+    name: macOS — draw prefab_street and ci_town
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,6 +41,13 @@ jobs:
 
       - name: Draw
         run: tools/metal-frames.sh build-viewer/viewer frames assets/levels/tests/prefab_street.json 12 22
+
+      # (prefab_street has no terrain; ci_town's is the layered ground. It bakes its city first, so it waits longer)
+      - name: Draw the ground
+        if: ${{ !cancelled() }}
+        env:
+          RT_FRAMES_TIMEOUT: 1500
+        run: tools/metal-frames.sh build-viewer/viewer frames assets/levels/tests/ci_town.json 12
 
       - name: Keep the pictures
         if: ${{ !cancelled() }}

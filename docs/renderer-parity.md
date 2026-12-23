@@ -117,9 +117,9 @@ How to read the columns:
 | --- | --- | --- | --- | --- |
 | Material features: triplanar, per-instance variation, top layer | ✅ | ❌ | ❌ | ADR-0098 (9d2249a9): world-space triplanar albedo/normal, brightness/hue hashed per instance, moss/snow/dust on up-facing faces. `renderer.h` says "Metal owed". Rocks and other kit meshes look flat/untextured without it. |
 | UV blend (bark crossfade, FLAG_UV_BLEND) | ✅ | ❌ | ❌ | ADR-0183: the tangent slot carries a second UV + weight; albedo and normal are sampled at both and mixed. Metal/WebGPU read the first UV and treat the data as a tangent, so tree normal maps are wrong where it is set. |
-| Terrain layers (textured ground: grass/dirt/sand/rock, hex tiling, rock sub-layers) | ✅ | ⚠️ | ❌ | 40768737, ADR-0209 / 0210 (`terrainLayers`, `texHex`, `layerRock` in `mesh.frag`). Metal shades the ground with the analytic `surfTerrain` only; WebGPU with the vertex colour. |
-| Terrain normal map + cover / macro maps (FLAG_TERRAIN) | ✅ | ❌ | ❌ | ADR-0205 / 0208 (a1aace05, 8c5e07e2): far ground lit by a baked normal map, cover weights and macro shading (gullies darker, ridges paler) per texel; set 0 bindings 5–7. `setTerrainNormalMap` / `setTerrainSurfaceMaps` are no-ops on Metal and WebGPU. The CDLOD coarse-normal morph (ADR-0204) is on all three. |
-| Ground surface relief, crags, stains | ✅ | ❌ | ❌ | ADR-0207 (layer heights + hummock field), ADR-0120 (rock crags, snow ripple), ADR-0213 (streak stains under ledges). Vulkan `mesh.frag` only. |
+| Terrain layers (textured ground: grass/dirt/sand/rock, hex tiling, rock sub-layers) | ✅ | 🟡 | ❌ | 40768737, ADR-0209 / 0210 (`terrainLayers`, `texHex`, `layerRock` in `terrain_albedo.glsl`; Metal: `surface_terrain.metal`, 2026-12-23). Before it, Metal took the layers for an ordinary material and drew the ground dark maroon. Metal shades the deep sea floor in full, where Vulkan fills it with black: that waits for Metal's own sea. WebGPU shades the ground with the vertex colour. |
+| Terrain normal map + cover / macro maps (FLAG_TERRAIN) | ✅ | 🟡 | ❌ | ADR-0205 / 0208 (a1aace05, 8c5e07e2): far ground lit by a baked normal map, cover weights and macro shading (gullies darker, ridges paler) per texel; set 0 bindings 5–7 (Metal: fragment textures 12–14). `setTerrainNormalMap` / `setTerrainSurfaceMaps` are no-ops on WebGPU. The CDLOD coarse-normal morph (ADR-0204) is on all three. |
+| Ground surface relief, crags, stains | ✅ | 🟡 | ❌ | ADR-0207 (layer heights + hummock field), ADR-0120 (rock crags, snow ripple), ADR-0213 (streak stains under ledges), and the ground raised under deep snow (ADR-0210). Vulkan `mesh.frag`, Metal `terrainRelief`. `RT_TERRAIN_DETAIL=0` A/B on both. |
 | Rivers and lakes: one water mesh with a flow map (Surface::River, id 20) | ✅ | ❌ | ❌ | ADR-0099 (d0818ed8): flow direction in the tangent, speed/fade in colour; two-phase advected noise (Vlachos). Metal/WebGPU have no id 20 and draw the base colour. |
 | Water composite: depth opacity, Fresnel sky, sparkle, shore foam | ✅ | ⚠️ | ❌ | ADR-0099 (3fdcce6a): Beer-Lambert depth over the bed, Fresnel sky, per-cell sun sparkle, shore foam, SSR mirror. Metal has `surfWater` albedo + wave relief (id 12) but not this composite. WebGPU has neither. |
 | Surf: breakers on a signed waterline distance | ✅ | ❌ | ❌ | ADR-0330 (92bc4f73). |
@@ -222,7 +222,7 @@ goes ✅/🟡.
 ### Metal
 1. Many-view forest impostors: the crossed cards stand in (FLAG_IMPOSTOR_VIEWS).
 2. ~~LOD band crossfade~~ (written 2026-12-23, unrun).
-3. Terrain layers, terrain normal/cover/macro maps, surface relief, crags, stains — the island ground falls back to `surfTerrain`.
+3. ~~Terrain layers, terrain normal/cover/macro maps, surface relief, crags, stains~~ (written 2026-12-23, unrun).
 4. Rivers/lakes flow-map water (id 20) and the water composite (depth opacity, Fresnel, sparkle, foam), surf.
 5. ~~Grass: fade/thinning, far camera-facing cards, transmission, ground-normal shading~~ (written 2026-12-23, unrun).
 6. ~~Foliage card lighting, leaf transmission, edge-on card fade, alpha-cut shadow casters~~ (written 2026-12-23, unrun).
@@ -356,6 +356,9 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
 - **2026-12-23, later (GitHub's Mac runner, run 51323047863):** the above compiles, renderer and shaders both, and the
   tests fail in the same 13 cases as before it. Not drawn yet. The renderer from before it did draw there
   (`metal-frames.yml`, run 51315555285): `prefab_street` came out at mean brightness 68 at noon and 69 at 22:00.
+- **2026-12-23, later still (Linux, no Mac):** the ground's textures written blind for Metal. This is the cause of the
+  dark maroon ground seen on the 22nd: the ground's vertex colour says how much grass, dirt and sand lies there, and
+  its four textures are those layers, but Metal painted the ground with the first and read the sand as a normal map.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray
