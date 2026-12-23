@@ -1,5 +1,5 @@
 // Tileable Perlin-Worley cloud noise (CPU bake) — the 3D texture set the
-// volumetric cloud shader samples (clouds.metal cl_density). The
+// volumetric cloud shader samples (clouds_march.glsl clDensity). The
 // Schneider/Nubis-style pair, scoped v1:
 //   BASE   128^3 RGBA8 — R = low-frequency Perlin fBm remapped by inverted-
 //          Worley fBm (the classic "perlin-worley": PW = remap(perlin,

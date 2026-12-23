@@ -237,6 +237,12 @@ struct LightUniforms {
     simd_float4 skyPhysical3;  // x 1 the active light is the sun, y the emission scale, z the city glow's scale
     simd_float4 skyMoonLook;   // the moon's: x radius, y halo width (radians), z halo strength, w its brightest white
     simd_float4 skySH[9];      // rgb the dome's light on a surface over pi, as spherical harmonics (ADR-0371)
+    // The clouds' shadow on the ground (ADR-0387): CloudShadowParams (src/renderer/cloud_march_params.h), which fills
+    // these four in this order
+    simd_float4 cloudShadow;      // xy the weather map's corner in the air, z 1/extent, w its strength (0: off)
+    simd_float4 cloudShadow2;     // xy the clouds' drift, z the deck's middle height
+    simd_float4 cloudTypeBase;    // each cloud type's base height, and its middle
+    simd_float4 cloudTypeMid;
 };
 
 // What the physical sky's passes are given: SkyViewParams and AerialVolumeParams (src/renderer/physical_sky_params.h),
@@ -269,19 +275,20 @@ struct SkyLUTUniforms {
     simd_float4 ground;         // rgb ground albedo, w unused
 };
 
-// Volumetric clouds (cinematic-sky phase): one shared uniform block for the
-// half-res cloud march (fragmentClouds) and its full-res composite.
+// The volumetric clouds' march and their history: CloudMarchParams (src/renderer/cloud_march_params.h), which owns the
+// fields' meanings and fills them; metal_renderer.mm asserts that the sizes agree. The names are the ones the shared
+// march (shaders/vulkan/clouds_march.glsl) reads.
 struct CloudUniforms {
-    simd_float4x4 invViewProjection;
-    simd_float4   cameraPosition;
-    simd_float4   sunDirection;
-    simd_float4   sunColor;        // rgb, w intensity
-    simd_float4   skyAmbient;      // rgb ambient, w time
-    simd_float4   planetCenter;
-    simd_float4   layer;           // x bottom, y top, z planetRadius, w domainMode
-    simd_float4   params;          // x coverage, y densityScale, z noiseScale, w windSpeed
-    simd_float4   march;           // x viewSteps, y lightSteps, z phaseG, w farDistance
-    simd_float4   detail;          // x detailStrength (edge-erosion depth), yzw unused
+    simd_float4x4 invViewProjection;    // about the camera: clip -> the offset from it
+    simd_float4   cameraPosition, sunDirection, sunColor, skyAmbient, planetCenter;
+    simd_float4   layer, params, march, detail;
+    simd_float4x4 prevViewProjection;   // the offset from this camera -> last frame's clip
+    simd_float4   frame;
+    simd_float4   typeProfile[4];
+    simd_float4   typeParams[4];
+    simd_float4   typeRange, windOffset;
+    simd_float4   typeHeights[4];
+    simd_float4   mapRect, shape, flash;
 };
 
 // Per-frame shadow sampling parameters. The rasterization depth bias is NOT

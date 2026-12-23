@@ -106,11 +106,11 @@ Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's save
    the material features (rock), water (the sea, rivers and lakes, and the dark fill of the deep sea floor), far trees
    seen from many sides, glass. Two parts of glass are left for later: the sun coming through a tinted pane
    (Vulkan's glass map, not placed in a step yet) and the real room traced in the nearest panes (step 6).
-3. **Sky and exposure (all but the clouds written 2026-12-23, not yet run on a Mac).** Done: the physical sky, its
+3. **Sky and exposure (all written 2026-12-23, not yet run on a Mac).** Done: the physical sky, its
    cubemap and ambient light, the aerial volume, auto exposure, the moon's look, the horizon by direction. Metal now
    says it has the physical sky, so the classic day is drawn only if one of the sky's passes fails to build, or with
-   `RT_SKY=classic`. Still to do: the clouds (their history, the march, the kinds, where the weather map puts them, and
-   their shadows on the ground).
+   `RT_SKY=classic`. The clouds, too: their history, the march, the kinds, where the weather map puts them, and their
+   shadows on the ground. The march and the shadows are not ports: Metal loads Vulkan's own text.
 4. **Depth prepass, motion, MetalFX.** Before the costly effects, given the frame time above. MetalFX in place of a TAA
    or FSR 2 port.
 5. **Compute.** Clustered lights (32 lights today, 4,096 on Vulkan), GPU crowd, occlusion culling, rain map.

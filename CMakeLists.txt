@@ -1020,6 +1020,7 @@ add_executable(run_tests
     tests/test_draw_index.cpp
     tests/test_light_jump.cpp
     tests/test_luminance_meter.cpp
+    tests/test_cloud_march_params.cpp
     tests/test_temporal_aa.cpp
     tests/test_room_grids.cpp      # where a building's room probes stand (room-probes plan step 1)
     tests/test_danger_dodge.cpp
@@ -1454,7 +1455,7 @@ function(rt_build_vulkan_shaders)
                     ${VK_SHADER_SRC_DIR}/${shader}
                     -I ${VK_SHADER_SRC_DIR}
                     -o ${VK_SHADER_OUT_DIR}/${shader}.spv
-            DEPENDS ${VK_SHADER_SRC_DIR}/${shader} ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/rain_light.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl ${VK_SHADER_SRC_DIR}/taa_common.glsl ${VK_SHADER_SRC_DIR}/sea_waves.glsl
+            DEPENDS ${VK_SHADER_SRC_DIR}/${shader} ${VK_SHADER_SRC_DIR}/clouds_march.glsl ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/rain_light.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl ${VK_SHADER_SRC_DIR}/taa_common.glsl ${VK_SHADER_SRC_DIR}/sea_waves.glsl
             COMMENT "glslc ${shader} -> ${shader}.spv"
             VERBATIM)
         list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/${shader}.spv)

@@ -13,6 +13,7 @@ float visibilitySmithGGX(float NdotV, float NdotL, float a2) {
 vec3 fresnelSchlickVec(float cosTheta, vec3 f0) {
     return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
+#include "sky_common.glsl"     // the clouds' shadow on the ground (ADR-0387)
 #include "lamp_shadows.glsl"   // a lamp's falloff, and the lamp shadows' mask (ADR-0667)
 // The nearest a lamp's light is measured from (m): 0 for the scene's own surfaces; a ray's hit (rt_hit.glsl) sets it to
 // a lamp head's size, so a hit a hand's width from a bulb -- its own housing -- is not lit as if the bulb were a point
@@ -119,39 +120,9 @@ float terrainShadow(vec3 worldPos, vec3 L) {
     return smoothstep(h - 0.012, h + 0.012, L.y);
 }
 
-// THE CLOUDS' SHADOW (ADR-0387; Glenn, 2026-11-08, the weather plan's part B): the light's line from this point read
-// against the weather map where it crosses each cloud type's middle -- a cloud's footprint there takes up to `w` of the
-// sun (a heart ~85 %: the rest comes through and round it, scattered), less for a small shallow cell. Soft, as a
-// cloud's shadow on the ground is (the footprint's own edge, ~100 m). Above the deck, or past the map: none.
-// Each type at its own height: read at the whole deck's middle, a fair-weather cumulus at 1.5 km under a storm's
-// range (the deck to 12 km) was read at ~5 km and cast its shadow kilometres along the sun (until 2026-11-09). A read
-// counts only where the map's cell is that type (G: the slot), so a type's line never borrows another's footprint.
-float cloudShadowAt(vec2 xz, vec3 L, float y, float height, out vec3 m) {
-    float t = (height - y) / L.y;
-    m = vec3(0.0);
-    if (t <= 0.0) return 0.0;
-    vec2 uv = (xz + L.xz * t + g.cloudShadow2.xy - g.cloudShadow.xy) * g.cloudShadow.z;
-    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0;
-    m = textureLod(cloudShadowMap, uv, 0.0).rgb;
-    float depth = 0.55 + 0.45 * clamp(m.b + m.g * 0.5, 0.0, 1.0);   // a deep or severe cell shades more
-    return smoothstep(0.2, 0.7, m.r) * depth;
-}
+// THE CLOUDS' SHADOW (ADR-0387) on a point, by the text Metal reads too (sky_common.glsl)
 float cloudShadow(vec3 worldPos, vec3 L) {
-    if (g.cloudShadow.w <= 0.0 || L.y <= 0.02) return 1.0;
-    float shade = 0.0;
-    bool typed = false;
-    for (int k = 0; k < 4; ++k) {
-        if (g.cloudTypeMid[k] <= g.cloudTypeBase[k]) continue;
-        typed = true;
-        vec3 m;
-        float s = cloudShadowAt(worldPos.xz, L, worldPos.y, g.cloudTypeMid[k], m);
-        if (abs(m.g * 3.0 - float(k)) < 0.5) shade = max(shade, s);
-    }
-    if (!typed) {   // (no types handed over: the deck's middle, as before)
-        vec3 m;
-        shade = cloudShadowAt(worldPos.xz, L, worldPos.y, g.cloudShadow2.z, m);
-    }
-    return 1.0 - g.cloudShadow.w * shade;
+    return cloudShadowOn(cloudShadowMap, g.cloudShadow, g.cloudShadow2, g.cloudTypeBase, g.cloudTypeMid, worldPos, L);
 }
 
 // THE TERRAIN NORMAL MAP (ADR-0205, engine/procgen/terrain_normal_map.h): beyond the distance where the CDLOD mesh

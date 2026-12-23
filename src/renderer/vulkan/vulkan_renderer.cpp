@@ -23,6 +23,7 @@
 #include "../cascade_fit.h"      // computeCascadeFits, sphereInCascade (ADR-0580)
 #include "../glass_look.h"       // glassLook: the panes' mode, the facades' reflectance, the viewer's box
 #include "../luminance_meter.h"  // the brightness histogram's bins and its reading (ADR-0368)
+#include "../cloud_march_params.h"    // what the clouds' passes are given: the march, its history, their shadow
 #include "../physical_sky_params.h"   // what the physical sky's passes are given (ADR-0367)
 #include "rt_measure.h"           // RT_RT_MEASURE: what ray tracing would cost (phase 3c)
 #include "rt_scene.h"             // the near scene for rays (ADR-0376)
@@ -297,33 +298,6 @@ struct GlobalsUBO {
     // THE RAIN'S NEAR LIGHT (ADR-0668): x 1 when rain_light.comp wrote this frame's picture; the sheets' radii (m)
     float    rainLit[4];
     float    rainRings[4];
-};
-
-// Volumetric-cloud uniforms (mirrors shader_types.h CloudUniforms; every
-// member is vec4-aligned so the plain-float layout IS the std140 layout).
-struct CloudUniformsGPU {
-    float invViewProjection[16];
-    float cameraPosition[4];
-    float sunDirection[4];
-    float sunColor[4];        // rgb, w intensity
-    float skyAmbient[4];      // rgb ambient, w time
-    float planetCenter[4];
-    float layer[4];           // x bottom, y top, z planetRadius, w domainMode
-    float params[4];          // x coverage, y densityScale, z noiseScale, w wind
-    float march[4];           // x viewSteps, y lightSteps, z phaseG, w farDistance
-    float detail[4];          // x detailStrength, y 1: the old coherent march offset (the A/B), z 1: reproject by cloud depth, w unused
-    float prevViewProjection[16];   // last frame's (the history's reprojection, clouds_resolve.frag)
-    float frame[4];                 // x dither offset in [0,1), y history weight (0: reset)
-    // THE CLOUD TYPES (ADR-0336): each type's height profile, and its density, erosion and anvil; the live type range
-    float typeProfile[4][4];
-    float typeParams[4][4];         // x density, y erosion, z anvil, w unused
-    float typeRange[4];             // x lo, y hi along the type axis (0 stratus .. 1 cumulonimbus), zw unused
-    float wind[4];                  // xy the clouds' drift so far (x, z m: ADR-0337), zw unused
-    // THE WEATHER MAP (ADR-0386): each type's heights, the map's square in the air, the shape noise's scale
-    float typeHeights[4][4];        // x base, y top (m; top <= base: the deck's span)
-    float mapRect[4];               // x originX, y originZ, z 1 / extent, w 1: the map places the clouds
-    float shape[4];                 // x the shape noise's frequency against noiseScale, yz the cirrus's sweep
-    float flash[4];                 // a lightning flash in the cloud (ADR-0635): xyz where, w its light, pre-exposed
 };
 
 // Per-draw push constants for the forward pass (120 <= 128 B).
@@ -838,7 +812,7 @@ struct VulkanRenderer::Impl {
     // THE WEATHER MAP (ADR-0386, setCloudMap): its view (null: the baked static one), its square in the air, and the
     // frames whose march set still binds the old one (rewritten as each frame comes round, after its fence)
     VkImageView cloudMapView = VK_NULL_HANDLE;
-    float cloudMapRect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    CloudMapRect cloudMap;
     bool cloudMapStale[MAX_FRAMES_IN_FLIGHT] = {};
     bool cloudShadowStale[MAX_FRAMES_IN_FLIGHT] = {};   // ...and the globals' binding 18 (ADR-0387)
     VkImageView cloudWeatherViewNow() const { return cloudMapView ? cloudMapView : cloudWeatherTex.view; }
@@ -875,11 +849,8 @@ struct VulkanRenderer::Impl {
     std::array<VkDescriptorSet, 2> cloudCompositeSets{};                                   // [reads]
     VkPipeline cloudResolvePipeline = VK_NULL_HANDLE;
     int cloudHistCur = 0;           // the history written this frame
-    bool cloudHistValid = false;    // false: the next frame starts it afresh (new targets, a jump)
+    CloudHistory cloudHistory;      // last frame's camera; not valid: the next frame starts it afresh (new targets, a jump)
     bool cloudHistFresh = true;     // the targets are new: their layout is still undefined
-    Mat4 cloudPrevFlipVP;   // last frame's world -> clip (y flipped), in double: the history's camera-relative reprojection
-    float cloudPrevCam[3] = {0, 0, 0};
-    uint64_t cloudFrames = 0;
     std::array<VkBuffer, MAX_FRAMES_IN_FLIGHT> cloudUboBuffers{};
     std::array<VkDeviceMemory, MAX_FRAMES_IN_FLIGHT> cloudUboMemory{};
     std::array<void*, MAX_FRAMES_IN_FLIGHT> cloudUboMapped{};
@@ -2660,12 +2631,12 @@ bool VulkanRenderer::Impl::createCloudResources() {
 
         // Per-frame uniform ring (the mapped-write pattern of globalsBuffers).
         for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
-            if (!createBuffer(sizeof(CloudUniformsGPU), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+            if (!createBuffer(sizeof(CloudMarchParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                               cloudUboBuffers[i], cloudUboMemory[i]))
                 return false;
-            vkMapMemory(device, cloudUboMemory[i], 0, sizeof(CloudUniformsGPU), 0,
+            vkMapMemory(device, cloudUboMemory[i], 0, sizeof(CloudMarchParams), 0,
                         &cloudUboMapped[i]);
         }
 
@@ -2759,7 +2730,7 @@ bool VulkanRenderer::Impl::createCloudResources() {
         fb.pAttachments = &cloudHistView[h];
         if (vkCreateFramebuffer(device, &fb, nullptr, &cloudHistFramebuffer[h]) != VK_SUCCESS) return false;
     }
-    cloudHistValid = false;
+    cloudHistory.valid = false;
     cloudHistFresh = true;
     fb.renderPass = cloudCompositeRenderPass;
     fb.pAttachments = &hdrView;
@@ -2771,7 +2742,7 @@ bool VulkanRenderer::Impl::createCloudResources() {
     // Descriptor writes (depth + HDR views were just recreated). Noise uses the
     // mip-aware REPEAT sampler; depth + the overlay use the CLAMP composite one.
     for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
-        VkDescriptorBufferInfo ubo{cloudUboBuffers[i], 0, sizeof(CloudUniformsGPU)};
+        VkDescriptorBufferInfo ubo{cloudUboBuffers[i], 0, sizeof(CloudMarchParams)};
         std::array<VkDescriptorImageInfo, 5> imgs{};   // (was 4, with imgs[4] written past its end)
         imgs[0] = {compositeSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
         imgs[1] = {textureSampler, cloudBaseView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -2818,7 +2789,7 @@ bool VulkanRenderer::Impl::createCloudResources() {
         for (uint32_t k = 0; k < 2; ++k) { cw[k].dstSet = cloudCompositeSets[h]; cw[k].pImageInfo = &hc[k]; }
         vkUpdateDescriptorSets(device, static_cast<uint32_t>(cw.size()), cw.data(), 0, nullptr);
         for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
-            VkDescriptorBufferInfo ubo{cloudUboBuffers[i], 0, sizeof(CloudUniformsGPU)};
+            VkDescriptorBufferInfo ubo{cloudUboBuffers[i], 0, sizeof(CloudMarchParams)};
             std::array<VkDescriptorImageInfo, 5> ri{};   // (was 4: ri[4] below wrote past it -- a stack overwrite)
             ri[0] = {compositeSampler, cloudView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             ri[1] = {compositeSampler, cloudHistView[1 - h], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -10523,23 +10494,11 @@ void VulkanRenderer::Impl::drawFrame() {
     // THE CLOUDS' SHADOW (ADR-0387): the weather map's square and the drift, read where the sun's line crosses the
     // deck's middle; off without a map or the deck
     {
-        const VolumetricCloudParams& cp = cloudParams;
-        static const bool kNoCloudShadow = [] { const char* e = std::getenv("RT_CLOUD_SHADOW"); return e && e[0] == '0'; }();
-        const bool on = cloudMapView && cloudMapRect[3] > 0.5f && cloudsActive && !kNoCloudShadow;   // (RT_CLOUD_SHADOW=0: the A/B)
-        cpuGlobals.cloudShadow[0] = cloudMapRect[0];
-        cpuGlobals.cloudShadow[1] = cloudMapRect[1];
-        cpuGlobals.cloudShadow[2] = cloudMapRect[2];
-        cpuGlobals.cloudShadow[3] = on ? cp.shadow : 0.0f;
-        cpuGlobals.cloudShadow2[0] = static_cast<float>(cp.driftX);
-        cpuGlobals.cloudShadow2[1] = static_cast<float>(cp.driftZ);
-        cpuGlobals.cloudShadow2[2] = 0.5f * (cp.bottom + cp.top);
-        cpuGlobals.cloudShadow2[3] = 0.0f;
-        // (every type the book gives a span: the simulation's cells reach a little past the weather's range)
-        for (std::size_t k = 0; k < 4; ++k) {
-            const VolumetricCloudParams::CloudType& t = cp.types[k];
-            cpuGlobals.cloudTypeBase[k] = t.base;
-            cpuGlobals.cloudTypeMid[k] = t.top > t.base ? 0.5f * (t.base + t.top) : t.base - 1.0f;
-        }
+        const CloudShadowParams s = cloudShadowParams(cloudParams, cloudMap, cloudMapView && cloudsActive);
+        std::memcpy(cpuGlobals.cloudShadow, s.rect, sizeof(s.rect));
+        std::memcpy(cpuGlobals.cloudShadow2, s.drift, sizeof(s.drift));
+        std::memcpy(cpuGlobals.cloudTypeBase, s.typeBase, sizeof(s.typeBase));
+        std::memcpy(cpuGlobals.cloudTypeMid, s.typeMid, sizeof(s.typeMid));
         if (cloudShadowStale[currentFrame]) writeGlobalCloudShadow(currentFrame);
     }
     // WHETHER THE RAYS RUN THIS FRAME, decided once, here: mesh.frag's rules (below) and the ray pass (recordRtReflect)
@@ -10625,80 +10584,24 @@ void VulkanRenderer::Impl::drawFrame() {
             if (captures[c].probe == 0 && dumpPath && ++captured % 600 == 0) dumpProbe(0, dumpPath);
     }
 
-    // Volumetric-cloud uniforms (began as the Metal endFrame CloudUniforms fill; under the physical sky the deck's
-    // sun is tinted by the air above it, ADR-0369 -- below).
+    // The clouds' numbers for this frame (cloud_march_params.h: Metal fills the same struct the same way)
     if (cloudsActive && cloudUboMapped[currentFrame]) {
-        const VolumetricCloudParams& cp = cloudParams;
-        CloudUniformsGPU cu{};
-        // CAMERA-RELATIVE (ADR-0335): the clouds' rays and their reprojection are built from matrices about the camera,
-        // composed and inverted in double -- in float the shaders subtracted kilometre-scale positions, and with a still
-        // camera every pixel's history read landed a fraction of a texel off its own, a little differently in bands
-        // across the screen: resampled frame after frame, that drew thin wavy lines across every close cloud (Glenn,
-        // 2026-11-05: "horizontal striping going through each cloud"; without the reprojection they more than halved).
-        // invViewProjection: clip -> the offset from the camera; prevViewProjection: that offset -> last frame's clip.
-        const Mat4 toCam = Mat4::translate(frameEye.x, frameEye.y, frameEye.z);
-        packMat4((frameViewProj * toCam).inverse(), cu.invViewProjection, /*flipY=*/false);
-        std::memcpy(cu.cameraPosition, cpuGlobals.cameraPosition, sizeof(cu.cameraPosition));
-        if (cpuGlobals.counts[0] > 0) {   // sun = light 0, like Metal
-            std::memcpy(cu.sunDirection, cpuGlobals.lights[0].directionInner,
-                        3 * sizeof(float));
-            std::memcpy(cu.sunColor, cpuGlobals.lights[0].colorOuter, 3 * sizeof(float));
-            cu.sunColor[3] = cpuGlobals.lights[0].positionIntensity[3] * preExposure();
-        } else {
-            std::memcpy(cu.sunDirection, cpuGlobals.skySunDir, 3 * sizeof(float));
-            std::memcpy(cu.sunColor, cpuGlobals.skySunColor, 3 * sizeof(float));
-            cu.sunColor[3] = preExposure();
-        }
-        if (skyPhysicalOn) {   // (the physical sky: the deck's own sun, from its height -- ADR-0369)
-            const Vec3 d = normalize(skyFrame.cloudLightDir);
-            const Vec3 c = skyFrame.cloudLightColor;
-            const double peak = std::max(c.x, std::max(c.y, c.z));
-            cu.sunDirection[0] = static_cast<float>(d.x); cu.sunDirection[1] = static_cast<float>(d.y);
-            cu.sunDirection[2] = static_cast<float>(d.z);
-            cu.sunColor[0] = static_cast<float>(peak > 0 ? c.x / peak : 0.0);
-            cu.sunColor[1] = static_cast<float>(peak > 0 ? c.y / peak : 0.0);
-            cu.sunColor[2] = static_cast<float>(peak > 0 ? c.z / peak : 0.0);
-            cu.sunColor[3] = static_cast<float>(peak) * preExposure();
-        }
-        for (int k = 0; k < 3; ++k)   // sky zenith/horizon mix reaching interiors (pre-exposed, like the sun above)
-            cu.skyAmbient[k] = (cpuGlobals.skyZenith[k] + cpuGlobals.skyHorizon[k]) *
-                               0.5f * cp.ambient * preExposure();
-        cu.skyAmbient[3] = cpuGlobals.wind1[3];   // windTime drives the drift
-        cu.flash[0] = flashFrame[0]; cu.flash[1] = flashFrame[1]; cu.flash[2] = flashFrame[2];
-        cu.flash[3] = flashFrame[3] * preExposure();   // (ADR-0635: 0 between strikes)
-        cu.layer[0] = cp.bottom;
-        cu.layer[1] = cp.top;    // z planetRadius, w domainMode stay 0 (SLAB)
-        int steps = cloudStepsFrame > 0 ? cloudStepsFrame : cp.steps;
-        cu.params[0] = cp.coverage;
-        cu.params[1] = cp.density;
-        cu.params[2] = cp.noiseScale;
-        cu.params[3] = cp.wind;
-        cu.march[0] = static_cast<float>(std::max(steps, 2));
-        cu.march[1] = static_cast<float>(std::max(cp.lightSteps, 1));
-        cu.march[2] = cp.phaseG;
-        cu.march[3] = cp.farDistance;
-        cu.detail[0] = cp.detailStrength;
-        for (int k = 0; k < 4; ++k) {   // the cloud types (ADR-0336)
-            for (int i = 0; i < 4; ++i) cu.typeProfile[k][i] = cp.types[static_cast<std::size_t>(k)].profile[i];
-            cu.typeParams[k][0] = cp.types[static_cast<std::size_t>(k)].density;
-            cu.typeParams[k][1] = cp.types[static_cast<std::size_t>(k)].erosion;
-            cu.typeParams[k][2] = cp.types[static_cast<std::size_t>(k)].anvil;
-            cu.typeParams[k][3] = 0.0f;
-        }
-        cu.typeRange[0] = cp.typeLo;
-        cu.typeRange[1] = cp.typeHi;
-        cu.wind[0] = static_cast<float>(cp.driftX);   // (CloudMapSystem's, ADR-0386)
-        cu.wind[1] = static_cast<float>(cp.driftZ);
-        for (int k = 0; k < 4; ++k) {
-            cu.typeHeights[k][0] = cp.types[static_cast<std::size_t>(k)].base;
-            cu.typeHeights[k][1] = cp.types[static_cast<std::size_t>(k)].top;
-            cu.typeHeights[k][2] = cu.typeHeights[k][3] = 0.0f;
-        }
-        std::memcpy(cu.mapRect, cloudMapRect, sizeof(cu.mapRect));
-        cu.shape[0] = cp.shapeScale;
-        cu.shape[1] = cp.cirrusSweepX;
-        cu.shape[2] = cp.cirrusSweepZ;
-        cu.shape[3] = 0.0f;
+        const auto rgb = [](const float* v) { return Vec3(v[0], v[1], v[2]); };
+        const bool lit = cpuGlobals.counts[0] > 0;   // sun = light 0, like Metal
+        CloudView view;
+        view.clipFromOffset = frameViewProj * Mat4::translate(frameEye.x, frameEye.y, frameEye.z);
+        view.eye = frameEye;
+        view.sunDirection = rgb(lit ? cpuGlobals.lights[0].directionInner : cpuGlobals.skySunDir);
+        view.sunColor = rgb(lit ? cpuGlobals.lights[0].colorOuter : cpuGlobals.skySunColor);
+        view.sunIntensity = lit ? cpuGlobals.lights[0].positionIntensity[3] : 1.0;
+        view.physicalSky = skyPhysicalOn ? &skyFrame : nullptr;
+        view.skyLight = (rgb(cpuGlobals.skyZenith) + rgb(cpuGlobals.skyHorizon)) * 0.5;
+        view.preExposure = preExposure();
+        view.time = cpuGlobals.wind1[3];
+        view.flash = flashFrame;
+        view.map = cloudMap;
+        view.stepsOverride = cloudStepsFrame;
+        const CloudMarchParams cu = cloudMarchParams(cloudParams, view, cloudHistory);
         // a new weather map: this frame's march set takes it now (its fence is behind us)
         if (cloudMapStale[currentFrame]) {
             VkDescriptorImageInfo wi{textureSampler, cloudWeatherViewNow(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -10712,39 +10615,7 @@ void VulkanRenderer::Impl::drawFrame() {
             vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
             cloudMapStale[currentFrame] = false;
         }
-        // RT_CLOUD_TYPES=0: the base volume's slice and one profile, as before (the A/B)
-        static const bool kNoTypes = [] { const char* e = std::getenv("RT_CLOUD_TYPES"); return e && e[0] == '0'; }();
-        cu.detail[3] = kNoTypes ? 1.0f : 0.0f;
-        // each pixel's own march offset, each sample at it within its own step (clouds.frag, ADR-0332);
-        // RT_CLOUD_JITTER=coherent the old 2x2 pattern, step-start samples and straight sun line (the A/B)
-        static const bool kCoherentJitter = [] { const char* e = std::getenv("RT_CLOUD_JITTER"); return e && std::string(e) == "coherent"; }();
-        cu.detail[1] = kCoherentJitter ? 1.0f : 0.0f;
-        // the history reprojects by each pixel's cloud depth (clouds_resolve.frag, ADR-0334); RT_CLOUD_DEPTH=0 by the deck's
-        // middle height, as before (the A/B: clouds slid flying near or over the deck)
-        static const bool kCloudDepth = [] { const char* e = std::getenv("RT_CLOUD_DEPTH"); return !(e && e[0] == '0'); }();
-        cu.detail[2] = kCloudDepth ? 1.0f : 0.0f;
-        // THE HISTORY'S INPUTS: last frame's camera, and how much of the history to keep -- none on the first frame
-        // after new targets or a jump (a teleport, a cut: over 50 m in a frame); RT_CLOUD_HISTORY=0 turns it off (the
-        // A/B), any other number sets the weight (0.9: about ten frames' memory)
-        static const float kHistory = [] {
-            const char* e = std::getenv("RT_CLOUD_HISTORY");
-            return e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 0.97f) : 0.9f;
-        }();
-        const float dx = cpuGlobals.cameraPosition[0] - cloudPrevCam[0], dy = cpuGlobals.cameraPosition[1] - cloudPrevCam[1],
-                    dz = cpuGlobals.cameraPosition[2] - cloudPrevCam[2];
-        const bool jumped = dx * dx + dy * dy + dz * dz > 50.0f * 50.0f;
-        packMat4((cloudHistValid ? cloudPrevFlipVP : frameViewProj) * toCam, cu.prevViewProjection, /*flipY=*/false);
-        cu.frame[0] = kHistory > 0.0f ? static_cast<float>(std::fmod(static_cast<double>(cloudFrames) * 0.6180339887, 1.0)) : 0.0f;
-        cu.frame[1] = cloudHistValid && !jumped ? kHistory : 0.0f;
-        // the wisps and the cirrus (clouds.frag, ADR-0384); RT_CLOUD_WISPS=0 the old solid clouds, no cirrus (the A/B)
-        static const bool kNoWisps = [] { const char* e = std::getenv("RT_CLOUD_WISPS"); return e && e[0] == '0'; }();
-        cu.frame[2] = kNoWisps ? 0.0f : std::max(0.0f, cp.wisps);
-        cu.frame[3] = kNoWisps ? 0.0f : std::clamp(cp.cirrus, 0.0f, 1.0f);
         std::memcpy(cloudUboMapped[currentFrame], &cu, sizeof(cu));
-        cloudPrevFlipVP = frameViewProj;
-        std::memcpy(cloudPrevCam, cpuGlobals.cameraPosition, sizeof(cloudPrevCam));
-        cloudHistValid = true;
-        ++cloudFrames;
     }
 
     cpuPart(CP_PREP);
@@ -13407,10 +13278,7 @@ void VulkanRenderer::setCloudMap(TextureHandle map, double originX, double origi
     GpuTexture* t = impl->textures.get(map);
     const bool on = t && t->view && extent > 0.0f;
     impl->cloudMapView = on ? t->view : VK_NULL_HANDLE;
-    impl->cloudMapRect[0] = static_cast<float>(originX);
-    impl->cloudMapRect[1] = static_cast<float>(originZ);
-    impl->cloudMapRect[2] = on ? 1.0f / extent : 0.0f;
-    impl->cloudMapRect[3] = on ? 1.0f : 0.0f;
+    impl->cloudMap = cloudMapRect(on, originX, originZ, extent);
     for (bool& s : impl->cloudMapStale) s = true;
     for (bool& s : impl->cloudShadowStale) s = true;
 }
@@ -13656,7 +13524,7 @@ void VulkanRenderer::resetTemporalHistory() {
     impl->seaClockHad = false;
     impl->taaHistValid = false;
     impl->taaHavePrev = false;
-    impl->cloudHistValid = false;
+    impl->cloudHistory.valid = false;
 }
 
 // CLUSTERED LIGHTS (ADR-0361), on by default since ADR-0363; RT_CLUSTERED=0 is the forward A/B (the fixed 32)

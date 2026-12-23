@@ -25,6 +25,7 @@
 #include "../../engine/asset_root.h"
 #include "../../engine/xr/xr_backend.h"
 #include "../cube_faces.h"
+#include "../cloud_march_params.h"    // what the clouds' passes are given: the march, its history, their shadow
 #include "../glass_look.h"    // glassLook: the panes' mode, the facades' reflectance, the viewer's box
 #include "../luminance_meter.h"      // the brightness histogram's bins and its reading (ADR-0368)
 #include "../physical_sky_params.h"  // what the physical sky's passes are given (ADR-0367)
@@ -990,19 +991,30 @@ struct MetalRenderer::Impl {
     std::shared_ptr<MeteredFrame> metered = std::make_shared<MeteredFrame>();
     void meterLuminance(float low, float high, float centre);
 
-    // Volumetric clouds (cinematic-sky phase): half-res march target composited
-    // onto the HDR scene with One+SourceAlpha blending (fragmentCloudComposite);
-    // sky pixels reuse the same overlay inside fragmentComposite. Lazy target.
+    // Volumetric clouds (cinematic-sky phase): a half-res march, blended with last frame's result, then composited
+    // onto the HDR scene with One+SourceAlpha blending (shaders/metal/clouds.metal). The targets are made on first use.
     id<MTLRenderPipelineState> cloudPipeline;
+    id<MTLRenderPipelineState> cloudResolvePipeline;
     id<MTLRenderPipelineState> cloudCompositePipeline;
-    id<MTLTexture> cloudTexture;          // half-res RGBA16Float (S.rgb, T.a)
+    id<MTLTexture> cloudTexture;          // half-res RGBA16Float: this frame's march (S.rgb, T.a)
+    id<MTLTexture> cloudDepthTexture;     // half-res R32Float: the distance to each pixel's cloud (-1: none)
+    id<MTLTexture> cloudHistTexture[2];   // half-res RGBA16Float: the resolved clouds, this frame's and last frame's
+    int cloudHistCur = 0;                 // ...which of the two was written last
+    CloudHistory cloudHistory;            // last frame's camera; not valid: the next frame starts afresh
     // Tileable Perlin-Worley noise set the march samples (cloud_noise.h):
-    // 128^3 RGBA8 base shape + 32^3 RGBA8 detail erosion, baked CPU-side at
-    // init (disk-cached) and sampled with repeat addressing in cl_density.
+    // 128^3 RGBA8 base shape + 32^3 RGBA8 detail erosion + a 512^2 weather
+    // map, baked CPU-side at init (disk-cached).
     id<MTLTexture> cloudBaseNoise;
     id<MTLTexture> cloudDetailNoise;
+    id<MTLTexture> cloudWeatherNoise;
+    // THE LIVE WEATHER MAP (ADR-0386, setCloudMap), which places the clouds instead of the baked one, and its square in
+    // the air. Held here, so the map stays while a frame may still read it, whatever becomes of its handle.
+    id<MTLTexture> cloudMapTexture;
+    CloudMapRect cloudMap;
     VolumetricCloudParams cloudParams;    // level opt-in, copied in setLights
     bool cloudsActive = false;
+    void writeCloudShadow();              // the clouds' shadow on the ground, into this frame's lights
+    void drawClouds(int stepsOverride, const float* flash, bool keepHistory);
 
     // Screen-space reflections (SSR)
     id<MTLTexture> ssrTexture;         // RGBA16Float — SSR result (rgb=color, a=confidence)
@@ -1315,7 +1327,10 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/post_lens.metal",     // DOF gather + distortion/CA/vignette
 
         @"shaders/metal/atmosphere.metal", // planetary atmosphere glow (P3) + sky LUTs
-        @"shaders/metal/clouds.metal",     // volumetric cloud slab (cinematic sky)
+        // --- the volumetric clouds: Vulkan's march, inside a struct the file before it opens and the next one closes ---
+        @"shaders/metal/clouds_open.metal",
+        @"shaders/vulkan/clouds_march.glsl",
+        @"shaders/metal/clouds.metal",        // ...and the passes: march, history, composite
     ];
     NSMutableString* shaderSource = [NSMutableString string];
     for (NSString* path in shaderFiles) {
@@ -1586,9 +1601,19 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
             d.vertexFunction = cloudVert;
             d.fragmentFunction = cloudFrag;
             d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+            d.colorAttachments[1].pixelFormat = MTLPixelFormatR32Float;
             impl->cloudPipeline = [impl->device newRenderPipelineStateWithDescriptor:d
                                                                                error:&error];
             if (!impl->cloudPipeline) NSLog(@"Cloud pipeline error: %@", error);
+        }
+        id<MTLFunction> cloudResolveFrag = [library newFunctionWithName:@"fragmentCloudsResolve"];
+        if (cloudVert && cloudResolveFrag) {
+            MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
+            d.vertexFunction = cloudVert;
+            d.fragmentFunction = cloudResolveFrag;
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+            impl->cloudResolvePipeline = [impl->device newRenderPipelineStateWithDescriptor:d error:&error];
+            if (!impl->cloudResolvePipeline) NSLog(@"Cloud history pipeline error: %@", error);
         }
         id<MTLFunction> cloudCompFrag = [library newFunctionWithName:@"fragmentCloudComposite"];
         if (cloudVert && cloudCompFrag) {
@@ -1629,6 +1654,15 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
             };
             impl->cloudBaseNoise = make3D(nz.baseSize, nz.base);
             impl->cloudDetailNoise = make3D(nz.detailSize, nz.detail);
+            const NSUInteger n = static_cast<NSUInteger>(nz.weatherSize);
+            MTLTextureDescriptor* weather = [MTLTextureDescriptor
+                texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:n height:n mipmapped:NO];
+            weather.usage = MTLTextureUsageShaderRead;
+            impl->cloudWeatherNoise = [impl->device newTextureWithDescriptor:weather];
+            [impl->cloudWeatherNoise replaceRegion:MTLRegionMake2D(0, 0, n, n)
+                                       mipmapLevel:0
+                                         withBytes:nz.weather.data()
+                                       bytesPerRow:n * 4];
         }
     }
 
@@ -2930,6 +2964,146 @@ void MetalRenderer::setSkyTables(const float* transmittance, int tw, int th, con
     impl->physicalMultiScatter = uploadTextureHDR(mw, mh, 3, multiScatter);
 }
 
+// --- The volumetric clouds (shaders/metal/clouds.metal). What they are given comes from cloud_march_params.h, which
+// Vulkan reads too: only where the camera and the sun are is said here.
+
+static_assert(sizeof(CloudMarchParams) == sizeof(CloudUniforms), "the clouds' numbers, as the shader reads them");
+static_assert(offsetof(CloudMarchParams, flash) == offsetof(CloudUniforms, flash), "...in the same order");
+static_assert(sizeof(CloudShadowParams) == sizeof(LightUniforms) - offsetof(LightUniforms, cloudShadow),
+              "the clouds' shadow, the lights' last four");
+
+void MetalRenderer::setCloudMap(TextureHandle map, double originX, double originZ, float extent) {
+    auto* t = map.valid() ? impl->textures.get(map) : nullptr;
+    const bool on = t && *t && extent > 0.0f;
+    impl->cloudMapTexture = on ? *t : nil;
+    impl->cloudMap = cloudMapRect(on, originX, originZ, extent);
+}
+
+void MetalRenderer::resetTemporalHistory() {
+    impl->cloudHistory.valid = false;
+    impl->aoHistoryValid = false;
+}
+
+// At the end of the frame, not in setLights: the weather map can be handed over after the lights are.
+void MetalRenderer::Impl::writeCloudShadow() {
+    const CloudShadowParams s = cloudShadowParams(cloudParams, cloudMap, cloudsActive);
+    std::memcpy(&lightUniforms.cloudShadow, &s, sizeof(s));
+    std::memcpy(static_cast<char*>([lightBufferCurrent() contents]) + offsetof(LightUniforms, cloudShadow), &s, sizeof(s));
+}
+
+// March at half size (rgb the light the clouds add, a the share of the scene that shows through), blend that with last
+// frame's, and lay the result over the lit scene -- before the post computes, so SSR/bloom/DOF all see the clouded
+// scene. `keepHistory` is off with a headset's two eyes: there is one history, and each eye would read the other's.
+void MetalRenderer::Impl::drawClouds(int stepsOverride, const float* flash, bool keepHistory) {
+    const int halfW = std::max(framebufferWidth / 2, 1), halfH = std::max(framebufferHeight / 2, 1);
+    if (!cloudTexture || (int)cloudTexture.width != halfW || (int)cloudTexture.height != halfH) {
+        MTLTextureDescriptor* d = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:halfW height:halfH mipmapped:NO];
+        d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        d.storageMode = MTLStorageModePrivate;
+        cloudTexture = [device newTextureWithDescriptor:d];
+        for (auto& t : cloudHistTexture) t = [device newTextureWithDescriptor:d];
+        d.pixelFormat = MTLPixelFormatR32Float;
+        cloudDepthTexture = [device newTextureWithDescriptor:d];
+        cloudHistory.valid = false;   // (new pictures hold nothing to blend with)
+    }
+
+    const VolumetricCloudParams& cp = cloudParams;
+    const auto vec = [](simd_float3 v) { return Vec3(v.x, v.y, v.z); };
+    const GPULight& sun = lightUniforms.lights[0];
+    CloudView view;
+    // The camera's turn without its place: the view matrix with the translation left out
+    simd_float4x4 turn = cameraUniforms.view;
+    turn.columns[3] = simd_make_float4(0.0f, 0.0f, 0.0f, 1.0f);
+    const auto wide = [](const simd_float4x4& m) {
+        Mat4 out;
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 4; ++r) out.m[r][c] = m.columns[c][r];
+        return out;
+    };
+    view.clipFromOffset = wide(cameraUniforms.projection) * wide(turn);
+    view.eye = vec(cameraUniforms.cameraPosition);
+    view.sunDirection = vec(sun.direction);
+    view.sunColor = vec(sun.color);
+    view.sunIntensity = sun.intensity;
+    view.physicalSky = physicalOn ? &physicalFrame : nullptr;
+    // Ambient reaching cloud interiors: the sky palette's zenith/horizon
+    // mix, so the deck sits in the same light as the backdrop.
+    view.skyLight = vec((lightUniforms.skyZenith + lightUniforms.skyHorizon) * 0.5f);
+    // With the scattering sky on, redden the sun reaching the deck by the
+    // per-channel Rayleigh+Mie transmittance at cloud altitude (a cheap
+    // CPU air-mass integral) — sunset clouds go amber instead of staying
+    // noon-white — and let the ambient sag with it toward dusk.
+    if (skyActive) {
+        const SkyScatteringParams& sp = skyParams;
+        float h = std::max(0.5f * (cp.bottom + cp.top), 0.0f);
+        float sunY = std::max(lightUniforms.skySunDir.y, 0.03f);
+        float airMass = 1.0f / sunY;
+        float mieExt = sp.mieBeta * 1.11f * sp.turbidity;
+        float tauM = mieExt * sp.mieScaleHeight * std::exp(-h / sp.mieScaleHeight);
+        float rhoR = std::exp(-h / sp.rayleighScaleHeight);
+        const auto through = [&](double beta) {
+            return std::exp(-(beta * sp.rayleighScaleHeight * rhoR + tauM) * airMass);
+        };
+        const Vec3 t(through(sp.rayleighBeta.x), through(sp.rayleighBeta.y), through(sp.rayleighBeta.z));
+        view.sunColor = Vec3(view.sunColor.x * t.x, view.sunColor.y * t.y, view.sunColor.z * t.z);
+        view.skyLight = view.skyLight * (0.25 + 0.75 * (0.2126 * t.x + 0.7152 * t.y + 0.0722 * t.z));
+    }
+    view.preExposure = lightUniforms.preExposure;
+    view.time = cameraUniforms.windTime;
+    view.flash = flash;
+    view.map = cloudMap;
+    view.stepsOverride = stepsOverride;
+    view.keepHistory = keepHistory;
+    const CloudMarchParams cu = cloudMarchParams(cp, view, cloudHistory);
+
+    const auto fullscreen = [&](id<MTLTexture> target, id<MTLTexture> second, MTLLoadAction load,
+                                id<MTLRenderPipelineState> pipeline) {
+        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = target;
+        pass.colorAttachments[0].loadAction = load;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        if (second) {
+            pass.colorAttachments[1].texture = second;
+            pass.colorAttachments[1].loadAction = load;
+            pass.colorAttachments[1].storeAction = MTLStoreActionStore;
+        }
+        id<MTLRenderCommandEncoder> enc = [currentCommandBuffer renderCommandEncoderWithDescriptor:pass];
+        [enc setRenderPipelineState:pipeline];
+        return enc;
+    };
+
+    id<MTLRenderCommandEncoder> marchEnc =
+        fullscreen(cloudTexture, cloudDepthTexture, MTLLoadActionDontCare, cloudPipeline);
+    [marchEnc setFragmentTexture:depthTexture atIndex:0];
+    [marchEnc setFragmentTexture:cloudBaseNoise atIndex:1];
+    [marchEnc setFragmentTexture:cloudDetailNoise atIndex:2];
+    [marchEnc setFragmentTexture:(cloudMapTexture ?: cloudWeatherNoise) atIndex:3];
+    [marchEnc setFragmentBytes:&cu length:sizeof(cu) atIndex:0];
+    [marchEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [marchEnc endEncoding];
+
+    const int last = cloudHistCur;
+    cloudHistCur = 1 - last;
+    id<MTLRenderCommandEncoder> resolveEnc =
+        fullscreen(cloudHistTexture[cloudHistCur], nil, MTLLoadActionDontCare, cloudResolvePipeline);
+    [resolveEnc setFragmentTexture:cloudTexture atIndex:0];
+    [resolveEnc setFragmentTexture:cloudHistTexture[last] atIndex:1];
+    [resolveEnc setFragmentTexture:depthTexture atIndex:2];
+    [resolveEnc setFragmentTexture:cloudDepthTexture atIndex:3];
+    [resolveEnc setFragmentBytes:&cu length:sizeof(cu) atIndex:0];
+    [resolveEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [resolveEnc endEncoding];
+
+    id<MTLRenderCommandEncoder> compEnc =
+        fullscreen(sceneColorTexture, nil, MTLLoadActionLoad, cloudCompositePipeline);   // (keep the scene)
+    [compEnc setFragmentTexture:cloudHistTexture[cloudHistCur] atIndex:0];
+    [compEnc setFragmentTexture:depthTexture atIndex:1];
+    [compEnc setFragmentBytes:&cameraUniforms length:sizeof(CameraUniforms) atIndex:1];
+    [compEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [compEnc endEncoding];
+}
+
 bool MetalRenderer::measuredSceneLuminance(float& log2Units) const {
     const std::lock_guard<std::mutex> hold(impl->metered->lock);
     if (impl->metered->valid) log2Units = impl->metered->reading.meanLog2;
@@ -3879,6 +4053,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
         LightUniforms bakeLights = impl->lightUniforms;
         bakeLights.exposure *= bakeLights.preExposure;
         bakeLights.preExposure = 1.0f;
+        bakeLights.cloudShadow.w = 0.0f;   // (a cloud's shadow moves on: a probe that caught one would keep it)
         id<MTLBuffer> bakeLightBuffer = [impl->device newBufferWithBytes:&bakeLights
                                                                   length:sizeof(bakeLights)
                                                                  options:MTLResourceStorageModeShared];
@@ -3981,6 +4156,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                                                 : impl->defaultCubemap) atIndex:9];
                 [enc setFragmentTexture:impl->defaultVolume atIndex:15];   // (the physical sky's air: never on here)
                 [enc setFragmentTexture:impl->defaultVolume atIndex:16];
+                [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:17];   // (nor the clouds' shadow, which passes)
                 impl->bindGroundMaps(enc);
 
                 // Draw skybox (HDR equirect or procedural — see ADR-0016). Baking
@@ -4184,6 +4360,7 @@ void MetalRenderer::endFrame() {
     // cache key changed. Committed BEFORE the probe bake below, so a bake this
     // frame renders the new sky into the probes (FIFO queue order).
     impl->updateSkyResources();
+    impl->writeCloudShadow();
 
     // Bake reflection probes on first frame when draw calls exist. Not under the physical sky: its noon is some hundred
     // thousand times its night, and these are baked once, so they would soon mirror another hour's light. Surfaces
@@ -4512,6 +4689,7 @@ void MetalRenderer::endFrame() {
                                          atIndex:15];
         [impl->currentEncoder setFragmentTexture:(impl->physicalOn ? impl->physicalAirThrough : impl->defaultVolume)
                                          atIndex:16];
+        [impl->currentEncoder setFragmentTexture:(impl->cloudMapTexture ?: impl->defaultWhiteTexture) atIndex:17];
         [impl->currentEncoder setFragmentBytes:&litEnv length:sizeof(litEnv) atIndex:8];
         [impl->currentEncoder setFragmentTexture:pre atIndex:8];
         [impl->currentEncoder setFragmentTexture:irr atIndex:9];
@@ -5047,13 +5225,9 @@ void MetalRenderer::endFrame() {
     }
 
     // --- Volumetric clouds (cinematic-sky) ---
-    // Half-res march into cloudTexture (depth-occluded, premultiplied overlay:
-    // rgb = in-scattered light, a = transmittance), then a full-res bilateral
-    // composite onto the HDR scene with One + SourceAlpha blending — before the
-    // post computes, so SSR/bloom/DOF all see the clouded scene. Sky pixels get
-    // the same overlay again inside fragmentComposite (which re-derives them).
-    // Both passes vanish entirely when a level doesn't opt in.
-    bool cloudsOn = impl->cloudsActive && impl->cloudPipeline &&
+    // Impl::drawClouds: the march, its history and the composite. All of it
+    // vanishes when a level doesn't opt in.
+    bool cloudsOn = impl->cloudsActive && impl->cloudPipeline && impl->cloudResolvePipeline &&
                     impl->cloudCompositePipeline && impl->sceneColorTexture &&
                     impl->cloudBaseNoise && impl->cloudDetailNoise;
     // Say it ONCE, with the reason. The volumetric slab has five independent
@@ -5074,103 +5248,7 @@ void MetalRenderer::endFrame() {
         }
     }
     if (cloudsOn) {
-        int halfW = std::max(impl->framebufferWidth / 2, 1);
-        int halfH = std::max(impl->framebufferHeight / 2, 1);
-        if (!impl->cloudTexture || (int)impl->cloudTexture.width != halfW ||
-            (int)impl->cloudTexture.height != halfH) {
-            MTLTextureDescriptor* d = [MTLTextureDescriptor
-                texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
-                                             width:halfW height:halfH mipmapped:NO];
-            d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-            d.storageMode = MTLStorageModePrivate;
-            impl->cloudTexture = [impl->device newTextureWithDescriptor:d];
-        }
-
-        const VolumetricCloudParams& cp = impl->cloudParams;
-        const GPULight& sun = impl->lightUniforms.lights[0];
-        CloudUniforms cu;
-        cu.invViewProjection = impl->cameraUniforms.invViewProjection;
-        simd_float3 camP = impl->cameraUniforms.cameraPosition;
-        cu.cameraPosition = simd_make_float4(camP.x, camP.y, camP.z, 0.0f);
-        cu.sunDirection = simd_make_float4(sun.direction.x, sun.direction.y,
-                                           sun.direction.z, 0.0f);
-        cu.sunColor = simd_make_float4(sun.color.x, sun.color.y, sun.color.z,
-                                       sun.intensity);
-        // Ambient reaching cloud interiors: the sky palette's zenith/horizon
-        // mix, so the deck sits in the same light as the backdrop.
-        simd_float3 amb = (impl->lightUniforms.skyZenith +
-                           impl->lightUniforms.skyHorizon) * 0.5f * cp.ambient;
-        // With the scattering sky on, redden the sun reaching the deck by the
-        // per-channel Rayleigh+Mie transmittance at cloud altitude (a cheap
-        // CPU air-mass integral) — sunset clouds go amber instead of staying
-        // noon-white — and let the ambient sag with it toward dusk.
-        if (impl->skyActive) {
-            const SkyScatteringParams& sp = impl->skyParams;
-            float h = std::max(0.5f * (cp.bottom + cp.top), 0.0f);
-            float sunY = std::max(impl->lightUniforms.skySunDir.y, 0.03f);
-            float airMass = 1.0f / sunY;
-            float mieExt = sp.mieBeta * 1.11f * sp.turbidity;
-            float tauM = mieExt * sp.mieScaleHeight *
-                         std::exp(-h / sp.mieScaleHeight);
-            float rhoR = std::exp(-h / sp.rayleighScaleHeight);
-            simd_float3 t;
-            t.x = std::exp(-(sp.rayleighBeta.x * sp.rayleighScaleHeight * rhoR + tauM) * airMass);
-            t.y = std::exp(-(sp.rayleighBeta.y * sp.rayleighScaleHeight * rhoR + tauM) * airMass);
-            t.z = std::exp(-(sp.rayleighBeta.z * sp.rayleighScaleHeight * rhoR + tauM) * airMass);
-            cu.sunColor.x *= t.x;
-            cu.sunColor.y *= t.y;
-            cu.sunColor.z *= t.z;
-            float lumT = 0.2126f * t.x + 0.7152f * t.y + 0.0722f * t.z;
-            amb = amb * (0.25f + 0.75f * lumT);
-        }
-        // Under the physical sky the deck has its own sun, seen from its own height: after sunset at the street it is
-        // still lit, through the long reddening air (ADR-0369)
-        if (impl->physicalOn) {
-            const Vec3 d = normalize(impl->physicalFrame.cloudLightDir);
-            const Vec3 c = impl->physicalFrame.cloudLightColor;
-            cu.sunDirection = simd_make_float4(static_cast<float>(d.x), static_cast<float>(d.y), static_cast<float>(d.z), 0.0f);
-            cu.sunColor = simd_make_float4(static_cast<float>(c.x), static_cast<float>(c.y), static_cast<float>(c.z), 1.0f);
-        }
-        cu.sunColor.w *= impl->lightUniforms.preExposure;   // (into the picture as the scene is: ADR-0366)
-        amb = amb * impl->lightUniforms.preExposure;
-        cu.skyAmbient = simd_make_float4(amb.x, amb.y, amb.z,
-                                         impl->cameraUniforms.windTime);
-        cu.planetCenter = simd_make_float4(0, 0, 0, 0);
-        cu.layer = simd_make_float4(cp.bottom, cp.top, 0.0f, 0.0f);  // SLAB mode
-        int steps = cloudStepsOverride > 0 ? cloudStepsOverride : cp.steps;
-        cu.params = simd_make_float4(cp.coverage, cp.density, cp.noiseScale, cp.wind);
-        cu.march = simd_make_float4((float)std::max(steps, 2),
-                                    (float)std::max(cp.lightSteps, 1),
-                                    cp.phaseG, cp.farDistance);
-        cu.detail = simd_make_float4(cp.detailStrength, 0.0f, 0.0f, 0.0f);
-
-        MTLRenderPassDescriptor* marchPass = [MTLRenderPassDescriptor renderPassDescriptor];
-        marchPass.colorAttachments[0].texture = impl->cloudTexture;
-        marchPass.colorAttachments[0].loadAction = MTLLoadActionDontCare;   // fullscreen
-        marchPass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTLRenderCommandEncoder> marchEnc =
-            [impl->currentCommandBuffer renderCommandEncoderWithDescriptor:marchPass];
-        [marchEnc setRenderPipelineState:impl->cloudPipeline];
-        [marchEnc setFragmentTexture:impl->depthTexture atIndex:0];
-        [marchEnc setFragmentTexture:impl->cloudBaseNoise atIndex:1];
-        [marchEnc setFragmentTexture:impl->cloudDetailNoise atIndex:2];
-        [marchEnc setFragmentBytes:&cu length:sizeof(cu) atIndex:0];
-        [marchEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        [marchEnc endEncoding];
-
-        MTLRenderPassDescriptor* compPass = [MTLRenderPassDescriptor renderPassDescriptor];
-        compPass.colorAttachments[0].texture = impl->sceneColorTexture;
-        compPass.colorAttachments[0].loadAction = MTLLoadActionLoad;    // keep the scene
-        compPass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTLRenderCommandEncoder> compEnc =
-            [impl->currentCommandBuffer renderCommandEncoderWithDescriptor:compPass];
-        [compEnc setRenderPipelineState:impl->cloudCompositePipeline];
-        [compEnc setFragmentTexture:impl->cloudTexture atIndex:0];
-        [compEnc setFragmentTexture:impl->depthTexture atIndex:1];
-        [compEnc setFragmentBytes:&impl->cameraUniforms
-                           length:sizeof(CameraUniforms) atIndex:1];
-        [compEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        [compEnc endEncoding];
+        impl->drawClouds(cloudStepsOverride, lightningFlash, xrViewsToRender <= 1);
     }
 
     // How bright the scene came out, for the exposure to follow (not a debug view's false colours)

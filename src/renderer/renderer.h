@@ -1019,7 +1019,8 @@ public:
                               int /*mw*/, int /*mh*/) {}
     // THE WEATHER MAP (ADR-0386, engine/sky/cloud_map.h): an RGBA8 texture -- footprint, type, the cell's height --
     // over the square [originX, originX + extent) x [originZ, ...) of the AIR (the world plus the clouds' drift).
-    // The march places its clouds by it. An invalid handle: the noise places them, as before. No-op by default.
+    // The march places its clouds by it, and the ground's cloud shadows (ADR-0387) come from it. An invalid handle: the
+    // noise places them, as before, and they cast none. No-op by default (WebGPU); Vulkan and Metal take it.
     virtual void setCloudMap(TextureHandle /*map*/, double /*originX*/, double /*originZ*/, float /*extent*/) {}
     virtual void setTerrainHorizon(TextureHandle /*map*/, float /*originX*/,
                                    float /*originZ*/, float /*extent*/,

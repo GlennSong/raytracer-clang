@@ -10,10 +10,12 @@ on:
     branches-ignore: [gh-pages]
     paths:
       - "shaders/metal/**"
-      - "shaders/vulkan/sea_waves.glsl"   # (Metal loads these four as well: shaders/metal/glsl_shared.metal)
+      - "shaders/vulkan/sea_waves.glsl"   # (Metal loads these five as well: shaders/metal/glsl_shared.metal)
       - "shaders/vulkan/sea_caps.glsl"
       - "shaders/vulkan/atmosphere_common.glsl"
       - "shaders/vulkan/sky_common.glsl"
+      - "shaders/vulkan/clouds_march.glsl"
+      - "src/renderer/cloud_march_params.h"
       - "src/renderer/luminance_meter.h"
       - "src/renderer/physical_sky_params.h"
       - "src/renderer/metal/**"

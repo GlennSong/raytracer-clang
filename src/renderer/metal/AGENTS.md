@@ -107,9 +107,14 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   is GreaterEqual because the far sea is held on the far plane, where the cleared depth is also 0. The sea's three maps
   sit in the material's occlusion, metallic-roughness and emissive slots; the vertex stage reads them as well (vertex
   textures 0 to 2) to lift the waves. `DrawUniforms::sea*` say where they lie. Reflection probes do not draw water.
-- **Four Vulkan files are Metal's too:** `sea_waves.glsl`, `sea_caps.glsl`, `atmosphere_common.glsl` and
-  `sky_common.glsl` are in the module list as they are, after `glsl_shared.metal`. Do not copy a function out of them;
-  the CPU's swimmer reads the sea's text as well.
+- **Five Vulkan files are Metal's too:** `sea_waves.glsl`, `sea_caps.glsl`, `atmosphere_common.glsl`,
+  `sky_common.glsl` and `clouds_march.glsl` are in the module list as they are, after `glsl_shared.metal`. Do not copy a
+  function out of them; the CPU's swimmer reads the sea's text as well.
+- **The clouds** (`Impl::drawClouds`): `clouds_open.metal` opens a struct, `clouds_march.glsl` fills it and the first line
+  of `clouds.metal` closes it, so the three stay together and in that order. Their numbers come from
+  `../cloud_march_params.h`, which Vulkan reads too. The weather map (`setCloudMap`) can arrive after `setLights`, so
+  their shadow on the ground is written into the lights at the top of `endFrame`; every lit fragment stage reads the map
+  at texture 17, so an encoder that draws with one binds it, or `defaultWhiteTexture`.
 - **The physical sky** (`physicalOn`, ADR-0367): `drawPhysicalSky` once a frame and `drawPhysicalAir` once a view, before
   the main pass. Every lit fragment stage names the air's two volumes (textures 15 and 16), so an encoder that draws
   with one binds them, or `defaultVolume`. `EnvUniforms.skyModel` and `LightUniforms.skyModel` are 2 while it is on.

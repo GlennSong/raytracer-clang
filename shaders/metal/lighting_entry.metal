@@ -270,6 +270,7 @@ fragment GBufferOut fragmentMain(
     texturecube<float> irradianceEnv [[texture(9)]],
     texture3d<float> airLight [[texture(15)]],
     texture3d<float> airThrough [[texture(16)]],
+    texture2d<float> cloudMap [[texture(17)]],
     constant GroundUniforms& ground [[buffer(10)]],
     texture2d<float> groundNormalMap [[texture(12)]],
     texture2d<float> groundCoverMap [[texture(13)]],
@@ -301,7 +302,7 @@ fragment GBufferOut fragmentMain(
                         shadowMap, cubemapArray, brdfLUT,
                         albedoMap, metalRoughMap, normalMap, aoMap,
                         emissiveMap, prefilteredEnv, irradianceEnv,
-                        airLight, airThrough,
+                        airLight, airThrough, cloudMap,
                         shadowSampler, envSampler, texSampler);
 }
 
@@ -330,6 +331,7 @@ fragment GBufferOut fragmentMainInstanced(
     texturecube<float> irradianceEnv [[texture(9)]],
     texture3d<float> airLight [[texture(15)]],
     texture3d<float> airThrough [[texture(16)]],
+    texture2d<float> cloudMap [[texture(17)]],
     sampler shadowSampler [[sampler(0)]],
     sampler envSampler [[sampler(1)]],
     sampler texSampler [[sampler(2)]]
@@ -349,7 +351,7 @@ fragment GBufferOut fragmentMainInstanced(
                         shadowMap, cubemapArray, brdfLUT,
                         albedoMap, metalRoughMap, normalMap, aoMap,
                         emissiveMap, prefilteredEnv, irradianceEnv,
-                        airLight, airThrough,
+                        airLight, airThrough, cloudMap,
                         shadowSampler, envSampler, texSampler);
 }
 
@@ -418,6 +420,7 @@ fragment GBufferOut fragmentMainInstancedFoliage(
     texturecube<float> irradianceEnv [[texture(9)]],
     texture3d<float> airLight [[texture(15)]],
     texture3d<float> airThrough [[texture(16)]],
+    texture2d<float> cloudMap [[texture(17)]],
     sampler shadowSampler [[sampler(0)]],
     sampler envSampler [[sampler(1)]],
     sampler texSampler [[sampler(2)]]
@@ -437,6 +440,6 @@ fragment GBufferOut fragmentMainInstancedFoliage(
                         shadowMap, cubemapArray, brdfLUT,
                         albedoMap, metalRoughMap, normalMap, aoMap,
                         emissiveMap, prefilteredEnv, irradianceEnv,
-                        airLight, airThrough,
+                        airLight, airThrough, cloudMap,
                         shadowSampler, envSampler, texSampler);
 }

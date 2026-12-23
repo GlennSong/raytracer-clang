@@ -86,6 +86,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          texturecube<float> irradianceEnv,
                          texture3d<float> airLight,
                          texture3d<float> airThrough,
+                         texture2d<float> cloudMap,
                          sampler shadowSampler,
                          sampler envSampler,
                          sampler texSampler) {
@@ -415,6 +416,12 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     const bool physical = env.mode == 0 && skyIsPhysical(lightData);
     float3 directShadow  = mix(float3(1.0), physical ? float3(0.0) : shadowData.shadowTint,
                                (1.0 - sunV) * shadowData.shadowStrength);
+    // ...and the clouds take their share of the sun on the ground under them (ADR-0387: sky_common.glsl). Of the sun
+    // alone: the sky's light still comes from the whole dome.
+    if (lightData.lightCount > 0)
+        directShadow *= cloudShadowOn(sampler2D{cloudMap}, lightData.cloudShadow, lightData.cloudShadow2,
+                                      lightData.cloudTypeBase, lightData.cloudTypeMid, geom.worldPosition,
+                                      normalize(lightData.lights[0].direction));
     float3 ambientShadow = physical ? float3(1.0)
                                     : mix(float3(1.0), shadowData.shadowTint, (1.0 - sunV) * shadowData.ambientStrength);
 
