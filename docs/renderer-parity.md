@@ -353,6 +353,9 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   row, LOD bands, grass and clutter, foliage lighting and cuts, leaf shadows, the weather's wind, signals, emission
   following paint, vehicle finishes, ambient occlusion fading with distance. Nobody has looked at any of it on a Mac,
   so every row it touched is 🟡.
+- **2026-12-23, later (GitHub's Mac runner, run 51323047863):** the above compiles, renderer and shaders both, and the
+  tests fail in the same 13 cases as before it. Not drawn yet. The renderer from before it did draw there
+  (`metal-frames.yml`, run 51315555285): `prefab_street` came out at mean brightness 68 at noon and 69 at 22:00.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray
