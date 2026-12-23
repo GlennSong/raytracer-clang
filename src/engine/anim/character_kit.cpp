@@ -161,6 +161,25 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
         }
     }
     lua_pop(L, 1);
+    lua_getfield(L, -1, "player");   // player = { body = "adult", top = "long", ..., colours = { skin = { r, g, b } } }
+    if (lua_istable(L, -1)) {
+        kit.player.body = str("body", "adult");
+        kit.player.top = str("top", "");
+        kit.player.bottom = str("bottom", "");
+        kit.player.hair = str("hair", "");
+        kit.player.shoe = str("shoe", "");
+        lua_getfield(L, -1, "colours");
+        if (lua_istable(L, -1)) {
+            lua_pushnil(L);
+            while (lua_next(L, -2)) {
+                Vec3 c;
+                if (lua_type(L, -2) == LUA_TSTRING && colourAt(L, -1, c)) kit.player.colour[lua_tostring(L, -2)] = c;
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
     lua_getfield(L, -1, "hair_palette");
     kit.hairPalette = stringMap(L, -1);
     lua_pop(L, 1);
@@ -260,6 +279,22 @@ CharacterKit loadCharacterKit(const std::string& name) {
     }
     LOG_WARN << "[characters] no kit '" << name << "' under assets/characters";
     return {};
+}
+
+const CharacterKit& peopleKit() {
+    static const CharacterKit kit = loadCharacterKit("lowpoly");
+    return kit;
+}
+
+Real standingHeight(const CharacterKit& kit, const std::string& body) {
+    std::map<std::string, CharacterKit::Body>::const_iterator b = kit.bodies.find(body);
+    if (b == kit.bodies.end()) return 1.8;
+    const Skeleton& sk = b->second.model.skeleton;
+    const std::vector<Mat4> bind = skinningMatrices(sk, worldJointMatrices(sk, Pose::bind(sk)));
+    Real top = 0;
+    for (const SkinnedMesh& m : kitPersonMeshes(kit, dealKitPerson(kit, body, 17u)))
+        for (const Vertex& v : skinMesh(m, bind).vertices) top = std::max(top, v.position.y);
+    return top > 0 ? top : Real(1.8);
 }
 
 KitPerson dealKitPerson(const CharacterKit& kit, const std::string& body, uint64_t seed) {

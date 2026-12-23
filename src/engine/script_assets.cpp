@@ -3,6 +3,9 @@
 #include "asset_root.h"
 #include "../log.h"
 
+#include <string>
+#include <set>
+#include <mutex>
 #include <fstream>
 #include <sstream>
 
@@ -83,7 +86,11 @@ ScriptModuleSource makeModuleSource(const std::string& levelDir,
         // Which candidate won depends on the working directory, so say it once —
         // a module resolving differently under the test binary than under the app
         // is otherwise invisible.
-        LOG_INFO << "require '" << name << "' -> " << resolvedPath;
+        // (once: a facade kit's pieces require the same module thousands of times over one city)
+        static std::mutex m;
+        static std::set<std::string> told;
+        const std::lock_guard<std::mutex> lock(m);
+        if (told.insert(resolvedPath).second) LOG_INFO << "require '" << name << "' -> " << resolvedPath;
         if (touched != nullptr) touched->push_back(resolvedPath);
         return true;
     };

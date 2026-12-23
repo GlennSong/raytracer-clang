@@ -186,6 +186,28 @@ TEST_CASE(polygon_inset_shrinks_area) {
     CHECK(inset(sq, 11.0).empty());
 }
 
+// A box is kept whole where the ring holds it, and otherwise cut to its largest part inside (a park's lawn on a lot with a
+// slanted corner: its bounding box reaches out over the street, and people stood there).
+TEST_CASE(a_box_is_cut_to_the_part_inside_its_ring) {
+    OBB2 box;
+    box.center = Vec2(10, 10);
+    box.half[0] = 8;
+    box.half[1] = 6;
+    const Poly2 square = {{0, 0}, {20, 0}, {20, 20}, {0, 20}};
+    const OBB2 whole = boxInside(square, box, 1.0);
+    CHECK(whole.half[0] == box.half[0] && whole.half[1] == box.half[1] && whole.center.x == 10 && whole.center.y == 10);
+    // one corner cut off, and a ring that is an L
+    for (const Poly2& ring : {Poly2{{0, 0}, {20, 0}, {20, 6}, {6, 20}, {0, 20}}, Poly2{{0, 0}, {20, 0}, {20, 9}, {9, 9}, {9, 20}, {0, 20}}}) {
+        const OBB2 in = boxInside(ring, box, 1.0);
+        CHECK(in.half[0] > 1.5 && in.half[1] > 1.5);
+        for (int k = 0; k < 400; ++k) {
+            const Real u = Real(k % 20) / 9.5 - 1, v = Real(k / 20) / 9.5 - 1;
+            CHECK(pointInPolygon(ring, in.center + in.axis[0] * (in.half[0] * u) + in.axis[1] * (in.half[1] * v)));
+        }
+    }
+    CHECK(boxInside({{40, 40}, {50, 40}, {50, 50}}, box, 1.0).half[0] == 0);   // nowhere near it
+}
+
 TEST_CASE(polygon_split_by_line) {
     Poly2 sq = square(10);
     Poly2 left, right;

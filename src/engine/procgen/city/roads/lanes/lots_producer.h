@@ -48,6 +48,7 @@ struct LotsCityInputs {
     // The drawn road decks: the earthwork field is pinned to them (lanesEarthworkField), so the lots grow
     // on the ground the terrain will show -- the streets setting it, not natural ground under a skirt.
     RoadDeckField deck;
+    std::function<bool(Real, Real, Real*)> sidewalkTop;   // the drawn sidewalk's top (lanesSidewalkTop)
     std::vector<RailTrack> rails;   // the rail lines (none: no track) -- buildings stand clear of them (lanesTrackKeepOut)
 };
 

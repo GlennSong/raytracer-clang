@@ -171,10 +171,8 @@ void stairStorey(CoreMeshes& out, RenderMesh* col, const CoreStair& st, Real y0,
     if (landing) {
         deckQuad(out.floor, col, s, 0, 0, W, Ld, yTop, true, floorCol);
         deckQuad(out.drywall, nullptr, s, 0, 0, W, Ld, yTop - kSlab, false, paint);
-        // The landing's inner edge over flight A's half: the slab's cut face
-        // (flight B's top riser and the spine wall's end cap already stand
-        // on the rest of that line).
-        const Vec3 a = s.at(0, Ld, yTop), b = s.at(fw, Ld, yTop);
+        // The landing's inner edge, the slab's cut face, the whole way across.
+        const Vec3 a = s.at(0, Ld, yTop), b = s.at(W, Ld, yTop);
         const Vec2 nv = s.frame.v;
         wallQuad(out.drywall, col, Vec3(a.x, 0, a.z), Vec3(b.x, 0, b.z), yTop - kSlab, yTop,
                  Vec3(nv.x, 0, nv.y), paint);
@@ -206,6 +204,17 @@ void stairStorey(CoreMeshes& out, RenderMesh* col, const CoreStair& st, Real y0,
             deckQuad(out.stair, col, s, uA, lo, uB, hi, yt, true, stairCol);
             const Vec3 ra = s.at(uA, v0, 0), rb = s.at(uB, v0, 0);
             wallQuad(out.stair, col, ra, rb, yt - riser, yt, Vec3(nRise.x, 0, nRise.y), stairCol);
+        }
+        // The SIDE toward the spine, where the spine wall does not stand (its first and last steps): from the soffit
+        // to the tread, so nobody looks in under a step from the landing (Glenn, 2026-12-22).
+        const Real uIn = uA < 1e-9 ? uB : uA;
+        const Vec2 nu = s.frame.u * (uA < 1e-9 ? 1.0 : -1.0);
+        for (int j = 0; j < nR; ++j) {
+            if (j >= 2 && j < nR - 2) continue;
+            const Real v0 = vFoot + dir * st.tread * j, v1 = vFoot + dir * st.tread * (j + 1);
+            const Real yt = yb + riser * (j + 1), k = (h * 0.5 - riser) / nR;
+            MeshBuilder::emitQuad(out.stair, s.at(uIn, v0, yb + k * j), s.at(uIn, v1, yb + k * (j + 1)), s.at(uIn, v1, yt),
+                                  s.at(uIn, v0, yt), Vec3(nu.x, 0, nu.y), stairCol);
         }
         // Soffit: the sloped underside from the foot line at the deck to
         // under the last tread, facing down and back.
@@ -247,6 +256,10 @@ void stairStorey(CoreMeshes& out, RenderMesh* col, const CoreStair& st, Real y0,
         const Vec2 nv = s.frame.v;
         wallQuad(out.drywall, col, a0, b0, y0, y0 + h, Vec3(-nv.x, 0, -nv.y), paint);
         wallQuad(out.drywall, col, a1, b1, y0, y0 + h, Vec3(nv.x, 0, nv.y), paint);
+        // Its top and foot: a storey of another height has a spine of another length, and the longer one's end showed
+        // the inside of the wall.
+        deckQuad(out.drywall, nullptr, s, uS0, vS0, uS1, vS1, y0 + h, true, paint);
+        deckQuad(out.drywall, nullptr, s, uS0, vS0, uS1, vS1, y0, false, paint);
     }
 }
 }  // namespace
@@ -344,7 +357,8 @@ void emitCoreBulkhead(CoreMeshes& out, RenderMesh* colliderOut, const CorePlan& 
                       const BuildingParams& params, bool walls) {
     if (!core.valid) return;
     const Vec3 paint = interiorPaintFor(params);
-    const Vec3 shellCol = params.trimColor * 0.85;   // the crown's old access box wore this
+    // (the crown's old access box wore the trim; a kit building's stair head is its own walls carried up)
+    const Vec3 shellCol = params.facadeKit != 0 ? params.wallColor : params.trimColor * 0.85;
     const Real floorTone = 0.85 + 0.45 * (((params.seed >> 4) & 0xffu) / 255.0);
     const Vec3 floorCol = floorFinishFor(params).albedo * floorTone;
     const Vec3 stairCol = stairFinishFor(params).albedo * floorTone;
@@ -365,7 +379,11 @@ void emitCoreBulkhead(CoreMeshes& out, RenderMesh* colliderOut, const CorePlan& 
             if (blockHasStair(core, bi)) coreRing(out.shell, nullptr, core, bi, deckY, h, shellCol, /*hoistwayDoors=*/false);
         for (const CoreStair& st : core.stairs) shaftWalls(out, nullptr, core, st.shaft, deckY, h, paint, paint);
         for (std::size_t bi = 0; bi < blocks.size(); ++bi)
-            if (blockHasStair(core, bi)) MeshBuilder::emitPlanPrism(out.shell, lidOf(bi), {}, deckY + h, deckY + h + 0.15, shellCol * 0.8);
+            if (blockHasStair(core, bi)) {
+                MeshBuilder::emitPlanPrism(out.shell, lidOf(bi), {}, deckY + h, deckY + h + 0.15, shellCol * 0.8, kFacesAll & ~kFaceTop);
+                // (its top is roofing, like the deck's: on a brick building the lid was a brick floor in the sky)
+                MeshBuilder::emitPlanPrism(out.lid, lidOf(bi), {}, deckY + h, deckY + h + 0.15, roofDeckColour(params), kFaceTop);
+            }
         return;
     }
     CoreMeshes scratch;

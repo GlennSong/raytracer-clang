@@ -1,5 +1,6 @@
 #include <cstdlib>
 #include "architect.h"
+#include "facade_kit.h"
 #include "../../../proc_rng.h"
 #include "building_uses.h"
 #include "cells.h"   // mallComplex: mallCells
@@ -389,7 +390,7 @@ void recipeIndustrialOffice(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
 // painted/stucco/brick, gable or hip roof.
 void recipeYardHouse(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     BuildingParams& p = out.params;
-    p.floors = rng.between(1, 2);
+    p.floors = rng.between(0, 1);   // (storeys above the ground one)
     p.groundRetail = false;
     p.baseCourse = true;
     const Real r2 = rng.next();
@@ -1196,7 +1197,7 @@ void recipeOfficePark(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
 // The MODERN house: flat roof, big glass, crisp white/grey render.
 void recipeModernHouse(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     BuildingParams& p = out.params;
-    p.floors = rng.between(1, 2);
+    p.floors = rng.between(0, 1);
     p.groundRetail = false;
     dress(p, FacadeStyle::Painted, rng);
     p.wallColor = lerp(Vec3(0.88, 0.88, 0.86), Vec3(0.62, 0.63, 0.64),
@@ -1217,7 +1218,7 @@ void recipeModernHouse(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
 // The BUNGALOW: one storey of painted siding under a gable, with a porch.
 void recipeBungalow(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     BuildingParams& p = out.params;
-    p.floors = 1;
+    p.floors = 0;
     p.groundRetail = false;
     dress(p, FacadeStyle::Wood, rng);
     p.porch = true;
@@ -1232,7 +1233,7 @@ void recipeBungalow(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
 // The CRAFTSMAN house: two storeys of siding, a full porch, a chimney.
 void recipeCraftsman(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     BuildingParams& p = out.params;
-    p.floors = 2;
+    p.floors = 1;
     p.groundRetail = false;
     dress(p, FacadeStyle::Wood, rng);
     p.porch = true;
@@ -1247,7 +1248,7 @@ void recipeCraftsman(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
 // The COTTAGE: small, steep-roofed, chimney smoke implied.
 void recipeCottage(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     BuildingParams& p = out.params;
-    p.floors = rng.between(1, 2);
+    p.floors = rng.between(0, 1);
     p.groundRetail = false;
     dress(p, rng.next() < 0.5 ? FacadeStyle::Painted : FacadeStyle::Stucco, rng);
     p.chimney = true;
@@ -1263,7 +1264,7 @@ void recipeCottage(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
 // The VILLA: a generous stucco house — hip roof, quoins, arched windows.
 void recipeVilla(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     BuildingParams& p = out.params;
-    p.floors = 2;
+    p.floors = 1;
     p.groundRetail = false;
     dress(p, rng.next() < 0.6 ? FacadeStyle::Stucco : FacadeStyle::Sandstone,
           rng);
@@ -1284,7 +1285,7 @@ void recipeVilla(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
 // roller door painted on its side wall, into the living room).
 void recipeRanchHouse(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     BuildingParams& p = out.params;
-    p.floors = 1;
+    p.floors = 0;
     p.groundRetail = false;
     dress(p, rng.next() < 0.6 ? FacadeStyle::Wood : FacadeStyle::Painted, rng);
     out.garageShare = 1.0;
@@ -1319,6 +1320,35 @@ void recipeCornellHouse(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     out.yardHalfDMax = 9.6;    // deep: three rooms in a row
     out.placeType = "office";
     out.name = "cornell_house";
+}
+
+// The BRICK LOFT (facade_kits.lua `brick_iron_loft`): a corner warehouse of about 1900 -- a cast-iron shopfront, broad
+// brick piers with one wide arched window between each pair, a bracketed cornice; posts, beams and bare brick inside.
+// Its bays, crown and frame are the kit's Lua pieces. A debug building until Glenn has looked at it: placed only by a
+// level's recipe, never rolled (building_uses.lua `debug = true`).
+void recipeBrickLoft(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
+    BuildingParams& p = out.params;
+    p.floors = 5;
+    p.groundRetail = true;
+    dress(p, FacadeStyle::Brick, rng);
+    p.wallColor = Vec3(0.33, 0.150, 0.105);
+    p.trimColor = Vec3(0.60, 0.55, 0.47);
+    p.floorHeight = 3.9;
+    p.groundHeight = 4.8;
+    p.bayWidth = 4.2;
+    p.windowInset = 0.24;
+    p.window.head = OpeningStyle::Head::Segmental;
+    p.window.archRise = 0.13;
+    p.window.hood = OpeningStyle::Hood::None;
+    p.quoins = false;
+    p.stringCourse = false;
+    p.baseCourse = false;
+    p.awning = false;
+    p.windowGroup = 1;
+    p.verticals = false;
+    p.retailStreetOnly = false;
+    out.placeType = "home";
+    out.name = "brick_loft";
 }
 
 // The GARDEN condo: a low balconied walk-up on planted grounds.
@@ -1724,7 +1754,7 @@ void recipeRowhouses(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
 // The DUPLEX: a wider two-family house on its yard — two awninged bays.
 void recipeDuplex(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     BuildingParams& p = out.params;
-    p.floors = 2;
+    p.floors = 1;
     p.groundRetail = false;
     p.baseCourse = true;
     dress(p, rng.next() < 0.5 ? FacadeStyle::Painted : FacadeStyle::Stucco, rng);
@@ -1846,6 +1876,7 @@ const NamedRecipe kRecipeRegistry[] = {
     {"mixed_use", recipeMixedUse},
     {"high_school", recipeHighSchool},
     {"cornell_house", recipeCornellHouse},
+    {"brick_loft", recipeBrickLoft},
 };
 constexpr int kRecipeRegistryCount =
     static_cast<int>(sizeof(kRecipeRegistry) / sizeof(kRecipeRegistry[0]));
@@ -2420,6 +2451,8 @@ BuildingParams architectRowUnit(uint32_t seed, int floors) {
         p.roofStyle = BuildingParams::RoofStyle::Gable;
         p.roofPitch = rng.in(0.35, 0.55);
     }
+    p.facadeKit = facadeKitFor("rowhouses");
+    dressInKit(p);
     return p;
 }
 

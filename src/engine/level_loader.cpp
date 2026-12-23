@@ -55,7 +55,9 @@
 #include "procgen/city/trades.h"     // one place per shop unit, of its trade (storefronts stage 1)
 #include "procgen/city/shop_signs.h"  // ...its name on its fascia (stage 2)
 #include "procgen/city/shape_grammar.h"   // shopFrontsOf
-#include "procgen/city/building_collider.h"  // prism + door notches (ADR-0080)
+#include "procgen/city/building_collider.h"
+#include "procgen/city/building_uses.h"
+#include "procgen/city/tree_room.h"  // prism + door notches (ADR-0080)
 #include "procgen/city/core_plan.h"          // coreReachesRoof / coreRoofHoles (the roof exit)
 #include "procgen/city/building_records.h"   // CityBuildings runtime records (ADR-0080)
 #include "procgen/city/roads/road_entity.h"
@@ -375,15 +377,11 @@ static Collider buildCollider(const std::string& shape, const json& sizeJ,
     return c;
 }
 
-// THE STREET TREES' HEIGHTS (real_tree.h): each street species at its own street height.
+// HOW TALL A STREET TREE MAY STAND, by kind: the room under a deck or a track its pit must have
 static double streetTreeHeight(engine::StreetSpecies sp) {
     switch (sp) {
         case engine::StreetSpecies::RoyalPalm: return 15.0;
         case engine::StreetSpecies::CoconutPalm: return 12.0;
-        case engine::StreetSpecies::Monkeypod: return 11.0;
-        case engine::StreetSpecies::Poinciana: return 8.5;
-        case engine::StreetSpecies::Jacaranda: return 9.5;
-        case engine::StreetSpecies::Plumeria: return 5.5;
         default: return 9.0;
     }
 }
@@ -661,6 +659,7 @@ struct LanesPublished {
     // was only ever filled from a lattice net's look, so on a lane-built city it stayed 0
     // and both passes silently did nothing.
     double pavedSidewalk = 0.0;
+    std::function<bool(Real, Real, Real*)> sidewalkTop;   // the drawn sidewalk's top (lanesSidewalkTop)
     double sidewalk = 4.0;                 // the citysim sidewalk, read before entities load
     std::vector<engine::Poly2> blocks;     // the lab's city blocks: the pavement's holes, inset by the sidewalk
     std::vector<std::vector<engine::Vec2>> water;   // rivers and lakes the blocks stand back from (ADR-0104)
@@ -2226,6 +2225,8 @@ static std::vector<RecipeTreePart> recipeTreeParts(const std::vector<RecipeTreeL
 struct CityRecipeKit {
     std::vector<RecipeTreePart> parts;
     double height = 9.0;
+    engine::TreeReach reach;   // how far it grows each way (tree_room.h)
+    double trunkRadius = 0.1;  // at a walker's height: its collider's
     bool impostor = false;
     ImpostorSlot slot;
     RenderMaterial shadowMat;
@@ -2311,6 +2312,13 @@ static std::vector<CityRecipeKit> cityRecipeKits(const std::string& recipe, cons
         k.height = 0.0;
         for (const RenderMesh* mm : {&levels[v].front().tree.branches, &levels[v].front().tree.leaves})
             for (const Vertex& vx : mm->vertices) k.height = std::max(k.height, static_cast<double>(vx.position.y));
+        for (const Vertex& vx : levels[v].front().tree.branches.vertices)
+            if (vx.position.y > 0.6 && vx.position.y < 1.4)
+                k.trunkRadius = std::max(k.trunkRadius, static_cast<double>(std::hypot(vx.position.x, vx.position.z)));
+        for (const RecipeTreeLevel& lv : levels[v]) {
+            k.reach.add(lv.tree.branches);
+            k.reach.add(lv.tree.leaves);
+        }
         kits.push_back(std::move(k));
     }
     return kits;
@@ -2998,7 +3006,7 @@ static void loadVegetation(const json& veg, const TerrainParams& terrain,
     // A species variant is now a multi-part model (ADR-0032): each part is one
     // {mesh, material} drawn as its own InstanceGroup over the shared transforms,
     // so bark (opaque) and leaves (alpha-cut) — or any N parts — scatter together.
-    struct Part { MeshHandle mesh; RenderMaterial material; };
+    struct Part { MeshHandle mesh; RenderMaterial material; double minM = 0, drawM = 0; };   // (drawM 0: the block's drawDistance)
     struct Variant {
         std::vector<Part> parts;
         bool isRock = false;         // rocks get squash/scale variance + deeper bedding
@@ -3174,6 +3182,24 @@ static void loadVegetation(const json& veg, const TerrainParams& terrain,
 #endif
         }
 
+#ifdef RT_ENABLE_SCRIPTING
+        // "kind": "recipe" (ADR-0780): a tree of tree_recipes.lua -- { "recipe": "oak", "age": "street" } -- at its levels
+        // by distance, as the city's own trees are
+        std::vector<CityRecipeKit> recipeModels;
+        if (kind == "recipe") {
+            const std::string recipe = s.value("recipe", std::string()), age = s.value("age", std::string());
+            std::vector<uint32_t> seeds;
+            for (int v = 0; v < variants; ++v) seeds.push_back(vegSeed + 1000u * static_cast<uint32_t>(speciesIndex) + 1u + static_cast<uint32_t>(v));
+            const double drawTo = veg.value("drawDistance", 0.0);
+            recipeModels = cityRecipeKits(recipe, age, seeds, tag + ":recipe:" + std::to_string(speciesIndex), drawTo > 0 ? drawTo : 600.0, renderer, assets);
+            if (recipeModels.empty()) {
+                LOG_WARN << "vegetation species: no tree recipe '" << recipe << "'";
+                ++speciesIndex;
+                continue;
+            }
+        }
+#endif
+
         for (int v = 0; v < variants; v++) {
             uint32_t seed = vegSeed + 1000u * static_cast<uint32_t>(speciesIndex) + 1u + v;
             Variant var;
@@ -3253,6 +3279,14 @@ static void loadVegetation(const json& veg, const TerrainParams& terrain,
                 } else {
                     LOG_ERROR << "flora script error: " << err;
                 }
+#endif
+#ifdef RT_ENABLE_SCRIPTING
+            } else if (kind == "recipe") {
+                const CityRecipeKit& model = recipeModels[static_cast<std::size_t>(v)];
+                for (const RecipeTreePart& pt : model.parts) var.parts.push_back({pt.mesh, pt.mat, pt.minM, pt.drawM});
+                var.xzRadius = static_cast<float>(model.reach.widest());
+                var.trunkHeight = static_cast<float>(model.height);
+                var.trunkRadius = static_cast<float>(model.trunkRadius);
 #endif
             } else if (kind == "stylized_rock") {
                 // THE ROCK LIBRARY (procgen/stylized_rock.h): family boulder | slab | pebbles |
@@ -3483,7 +3517,7 @@ static void loadVegetation(const json& veg, const TerrainParams& terrain,
     }
     LOG_INFO << "[veg] " << tag << ": " << placements.size() << " placements"
              << " (count=" << scatter.count << ", region=" << scatter.regionSize
-             << ", maxSlopeDeg=" << scatter.maxSlopeDeg << ")";
+             << ", maxSlopeDeg=" << scatter.maxSlopeDeg << ", spacing " << scatter.minSpacing << " m)";
 
     // One InstanceGroup per (variant, part, GRID CELL): a variant's parts share
     // the same per-instance transforms (ROADMAP Phase B instancing), and the
@@ -3704,7 +3738,8 @@ static void loadVegetation(const json& veg, const TerrainParams& terrain,
                 g.boundsCenter = centroid;
                 g.boundsRadius = spread + (mb.center.length() + mb.radius) *
                                               static_cast<Real>(scatter.maxScale);
-                g.drawDistance = vegDrawDistance;
+                g.drawDistance = part.drawM > 0 ? part.drawM : vegDrawDistance;
+                g.minDistance = part.minM;
                 g.drawClass = engine::DrawClass::Scenery;
                 g.renderLayer = engine::LayerFoliage;   // debug layer toggle
                 world.add<InstanceGroup>(world.create(), g);
@@ -3852,6 +3887,7 @@ static GrownLots growCityLots(
         gin.water = &g_lanes.water;
         gin.roads = &g_lanes.lotRoads;
         gin.pavedSidewalk = g_lanes.pavedSidewalk;
+        gin.sidewalkTop = g_lanes.sidewalkTop;
         engine::NetLotResult r; bool fromBundle = false;
         const auto tl = std::chrono::steady_clock::now();
         auto since = [](const std::chrono::steady_clock::time_point& t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); };
@@ -4715,6 +4751,7 @@ bool LevelLoader::load(const std::string& path,
             g_lanes.blocks = engine::roads::lanes::blocksFromHoles(cp.holes, 1.5, engine::roads::lanes::kBlockMarginBehindSidewalk,
                                                                    engine::roads::lanes::kMinBlockWidth, &g_lanes.water);
             g_lanes.deck = cp.deck;
+            g_lanes.sidewalkTop = engine::roads::lanes::lanesSidewalkTop(cp.cells);
             g_lanes.deck.buildIndex();      // queried by the scatter, below, and by the poke report
             g_lanes.pavedSidewalk = cp.bands.sidewalkWidth;   // the band a door walks to
             LOG_INFO << "[lanelab] " << g_lanes.blocks.size() << " city blocks published for the terrain pre-pass";
@@ -4908,6 +4945,7 @@ bool LevelLoader::load(const std::string& path,
                     continue;
                 }
                 if (lb.pavedLot.size() >= 3) sealedLotPolys->push_back(lb.pavedLot);
+                if (lb.pavedLot.size() >= 3 && lb.lot.size() >= 3) sealedLotPolys->push_back(lb.lot);   // (and its strip to the sidewalk)
                 if (lb.plan.size() >= 3) sealedLotPolys->push_back(lb.plan);
                 // a building lot's paving: a house's driveway and front walk (ADR-0731)
                 for (const engine::Poly2& sp : lb.sealed) if (sp.size() >= 3) sealedLotPolys->push_back(sp);
@@ -6767,7 +6805,11 @@ bool LevelLoader::load(const std::string& path,
             }
             // The road as drawn, for the lot trees below (drawn_road.h).
             const engine::DrawnRoad lotRoad = engine::gatherDrawnRoad(world, /*withHeights=*/true);
-            int lotTreesOnRoad = 0;
+            int lotTreesOnRoad = 0, treesThinned = 0;
+            engine::StreetPropsSpec lotTreeRules;   // how many trees the gardens have, and how big (street_props.lua `street_trees`)
+#ifdef RT_ENABLE_SCRIPTING
+            engine::loadStreetProps(levelDir, lotTreeRules);   // (what is wrong with it is said where the kerbs are planned)
+#endif
             std::map<std::string, int> tradePlaces;   // the shop units that became places, by trade
             std::vector<engine::ShopSign> shopSigns;   // ...and the boards that name them
             int depotYards = 0, depotBays = 0;          // the bus depots' yards (built and drawn; no bus parks there)
@@ -6775,66 +6817,25 @@ bool LevelLoader::load(const std::string& path,
             struct OpenSpot { Vec3 at; Vec2 n; int place; };
             std::vector<OpenSpot> openSpots;            // ...and the OPEN signs in their windows
             MeshHandle pad = assets.acquirePrimitive("box", Vec3(1, 1, 1));   // park pads
-            // Street-tree kit for parks + unbuilt greens (device: "empty lots had
-            // vegetation like trees and grass"): a few shared varieties, one mesh
-            // upload each, reused across every planted lot.
-            struct TreeKit { MeshHandle bark, leaves;
-                             RenderMaterial barkMat, leafMat;
-                             double height = 9.0; };   // the grown model's top, for what may stand over it
-            std::vector<TreeKit> treeKits;
-            // ...the recipe trees (cityRecipeKits): a park's mix -- oaks young and grown, a maple, a sakura, a birch, a
-            // young beech -- instanced by 280 m cell, each level a group, as the street trees are. The grown trees above
-            // only where the recipes are not built in (no Lua). The level's citysim.recipeTrees switch went with ADR-0670
-            // (Glenn, 2026-12-09: "we really need to get rid of these old palm trees")
+            // THE GARDENS' AND PARKS' TREES (cityRecipeKits; which, and how old: street_props.lua `street_trees.yard` and
+            // `.park`, ADR-0780), instanced by 280 m cell, each level a group, as the street trees are. The yards' kits come
+            // first, the parks' after them.
             std::vector<CityRecipeKit> lotRecipeKits;
+            std::size_t yardKits = 0;
             std::map<std::pair<int, int>, std::map<std::size_t, std::vector<Mat4>>> lotRecipeCells;
 #ifdef RT_ENABLE_SCRIPTING
-            {
-                const std::pair<const char*, const char*> mix[] = {{"oak", "young"}, {"oak", "mature"}, {"maple", ""},
-                                                                   {"sakura", "mature"}, {"birch", ""}, {"beech", "young"}};
-                for (std::size_t m = 0; m < sizeof(mix) / sizeof(mix[0]); ++m) {
-                    std::vector<CityRecipeKit> k = cityRecipeKits(mix[m].first, mix[m].second, {0xF00Du + static_cast<uint32_t>(m) * 977u},
-                                                                  std::string("lotTree:recipe:") + mix[m].first + ":" + mix[m].second, 600.0,
+            for (const std::vector<engine::CityTreeModel>* trees : {&lotTreeRules.yardTrees, &lotTreeRules.parkTrees}) {
+                for (std::size_t m = 0; m < trees->size(); ++m) {
+                    const engine::CityTreeModel& tree = (*trees)[m];
+                    std::vector<CityRecipeKit> k = cityRecipeKits(tree.recipe, tree.age, {0xF00Du + static_cast<uint32_t>(m) * 977u},
+                                                                  "lotTree:recipe:" + tree.recipe + ":" + tree.age, 600.0,
                                                                   renderer, assets, nullptr, /*impostors=*/true);
                     if (!k.empty()) lotRecipeKits.push_back(std::move(k.front()));
+                    else LOG_WARN << "[citylots] no tree recipe '" << tree.recipe << "' (street_props.lua)";
                 }
+                if (trees == &lotTreeRules.yardTrees) yardKits = lotRecipeKits.size();
             }
 #endif
-            auto treeKit = [&](std::size_t variety) -> const TreeKit& {
-                while (treeKits.size() <= variety) {
-                    const std::size_t i = treeKits.size();
-                    const uint32_t seed = 0xF00Du + static_cast<uint32_t>(i) * 977u;
-                    TreeParams tp;
-                    tp.iterations = 4;              // modest street tree, light mesh
-                    tp.rootCount = 0;               // no buttress roots on a lawn
-                    TreeMesh tm = growTree(tp, seed);
-                    auto up = [&](const TextureData& td) -> TextureHandle {
-                        if (td.pixels.empty()) return TextureHandle{};
-                        return renderer.uploadTexture(td.width, td.height,
-                                                      td.channels, td.pixels.data());
-                    };
-                    TreeKit k;
-                    const std::string key = "lotTree:" + std::to_string(i);
-                    k.bark = assets.acquireMesh(tm.branches, key + ":bark");
-                    k.height = 0.0;
-                    for (const RenderMesh* mm : {&tm.branches, &tm.leaves})
-                        for (const Vertex& v : mm->vertices) k.height = std::max(k.height, static_cast<double>(v.position.y));
-                    k.barkMat.albedo = Vec3(1, 1, 1);
-                    k.barkMat.roughness = 1.0f;
-                    BarkMaps bm = barkMaps(barkStyleFromName("oak"), 128, seed);
-                    k.barkMat.albedoMap = up(bm.albedo);
-                    k.barkMat.normalMap = up(bm.normal);
-                    if (!tm.leaves.vertices.empty()) {
-                        k.leaves = assets.acquireMesh(tm.leaves, key + ":leaves");
-                        k.leafMat.albedo = Vec3(1, 1, 1);
-                        k.leafMat.roughness = 0.7f;
-                        k.leafMat.albedoMap = up(leafTexture(128));
-                        k.leafMat.flags |= RenderMaterial::FLAG_ALPHA_TEST;
-                    }
-                    treeKits.push_back(std::move(k));
-                }
-                return treeKits[variety];
-            };
             // Building PHYSICS (device: "I can shoot through them"): one
             // static mesh collider of PLAN PRISMS — each building's grown
             // plan polygon extruded to its height. The prism follows the
@@ -7164,6 +7165,9 @@ bool LevelLoader::load(const std::string& path,
                     // stays drawn; TECH_DEBT: the lot pass should re-pick
                     // the entrance edge instead).
                     std::vector<engine::BuildingUnit> units = lb.units;
+                    // (the baked lots do not hold a unit's use nor its facade kit: found once here, for its collider, its
+                    // record and all that read them)
+                    for (engine::BuildingUnit& u : units) engine::applyFloorUse(u.params, u.recipe.empty() ? lb.recipe : u.recipe, lb.type);
                     for (engine::BuildingUnit& u : units) {
                         if (!u.enterable) continue;
                         bool clear = true;
@@ -7231,11 +7235,16 @@ bool LevelLoader::load(const std::string& path,
                                                              u.params, u.baseY, lb.groundY, doorCuts, deckHoles,
                                                              roofHoles);
                     }
-                    if (!garage && !tiered)
-                    engine::appendBuildingPrism(
-                        buildingsMc.vertices, buildingsMc.indices, lb.plan,
-                        base, top, lb.baseY + 0.05, doorCuts,
-                        lb.baseY - lb.groundY);
+                    if (!garage && !tiered) {
+                        std::vector<engine::WallCut> cuts;   // (under a pitched roof: the balcony doors)
+                        for (const engine::BuildingUnit& u : units)
+                            if (u.params.balconies)
+                                for (const engine::WallCut& c : engine::balconyCuts(lb.plan, engine::balconyDoors(u.plan, u.params, u.baseY))) cuts.push_back(c);
+                        engine::appendBuildingPrism(
+                            buildingsMc.vertices, buildingsMc.indices, lb.plan,
+                            base, top, lb.baseY + 0.05, doorCuts,
+                            lb.baseY - lb.groundY, {}, cuts.empty() ? nullptr : &cuts);
+                    }
                     // A HOUSE'S GARAGE (ADR-0731): a unit outside the lot's plan, its own prism at its own height, its bay
                     // the gap a car drives in by
                     for (const engine::BuildingUnit& u : units)
@@ -7256,6 +7265,13 @@ bool LevelLoader::load(const std::string& path,
                         engine::appendBuildingPrism(
                             buildingsMc.vertices, buildingsMc.indices, lb.pavedLot,
                             lb.paveY - 1.0, lb.paveY, lb.paveY - 0.5, {}, 0.0);
+                    // ...and the strip from it to the sidewalk (pavingAprons), as drawn
+                    if (g_lanes.sidewalkTop) {
+                        const engine::RenderMesh apron = engine::pavingAprons(lb, g_lanes.sidewalkTop);
+                        const uint32_t from = static_cast<uint32_t>(buildingsMc.vertices.size());
+                        for (const engine::Vertex& v : apron.vertices) buildingsMc.vertices.push_back(v.position);
+                        for (uint32_t ix : apron.indices) buildingsMc.indices.push_back(from + ix);
+                    }
                     // Runtime records: one per grown unit (ADR-0080).
                     for (const engine::BuildingUnit& u : units) {
                         cityB.records.push_back({u.plan, u.baseY, lb.groundY,
@@ -7315,8 +7331,25 @@ bool LevelLoader::load(const std::string& path,
                     // (its paths are the road model's walkways now, stated when the lots were read: ADR-0476)
                     for (const engine::LotBuilding::SitSpot& sp : lb.sitSpots)
                         cfg.sitSpots.push_back({sp.at.x, sp.at.y, sp.face.x, sp.face.y, sp.hip, true, {}});
-                    for (const engine::LotBuilding::Area& ar : lb.areas)
-                        cfg.activityAreas.push_back({ar.kind, ar.center.x, ar.center.y, ar.axis.x, ar.axis.y, ar.halfL, ar.halfW});
+                    // (on an open lot, the part of each inside the lot's own outline: a park's lawn is its bounding box, and
+                    // where the lot has a slanted corner that box reaches out over the street -- ci_town's chats stood
+                    // in the road there, and a bus waited behind one for good)
+                    constexpr double kInsideLotLine = 1.0;
+                    for (const engine::LotBuilding::Area& ar : lb.areas) {
+                        engine::OBB2 box;
+                        box.center = ar.center;
+                        box.axis[0] = ar.axis;
+                        box.axis[1] = engine::Vec2(-ar.axis.y, ar.axis.x);
+                        box.half[0] = ar.halfL;
+                        box.half[1] = ar.halfW;
+                        if (lb.pad.size() >= 3) box = engine::boxInside(lb.pad, box, kInsideLotLine);
+                        if (std::getenv("RT_AREAS_DEBUG") && (box.half[0] != ar.halfL || box.half[1] != ar.halfW))
+                            LOG_INFO << "[areas] " << ar.kind << " of " << lb.recipe << " at " << ar.center.x << ' ' << ar.center.y << ", axis "
+                                     << ar.axis.x << ' ' << ar.axis.y << ": half " << ar.halfL << " x " << ar.halfW << " -> " << box.half[0]
+                                     << " x " << box.half[1] << " at " << box.center.x << ' ' << box.center.y;
+                        if (box.half[0] <= 0 || box.half[1] <= 0) continue;
+                        cfg.activityAreas.push_back({ar.kind, box.center.x, box.center.y, ar.axis.x, ar.axis.y, box.half[0], box.half[1]});
+                    }
                     // A PLAYGROUND (an open lot's, the swings and the frames): where the children play (activities.lua
                     // `play`; Glenn, 2026-11-02: "play at parks and playgrounds") -- its box, a metre in off the fence
                     if (lb.recipe == "playground" && lb.plan.size() >= 3) {
@@ -7504,42 +7537,18 @@ bool LevelLoader::load(const std::string& path,
                     Vec3 tPos(px, 0, pz);
                     tPos.y = dressingGround ? dressingGround(tPos.x, tPos.z)
                                             : (entityGround ? entityGround(tPos.x, tPos.z) : 0.0);
-                    if (!lotRecipeKits.empty()) {   // (a recipe tree: an instance in its cell's group)
-                        const std::size_t ki = th % lotRecipeKits.size();
-                        const double h = lotRecipeKits[ki].height;
-                        if (lotRoad.blocksTree(tPos.x, tPos.z, tPos.y, h * scale, 0.3 * h * scale)) { ++lotTreesOnRoad; return; }
-                        lotRecipeCells[{static_cast<int>(std::floor(tPos.x / 280.0)), static_cast<int>(std::floor(tPos.z / 280.0))}][ki].push_back(
-                            Mat4::trs(tPos, Quat::fromAxisAngle(Vec3(0, 1, 0), (th % 628u) / 100.0), Vec3(scale, scale, scale)));
-                        return;
-                    }
-                    const TreeKit& kit = treeKit(th % 3u);
+                    const bool park = lb.type == "park" || lb.type == "green";
+                    const std::size_t from = park ? yardKits : 0, kinds = park ? lotRecipeKits.size() - yardKits : yardKits;
+                    if (!kinds) return;
+                    const std::size_t ki = from + th % kinds;
+                    const double h = lotRecipeKits[ki].height;
+                    if (!park && (th >> 5) % 1000u >= lotTreeRules.yardKeep * 1000.0) { ++treesThinned; return; }
+                    scale = engine::sizeForCrown(lotRecipeKits[ki].reach, scale, park ? lotTreeRules.parkCrown : lotTreeRules.yardCrown,
+                                                 (th % 97u) / 96.0);
                     // ...and never up through what is drawn over it (a track, a viaduct): see the street trees
-                    if (lotRoad.blocksTree(tPos.x, tPos.z, tPos.y, kit.height * scale, 0.3 * kit.height * scale)) { ++lotTreesOnRoad; return; }
-                    Transform tt;
-                    tt.position = tPos;
-                    tt.scale = Vec3(scale, scale, scale);
-                    tt.orientation =
-                        Quat::fromAxisAngle(Vec3(0, 1, 0), (th % 628u) / 100.0);
-                    Entity te = world.create();
-                    world.add<Transform>(te, tt);
-                    world.add<PrevTransform>(te, PrevTransform{tt});
-                    Renderable tr;
-                    tr.mesh = kit.bark;
-                    tr.material = kit.barkMat;
-                    tr.renderLayer = engine::LayerFoliage;
-                    tr.drawClass = engine::DrawClass::Scenery;
-                    world.add<Renderable>(te, tr);
-                    if (kit.leaves.index) {
-                        Entity le = world.create();
-                        world.add<Transform>(le, tt);
-                        world.add<PrevTransform>(le, PrevTransform{tt});
-                        Renderable lr;
-                        lr.mesh = kit.leaves;
-                        lr.material = kit.leafMat;
-                        lr.renderLayer = engine::LayerFoliage;
-                        lr.drawClass = engine::DrawClass::Scenery;
-                        world.add<Renderable>(le, lr);
-                    }
+                    if (lotRoad.blocksTree(tPos.x, tPos.z, tPos.y, h * scale, 0.3 * h * scale)) { ++lotTreesOnRoad; return; }
+                    lotRecipeCells[{static_cast<int>(std::floor(tPos.x / 280.0)), static_cast<int>(std::floor(tPos.z / 280.0))}][ki].push_back(
+                        Mat4::trs(tPos, Quat::fromAxisAngle(Vec3(0, 1, 0), (th % 628u) / 100.0), Vec3(scale, scale, scale)));
                 };
                 // SCULPTED lots (parks, house yards) carry their own
                 // deterministic tree spots: (x, trunk scale, z).
@@ -7655,8 +7664,31 @@ bool LevelLoader::load(const std::string& path,
             }
             {   // (the recipe lot trees: a group a cell, a kit and a level part)
                 std::size_t planted = 0, groups = 0, cardMeshes = 0;
+                // each fitted beside the buildings (tree_room.h, ADR-0779): turned, then smaller, then left out
+                {
+                    engine::TreeRoom room(cityB.records);
+                    std::size_t touched = 0, smaller = 0, out = 0;
+                    for (auto& [cell, byKit] : lotRecipeCells)
+                        for (auto& [ki, xf] : byKit) {
+                            std::vector<Mat4> kept;
+                            for (const Mat4& m : xf) {
+                                const Vec3 foot(m.m[0][3], m.m[1][3], m.m[2][3]);
+                                const Real scale = std::hypot(m.m[0][0], m.m[2][0]);
+                                const engine::TreeFit f = room.fit(lotRecipeKits[ki].reach, foot, std::atan2(-m.m[2][0], m.m[0][0]), scale);
+                                touched += f.touched;
+                                if (!f.fits) { ++out; continue; }
+                                smaller += f.scale < scale - 1e-6;
+                                kept.push_back(f.touched ? Mat4::trs(foot, Quat::fromAxisAngle(Vec3(0, 1, 0), f.yaw), Vec3(f.scale, f.scale, f.scale)) : m);
+                            }
+                            xf = std::move(kept);
+                        }
+                    if (touched)
+                        LOG_INFO << "[citylots] lot trees that grew into a building: " << touched << " (" << touched - smaller - out
+                                 << " turned, " << smaller << " planted smaller, " << out << " left out)";
+                }
                 for (auto& [cell, byKit] : lotRecipeCells)
                     for (auto& [ki, xf] : byKit) {
+                        if (xf.empty()) continue;
                         planted += xf.size();
                         for (const RecipeTreePart& pt : lotRecipeKits[ki].parts) {
                             InstanceGroup g;
@@ -7709,7 +7741,7 @@ bool LevelLoader::load(const std::string& path,
             LOG_INFO << "[trees] scatter: " << treesOnPad << " on pad, "
                      << treesOffPad << " skipped (not placeable on their pad), "
                      << treesNoPad << " planted with no pad to test, "
-                     << lotTreesOnRoad << " kept off the drawn road";
+                     << lotTreesOnRoad << " kept off the drawn road, " << treesThinned << " thinned out of the gardens";
             if (depotYards) LOG_INFO << "[citylots] " << depotYards << " bus depots, " << depotBays << " bus bays";
             if (fuelStops) LOG_INFO << "[citylots] " << fuelStops << " fuel stops at the gas stations";
             if (!tradePlaces.empty()) {
@@ -7835,9 +7867,10 @@ bool LevelLoader::load(const std::string& path,
                                   hp[2], hp[3], hp[4], hp[5], hp[6], hp[7]);
                     LOG_INFO << fin;
                 }
-                if (root.contains("citysim") && root["citysim"].is_object())
-                    cityB.prefabSwaps = root["citysim"].value("prefabSwaps", std::string());
-                    cityB.prefabDoors = root["citysim"].value("prefabDoors", std::string());
+                // every city stands the prefabs there are, unless its level names other lists
+                const nlohmann::json simJson = root.contains("citysim") && root["citysim"].is_object() ? root["citysim"] : nlohmann::json::object();
+                cityB.prefabSwaps = simJson.value("prefabSwaps", std::string("prefab_swaps.lua"));
+                cityB.prefabDoors = simJson.value("prefabDoors", std::string("building_doors.lua"));
                 world.add<engine::CityBuildings>(world.create(),
                                                 std::move(cityB));
             }
@@ -8464,7 +8497,7 @@ bool LevelLoader::load(const std::string& path,
 #ifdef RT_ROADS_LANES
             std::vector<CityControlSigns> controlSigns;
 #endif
-            const engine::StreetFurniturePlan fplan =
+            engine::StreetFurniturePlan fplan =
                 [&] {
                     engine::StreetFurnitureParams fp;
                     for (const engine::StreetPropKind& k : streetProps.kinds)
@@ -8473,6 +8506,9 @@ bool LevelLoader::load(const std::string& path,
 #ifdef RT_ROADS_LANES
                     if (modelFurniture) {
                         const engine::LevelRoadModel* rm = furnitureModel;
+                        fp.wideFrom = streetProps.wideFrom;
+                        fp.wide = streetProps.wideTrees;
+                        fp.narrow = streetProps.narrowTrees;
                         fp.streetRun = [rm](int city, int street) -> uint64_t {
                             engine::LevelRoadModel::Place s;
                             s.city = city;
@@ -8630,6 +8666,92 @@ bool LevelLoader::load(const std::string& path,
                 LOG_WARN << "[furniture] " << fplan.unpoledApproaches.size()
                          << " signalled approaches have no pole (both corners in asphalt):" << at;
             }
+            const double kerbDist = root.contains("citysim") ? root["citysim"].value("kerbLifeDistance", 450.0) : 450.0;   // (700 m: +4.6 M triangles downtown, ~1 ms)
+            // THE STREET TREES' MODELS (Glenn, 2026-12-22: the trees "generated before the lsystem ... We should remove them
+            // and use younger trees built with the lsystem"; ADR-0780): each kind some street planted, two seeds of its
+            // recipe at the age street_props.lua gives (`street_trees.models`), at their levels, banded out to the kerb's
+            // draw distance and kept in the tree cache
+            constexpr int kVariants = 2;
+            const int kKinds = static_cast<int>(engine::StreetSpecies::Count);
+            const std::size_t modelCount = static_cast<std::size_t>(kKinds * kVariants);
+            std::vector<char> used(static_cast<std::size_t>(kKinds), 0);
+            for (const engine::StreetTree& st : fplan.trees) used[static_cast<std::size_t>(st.species) % used.size()] = 1;
+            std::vector<std::vector<RecipeTreePart>> recipeKits(modelCount);
+            std::vector<double> recipeTall(modelCount, 0.0);
+            std::vector<engine::TreeReach> reaches(modelCount);   // how far each model grows, every way
+#ifdef RT_ENABLE_SCRIPTING
+            engine::StreetPropsSpec treeSpec;
+            engine::loadStreetProps(levelDir, treeSpec);   // (what is wrong with it is said where the kerbs are planned)
+            for (int kd = 0; kd < kKinds; ++kd) {
+                if (!used[static_cast<std::size_t>(kd)]) continue;
+                const engine::StreetSpecies ss = static_cast<engine::StreetSpecies>(kd);
+                const std::string kind = engine::streetSpeciesName(ss);
+                const std::map<engine::StreetSpecies, engine::CityTreeModel>::const_iterator given = treeSpec.treeModels.find(ss);
+                const engine::CityTreeModel model = given != treeSpec.treeModels.end() ? given->second : engine::CityTreeModel{kind, ""};
+                std::vector<uint32_t> seeds;
+                for (int vr = 0; vr < kVariants; ++vr) seeds.push_back(0x57EE7u + static_cast<uint32_t>(kd) * 7919u + static_cast<uint32_t>(vr) * 104729u);
+                bool hit = false;
+                const std::vector<CityRecipeKit> rk = cityRecipeKits(model.recipe, model.age, seeds, "streetTree:recipe:" + kind, kerbDist,
+                                                                     renderer, assets, &hit);
+                if (rk.empty()) {
+                    LOG_WARN << "[furniture] no tree recipe '" << model.recipe << "' for street kind " << kind << ": its pits stand empty";
+                    continue;
+                }
+                for (int vr = 0; vr < kVariants; ++vr) {
+                    const std::size_t ki = static_cast<std::size_t>(kd * kVariants + vr);
+                    recipeKits[ki] = rk[static_cast<std::size_t>(vr)].parts;
+                    recipeTall[ki] = rk[static_cast<std::size_t>(vr)].height;
+                    reaches[ki] = rk[static_cast<std::size_t>(vr)].reach;
+                }
+                LOG_INFO << "[furniture] street " << kind << ": the " << model.recipe << " recipe"
+                         << (model.age.empty() ? "" : " (" + model.age + ")") << (hit ? ", from the tree cache" : ", grown");
+            }
+#endif
+            // (a kind with no model is not planted: no pit, no trunk to walk into)
+            fplan.trees.erase(std::remove_if(fplan.trees.begin(), fplan.trees.end(), [&](const engine::StreetTree& st) {
+                return recipeKits[static_cast<std::size_t>(static_cast<int>(st.species) % kKinds * kVariants)].empty();
+            }), fplan.trees.end());
+            for (engine::StreetTree& st : fplan.trees) {
+                st.yaw = std::fmod(st.base.x * 1.7 + st.base.z * 2.3, 6.2831853);
+                if (st.yaw < 0) st.yaw += 6.2831853;
+            }
+            // FITTED BESIDE THE BUILDINGS (tree_room.h, ADR-0779, #442): no branch through a wall into a room
+            world.each<engine::CityBuildings>([&](Entity, engine::CityBuildings& cb) {
+                engine::TreeRoom room(cb.records);
+                std::size_t touched = 0, smaller = 0, other = 0, out = 0;
+                std::vector<engine::StreetTree> kept;
+                std::vector<std::size_t> narrow;   // the models this town grows, narrowest first
+                for (std::size_t ki = 0; ki < reaches.size(); ++ki)
+                    if (!reaches[ki].bands.empty()) narrow.push_back(ki);
+                std::sort(narrow.begin(), narrow.end(), [&](std::size_t a, std::size_t b) { return reaches[a].widest() < reaches[b].widest(); });
+                for (engine::StreetTree st : fplan.trees) {
+                    const std::size_t ki = static_cast<std::size_t>(static_cast<int>(st.species) % kKinds * kVariants + static_cast<int>(st.variety % kVariants));
+                    st.scale = engine::sizeForCrown(reaches[ki], st.scale, st.crown, st.yaw / 6.2831853);
+                    engine::TreeFit f = room.fit(reaches[ki], st.base, st.yaw, st.scale);
+                    touched += f.touched;
+                    if (!f.fits) {   // no room for its kind at any size: a narrower one
+                        for (const std::size_t n : narrow) {
+                            if (reaches[n].widest() >= reaches[ki].widest()) break;
+                            f = room.fit(reaches[n], st.base, st.yaw, engine::sizeForCrown(reaches[n], 1.0, st.crown, 0.5));
+                            if (!f.fits) continue;
+                            st.species = static_cast<engine::StreetSpecies>(static_cast<int>(n) / kVariants);
+                            st.variety = static_cast<uint32_t>(static_cast<int>(n) % kVariants);
+                            break;
+                        }
+                        if (!f.fits) { ++out; continue; }
+                        ++other;
+                    } else {
+                        smaller += f.scale < st.scale - 1e-6;
+                    }
+                    st.yaw = f.yaw;
+                    st.scale = f.scale;
+                    kept.push_back(st);
+                }
+                LOG_INFO << "[furniture] street trees that grew into a building: " << touched << " of " << fplan.trees.size() << " ("
+                         << touched - smaller - other - out << " turned, " << smaller << " planted smaller, " << other << " of a narrower kind, " << out
+                         << " left out)";
+                fplan.trees = std::move(kept);
+            });
             engine::StreetFurniture sf;
             sf.lampHeads = fplan.lampHeads;
             for (const engine::StreetTree& st : fplan.trees) sf.streetTrees.push_back(st.base);
@@ -8928,130 +9050,34 @@ bool LevelLoader::load(const std::string& path,
                                  root["citysim"].value("streetSignDistance", 260.0), groupBounds);
 #endif
             // KERB LIFE (the city's next ten #3): street trees in their pits, litter bins, bike racks, news boxes --
-            // instanced in 280 m cells like the lamps. The trees are the lot pass's street-tree kit (growTree, three
-            // varieties), bark and leaves as two groups a cell.
+            // instanced in 280 m cells like the lamps. The trees are the recipes' models above, a group a
+            // level's part a cell.
             if (!fplan.trees.empty() || !fplan.props.empty()) {
                 const Real cellSz = 280.0;
                 auto cellOf = [&](const Vec3& b) { return std::make_pair((int)std::floor(b.x / cellSz), (int)std::floor(b.z / cellSz)); };
-                const double kerbDist = root.contains("citysim") ? root["citysim"].value("kerbLifeDistance", 450.0) : 450.0;   // (700 m: +4.6 M triangles downtown, ~1 ms)
-                // THE STREET TREES' KINDS (real_tree.h): each street species (StreetSpecies) at its own street height,
-                // two models a kind, built only for the kinds some street planted -- the forest's broadleaves and the
-                // island's palms, monkeypods, flame trees, jacarandas and plumerias
-                struct StreetTreeKit { MeshHandle bark, leaves; RenderMaterial barkMat, leafMat; };
-                constexpr int kVariants = 2;
-                const int kKinds = static_cast<int>(engine::StreetSpecies::Count);
-                std::vector<StreetTreeKit> kits(static_cast<std::size_t>(kKinds * kVariants));
-                std::vector<char> used(static_cast<std::size_t>(kKinds), 0);
-                for (const engine::StreetTree& st : fplan.trees) used[static_cast<std::size_t>(st.species) % used.size()] = 1;
-                auto streetHeight = streetTreeHeight;
-                // RECIPE STREET TREES (every level since ADR-0670; Glenn, 2026-10-18: "everything needs to be in proportion" --
-                // the city's street trees as the island's forests grow, ADR-0196..0199): the kinds a recipe grows, at a
-                // street age (an oak or a beech young, ~10 m: three storeys), at their levels, banded out to the kerb's
-                // draw distance and kept in the tree cache; the kinds with none (the island's palms and flowering trees)
-                // stay real_tree.h's
-                static const std::map<std::string, std::pair<std::string, std::string>> kStreetRecipe = {
-                    {"oak", {"oak", "young"}}, {"beech", {"beech", "young"}}, {"maple", {"maple", ""}},
-                    {"coconut_palm", {"coconut_palm", ""}}, {"royal_palm", {"royal_palm", ""}},
-                    {"pine", {"pine", ""}}, {"spruce", {"spruce", "young"}}, {"birch", {"birch", ""}}};
-                std::vector<std::vector<RecipeTreePart>> recipeKits(kits.size());
-                std::vector<double> recipeTall(kits.size(), 0.0);
-                for (int kd = 0; kd < kKinds; ++kd) {
-                    if (!used[static_cast<std::size_t>(kd)]) continue;
-                    const engine::StreetSpecies ss = static_cast<engine::StreetSpecies>(kd);
-#ifdef RT_ENABLE_SCRIPTING
-                    {
-                        const auto mt = kStreetRecipe.find(engine::streetSpeciesName(ss));
-                        const uint32_t texSeed = 0x57EE7u + static_cast<uint32_t>(kd) * 7919u;
-                        std::vector<uint32_t> seeds;
-                        for (int vr = 0; vr < kVariants; ++vr) seeds.push_back(texSeed + static_cast<uint32_t>(vr) * 104729u);
-                        bool hit = false;
-                        std::vector<CityRecipeKit> rk;
-                        if (mt != kStreetRecipe.end())
-                            rk = cityRecipeKits(mt->second.first, mt->second.second, seeds,
-                                                std::string("streetTree:recipe:") + engine::streetSpeciesName(ss), kerbDist, renderer, assets, &hit);
-                        if (!rk.empty()) {
-                            for (int vr = 0; vr < kVariants; ++vr) {
-                                const std::size_t ki = static_cast<std::size_t>(kd * kVariants + vr);
-                                recipeKits[ki] = rk[static_cast<std::size_t>(vr)].parts;
-                                recipeTall[ki] = rk[static_cast<std::size_t>(vr)].height;
-                            }
-                            LOG_INFO << "[furniture] street " << engine::streetSpeciesName(ss) << ": the " << mt->second.first << " recipe"
-                                     << (mt->second.second.empty() ? "" : " (" + mt->second.second + ")") << (hit ? ", from the tree cache" : ", grown");
-                            continue;
-                        }
-                    }
-#endif
-                    engine::RealSpecies rs = engine::RealSpecies::Maple;
-                    if (!engine::realSpeciesFromName(engine::streetSpeciesName(ss), rs))
-                        LOG_WARN << "[furniture] no tree model for street species " << engine::streetSpeciesName(ss) << ": a maple stands in";
-                    // (the first three keep the seeds they were planted with)
-                    const uint32_t texSeed = kd < 3 ? 0x57EE7u + kd * 977u : 0x57EE7u + kd * 7919u;
-                    const TextureData fol = engine::realFoliageTexture(rs, 512, texSeed);
-                    const TextureHandle folTex = renderer.uploadTexture(fol.width, fol.height, fol.channels, fol.pixels.data());
-                    for (int vr = 0; vr < kVariants; ++vr) {
-                        const uint32_t seed = texSeed + static_cast<uint32_t>(vr) * 104729u;
-                        const engine::RealTree rt = engine::realTree(rs, seed, streetHeight(ss));
-                        StreetTreeKit& k = kits[static_cast<std::size_t>(kd * kVariants + vr)];
-                        const std::string nm = std::string("streetTree:") + engine::streetSpeciesName(ss) + ":" + std::to_string(vr);
-                        k.bark = assets.acquireMesh(rt.bark, nm + ":bark");
-                        k.leaves = assets.acquireMesh(rt.foliage, nm + ":leaves");
-                        k.barkMat.albedo = Vec3(1, 1, 1);
-                        k.barkMat.roughness = 0.92f;
-                        k.leafMat = k.barkMat;
-                        k.leafMat.roughness = 0.85f;
-                        k.leafMat.flags |= RenderMaterial::FLAG_ALPHA_TEST | RenderMaterial::FLAG_TWO_SIDED | RenderMaterial::FLAG_WIND;
-                        k.leafMat.albedoMap = folTex;
-                    }
-                }
                 std::map<std::pair<int, int>, std::map<int, std::vector<Mat4>>> treeCells;
                 std::map<std::pair<int, int>, std::vector<Mat4>> pitCells;
                 int bySpecies[16] = {0};
                 for (const engine::StreetTree& st : fplan.trees) {
-                    const Real yaw = std::fmod(st.base.x * 1.7 + st.base.z * 2.3, 6.2831853);
                     const int kd = static_cast<int>(st.species) % kKinds;
                     ++bySpecies[kd];
                     treeCells[cellOf(st.base)][kd * kVariants + static_cast<int>(st.variety % kVariants)].push_back(
-                        Mat4::trs(st.base, Quat::fromAxisAngle(Vec3(0, 1, 0), yaw), Vec3(st.scale, st.scale, st.scale)));
+                        Mat4::trs(st.base, Quat::fromAxisAngle(Vec3(0, 1, 0), st.yaw), Vec3(st.scale, st.scale, st.scale)));
                     pitCells[cellOf(st.base)].push_back(Mat4::translate(st.base.x, st.base.y, st.base.z));
                 }
                 for (auto& [key, byKit] : treeCells)
                     for (auto& [ki, xf] : byKit) {
-                        if (!recipeKits[static_cast<std::size_t>(ki)].empty()) {   // (a recipe kind: a group a level part)
-                            for (const RecipeTreePart& pt : recipeKits[static_cast<std::size_t>(ki)]) {
-                                InstanceGroup g;
-                                g.mesh = pt.mesh;
-                                g.material = pt.mat;
-                                g.transforms = xf;
-                                g.drawDistance = std::min(pt.drawM, kerbDist);
-                                g.minDistance = pt.minM;
-                                g.drawClass = engine::DrawClass::Scenery;
-                                g.renderLayer = engine::LayerFoliage;
-                                groupBounds(g, recipeTall[static_cast<std::size_t>(ki)] * 1.3);
-                                world.add<InstanceGroup>(world.create(), g);
-                            }
-                            continue;
-                        }
-                        const StreetTreeKit& kit = kits[static_cast<std::size_t>(ki)];
-                        const double reach = streetHeight(static_cast<engine::StreetSpecies>(ki / kVariants)) * 1.3;
-                        InstanceGroup g;
-                        g.mesh = kit.bark;
-                        g.material = kit.barkMat;
-                        g.transforms = xf;
-                        g.drawDistance = kerbDist;
-                        g.drawClass = engine::DrawClass::Scenery;
-                        g.renderLayer = engine::LayerFoliage;
-                        groupBounds(g, reach);
-                        world.add<InstanceGroup>(world.create(), g);
-                        if (kit.leaves.index) {
-                            InstanceGroup lg;
-                            lg.mesh = kit.leaves;
-                            lg.material = kit.leafMat;
-                            lg.transforms = std::move(xf);
-                            lg.drawDistance = kerbDist;
-                            lg.drawClass = engine::DrawClass::Scenery;
-                            lg.renderLayer = engine::LayerFoliage;
-                            groupBounds(lg, reach);
-                            world.add<InstanceGroup>(world.create(), lg);
+                        for (const RecipeTreePart& pt : recipeKits[static_cast<std::size_t>(ki)]) {   // (a group a level part)
+                            InstanceGroup g;
+                            g.mesh = pt.mesh;
+                            g.material = pt.mat;
+                            g.transforms = xf;
+                            g.drawDistance = std::min(pt.drawM, kerbDist);
+                            g.minDistance = pt.minM;
+                            g.drawClass = engine::DrawClass::Scenery;
+                            g.renderLayer = engine::LayerFoliage;
+                            groupBounds(g, recipeTall[static_cast<std::size_t>(ki)] * 1.3);
+                            world.add<InstanceGroup>(world.create(), g);
                         }
                     }
                 {

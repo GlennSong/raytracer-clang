@@ -133,7 +133,7 @@
   "name": "metropolis_sky",
   "player": {
     "collider": {
-      "halfHeight": 0.8,
+      "halfHeight": 0.6,
       "radius": 0.3,
       "shape": "capsule"
     },
@@ -276,15 +276,24 @@
     "spacingFactor": 0.75,
     "species": [
       {
+        "age": "street",
         "collide": true,
-        "kind": "script",
-        "script": "return flora.scatter_tree(seed, {species='pine'})",
-        "variants": 3
+        "kind": "recipe",
+        "recipe": "beech",
+        "variants": 1
       },
       {
+        "age": "street",
         "collide": true,
-        "kind": "script",
-        "script": "return flora.scatter_tree(seed, {species='oak'})",
+        "kind": "recipe",
+        "recipe": "birch",
+        "variants": 1
+      },
+      {
+        "age": "street",
+        "collide": true,
+        "kind": "recipe",
+        "recipe": "oak",
         "variants": 2
       },
       {

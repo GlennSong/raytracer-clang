@@ -4,6 +4,7 @@
 
 #include "../src/engine/procgen/city/polyline.h"   // distToSegment
 #include "../src/engine/procgen/city/architect.h"
+#include "../src/engine/procgen/city/facade_kit.h"
 #include "../src/engine/procgen/city/building_uses.h"   // recipeIsDebug
 #include "../src/engine/level_params.h"   // readLotGrowParams (the alleys case)
 #include "../src/engine/procgen/city/city_lots.h"
@@ -351,7 +352,7 @@ TEST_CASE(architect_tables_are_coherent) {
         BuildingRecipe ot = architectPick(DistrictTag::OldTown, 12, 160, s);
         CHECK(ot.params.floors <= 3);                               // low
         CHECK(ot.params.roofStyle == BuildingParams::RoofStyle::Hip);   // one look
-        CHECK(ot.params.window.head == OpeningStyle::Head::Round);
+        CHECK(kitLookFor(ot.params) != nullptr);                    // (dressed by the old town's kit, ADR-0775)
     }
     CHECK(finTall >= 30);      // downtown is tall
     CHECK(finPitched == 0);    // and never a cottage roof
@@ -536,7 +537,7 @@ TEST_CASE(buildings_grow_from_terrain_base) {
             continue;
         }
         if (lb.plan.size() < 3) continue;
-        if (lb.recipe == "plaza") continue;   // a podium SITS AT the pad grade
+        if (lb.recipe == "plaza") continue;   // paving, at the sidewalk's height
                                               // (no plinth reveal — by design)
         Real lo = 1e30, hi = -1e30;
         for (const Vec2& v : lb.plan) {
@@ -1297,6 +1298,41 @@ TEST_CASE(urban_lots_are_paved_at_the_sidewalk_datum) {
     std::vector<LotBuilding> b2 = growLotBuildings(squareBlocks(), q, nullptr, nullptr);
     for (const LotBuilding& lb : b2)
         if (!lb.pavedLot.empty()) CHECK_APPROX(lb.baseY, lb.groundY + q.plinth, 1e-9);
+}
+
+// Glenn, 2026-12-22: "some of them are weirdly triangular. They should not be. Plazas should also extend out to the sidewalk
+// and be at the same height as them." Every plaza, over many towns: four corners or more, none sharp, its paving at the
+// sidewalk's height, and a strip from it to under the sidewalk wherever its lot meets one.
+TEST_CASE(a_plaza_is_square_cornered_and_meets_the_sidewalk) {
+    int plazas = 0, strips = 0;
+    for (uint32_t seed = 1; seed <= 40; ++seed) {
+        LotParams p;
+        p.center = {0, 0};
+        p.seed = seed;
+        p.ground = [](Real, Real) { return Real(10.0); };
+        p.sidewalkRise = 0.12;
+        p.padFeatherInside = 1.0;
+        p.sidewalkTop = [](Real, Real, Real* y) { *y = 10.2; return true; };
+        std::vector<RenderMesh> parts;
+        for (const LotBuilding& lb : growLotBuildings(squareBlocks(), p, nullptr, &parts)) {
+            if (lb.recipe != "plaza") continue;
+            ++plazas;
+            CHECK(lb.pavedLot.size() >= 4u);
+            CHECK_APPROX(lb.paveY, lb.groundY + 0.12, 1e-9);
+            const OBB2 ob = orientedBoundingBox(lb.pavedLot);
+            CHECK(area(lb.pavedLot) > 0.65 * 4 * ob.half[0] * ob.half[1]);
+            const RenderMesh strip = pavingAprons(lb, p.sidewalkTop);
+            if (strip.vertices.empty()) continue;
+            ++strips;
+            Real top = -1e9;
+            for (const Vertex& v : strip.vertices) top = std::max(top, v.position.y);
+            CHECK(top < 10.2 + 1e-6);   // never over the sidewalk it runs under
+            CHECK(pavingAprons(lb, [](Real, Real, Real*) { return false; }).vertices.empty());
+        }
+    }
+    std::printf("  [plazas] %d, %d with a strip to the sidewalk\n", plazas, strips);
+    CHECK(plazas > 0);
+    CHECK(strips > 0);
 }
 
 // A building's pad never crosses its parcel line (ADR-0086 follow-up): the

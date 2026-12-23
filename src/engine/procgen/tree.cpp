@@ -1109,7 +1109,7 @@ void colonizeCrown(std::vector<SkeletonNode>& nodes, const TreeParams& p, uint32
     if (lobed) {
         // THE LOBES over the crown's surface: as many as cover it (its area over a lobe's disc), placed by the golden
         // spiral over the upper part of the dome and a ring under it (the underside flatter), sunk a lobe's radius in
-        const double lobeR = std::max(0.8, static_cast<double>(p.lobeSize) * rx);
+        const double lobeR = std::max(std::min(0.8, 0.4 * rx), static_cast<double>(p.lobeSize) * rx);   // (a small crown: small lobes)
         struct L { Vec3 c; double r; int tip; };
         std::vector<L> lobes;
         const double area = 2.0 * PI * rx * rx + 2.0 * PI * rx * ry;

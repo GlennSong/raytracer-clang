@@ -70,6 +70,16 @@ int wearTwigCards(TreeMesh& tree, const BranchCardSet& set, const BranchCardSpec
                   double sprayShare = 1.0);                                     // a big crown's clusters, clusterScale times a twig's
                                                                                 // size; sprayShare: of the lobes' sprays, a far level's)
 
+// LEAF TUFTS (Glenn, 2026-12-22, of a small tree in twig cards: "those leaf cards don't look good" -- packed twigs fused
+// into solid paddles, each plane its own shade): the foliage of a small lobed crown FAKED as many little cards, each a
+// loose tuft of a couple of dozen leaves their own size with the sky between them. `size` metres across, `variants` a
+// palette (picture kind 5).
+BranchCardSet bakeLeafTufts(const TreeRecipe& r, double size, int variants, uint32_t seed);
+// ...`count` of them scattered through the outer part of every lobe (TreeMesh::lobes) and at the leafy twigs' ends, turned
+// every way about out of the crown, and lit as the CROWN is: a tuft's normals are its lobe's and the crown's roundness,
+// not its card's. `scale` times their size (a further level's are fewer and larger). Returns the tufts laid.
+int wearLeafTufts(TreeMesh& tree, const BranchCardSet& set, int count, double scale, uint32_t seed);
+
 // THE NEAR FOLIAGE (Glenn, 2026-10-18: "For up close you'd want to make individual leaves and branches because they
 // will have the most scrutiny ... make sure the twigs look like they're solid like the 3D trunks/branches. The leaves
 // should have some kind of subsurface effect"): along the tree's fine branching (TreeMesh::twigs) a THIN TUBE of bark

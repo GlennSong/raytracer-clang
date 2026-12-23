@@ -1679,11 +1679,13 @@ static RoomPlan zonedFloorCut(const Poly2& plate, const BuildingParams& params, 
             const ZoneRule& R = prog.rules[static_cast<std::size_t>(rule[z])];
             Room rm;
             rm.kind = R.kind;
+            rm.finish = static_cast<int16_t>(R.finish);   // (its own fit-out: the furniture program and lamps it names)
             if (R.trade >= 0) rm.style = static_cast<uint8_t>(R.trade);   // (a restaurant floor's: its own trade)
             else if (department >= 0) rm.style = static_cast<uint8_t>(department);   // (a shop floor: its department's)
             rm.rect = Z.poly;
             rm.edge = static_cast<std::size_t>(std::max(0, Z.group));
             const bool enclosed = R.enclosed && attempt < 3 && !(attempt == 2 && opened[z]);
+            rm.open = !enclosed;
             // the door: the longest clear run onto the corridors; failing that (first and third tries), onto an open zone
             // (a copy room beside the reception opens onto the corridor, not through the reception)
             std::size_t doorEdge = Z.poly.size();
@@ -1755,6 +1757,8 @@ static RoomPlan zonedFloorCut(const Poly2& plate, const BuildingParams& params, 
                              cellUseName(R.kind), centroid(Z.poly).x, centroid(Z.poly).y, doorEdge, Z.poly.size(), best, doorMid);
             if (enclosed && best < kDoorRun) {   // no way in: it stays open floor
                 rm.kind = fillKind;
+                rm.finish = -1;
+                rm.open = true;
                 rp.rooms.push_back(rm);
                 continue;
             }

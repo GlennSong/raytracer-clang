@@ -28,8 +28,8 @@ RenderMesh buildScooter() {
     const Vec3 deck(0.15, 0.16, 0.18), metal(0.7, 0.72, 0.75), grip(0.08, 0.08, 0.09), wheel(0.2, 0.2, 0.22);
     addBlock(m, Vec3(0, 0.07, 0), Vec3(0.13, 0.035, 0.6), deck);
     addBlock(m, Vec3(0, 0.55, 0.34), Vec3(0.04, 0.95, 0.04), metal);    // the stem
-    addBlock(m, Vec3(0, 1.02, 0.34), Vec3(0.5, 0.035, 0.035), metal);   // the bar
-    for (Real x : {-0.22, 0.22}) addBlock(m, Vec3(x, 1.02, 0.34), Vec3(0.09, 0.045, 0.045), grip);
+    addBlock(m, Vec3(0, kScooterGrip.y, kScooterGrip.z), Vec3(0.5, 0.035, 0.035), metal);   // the bar
+    for (Real x : {-kScooterGrip.x, kScooterGrip.x}) addBlock(m, Vec3(x, kScooterGrip.y, kScooterGrip.z), Vec3(0.09, 0.045, 0.045), grip);
     for (Real z : {-0.3, 0.34}) addBlock(m, Vec3(0, 0.05, z), Vec3(0.03, 0.1, 0.1), wheel);
     return m;
 }

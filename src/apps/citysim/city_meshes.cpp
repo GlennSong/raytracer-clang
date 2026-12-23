@@ -70,110 +70,12 @@ engine::RenderMesh boxLyingPerson(int outfit, int variant) {
 int playerOutfit() { return kNumOutfits - 1; }
 
 namespace {
-const engine::anim::CharacterKit& lowpolyKit() {
-    static const engine::anim::CharacterKit kit = engine::anim::loadCharacterKit("lowpoly");
-    return kit;
-}
+const engine::anim::CharacterKit& lowpolyKit() { return engine::anim::peopleKit(); }
 }  // namespace
 
 
-namespace {
-const char* kitBodyName(int body) {
-    static const char* kNames[3] = {"adult", "child", "elder"};
-    return kNames[body < 0 || body > 2 ? 0 : body];
-}
-}  // namespace
-
-engine::Real kitBodyHeight(int body) {
-    namespace anim = engine::anim;
-    static engine::Real heights[3] = {0, 0, 0};
-    engine::Real& h = heights[body < 0 || body > 2 ? 0 : body];
-    if (h > 0) return h;
-    const anim::CharacterKit& kit = lowpolyKit();
-    const std::string name = kitBodyName(body);
-    h = 1.8;
-    if (!kit.valid() || !kit.bodies.count(name)) return h;
-    const anim::Skeleton& sk = kit.bodies.at(name).model.skeleton;
-    const std::vector<engine::Mat4> bind = anim::skinningMatrices(sk, anim::worldJointMatrices(sk, anim::Pose::bind(sk)));
-    engine::Real top = 0;
-    for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, anim::dealKitPerson(kit, name, 17u)))
-        for (const engine::Vertex& v : anim::skinMesh(m, bind).vertices) top = std::max(top, v.position.y);
-    if (top > 0) h = top;
-    return h;
-}
-
-namespace {
-// THE CLIP'S OWN STRIDE (Glenn, 2026-12-11: "their feet are slidey"): the legs ran on the engine's 1.5 m a cycle,
-// whatever the clip's steps were. A walk or run clip goes on the spot, so a planted foot slides back under the body
-// at the speed the clip moves; that speed over one cycle is the distance a cycle covers. Measured on the left ankle
-// while it is within 2 cm of its lowest (its stance), in the 1.8 m person's metres. `fallback` without the clip.
-engine::Real clipStride(int body, const char* clipName, engine::Real fallback) {
-    namespace anim = engine::anim;
-    const anim::CharacterKit& kit = lowpolyKit();
-    const std::string name = kitBodyName(body);
-    if (!kit.valid() || !kit.bodies.count(name)) return fallback;
-    const anim::Clip* c = kit.clip(name, clipName);
-    const anim::Skeleton& sk = kit.bodies.at(name).model.skeleton;
-    const int foot = sk.find("foot.L");
-    if (!c || foot < 0) return fallback;
-    constexpr int kSamples = 240;
-    std::vector<engine::Vec3> at(kSamples);
-    engine::Real lowest = 1e9;
-    for (int i = 0; i < kSamples; ++i) {
-        const std::vector<engine::Mat4> w = anim::worldJointMatrices(sk, anim::sampleClip(sk, *c, c->duration * i / kSamples));
-        at[static_cast<std::size_t>(i)] = w[static_cast<std::size_t>(foot)].transformPoint(engine::Vec3(0, 0, 0));
-        lowest = std::min(lowest, at[static_cast<std::size_t>(i)].y);
-    }
-    const engine::Real dt = c->duration / kSamples;
-    engine::Real back = 0, time = 0;
-    for (int i = 0; i < kSamples; ++i) {
-        const engine::Vec3& p = at[static_cast<std::size_t>(i)];
-        const engine::Vec3& q = at[static_cast<std::size_t>((i + 1) % kSamples)];
-        if (p.y > lowest + 0.02 || q.y > lowest + 0.02) continue;
-        back += p.z - q.z;   // (forward is +Z: a planted foot goes back)
-        time += dt;
-    }
-    engine::Real L = fallback;
-    if (time > 0.05 * c->duration && back > 0) L = back / time * c->duration * (1.8 / kitBodyHeight(body));
-    LOG_INFO << "[citywalk] " << name << " " << clipName << " clip: " << L << " m a stride (as drawn, 1.8 m tall)";
-    return L;
-}
-}  // namespace
-
-engine::Real kitStrideLength(int body) {
-    static engine::Real strides[3] = {0, 0, 0};
-    engine::Real& L = strides[body < 0 || body > 2 ? 0 : body];
-    if (L <= 0) L = clipStride(body, "walk", engine::kStrideLength);
-    return L;
-}
-
-engine::Real kitRunStrideLength(int body) {
-    static engine::Real strides[3] = {-1, -1, -1};
-    engine::Real& L = strides[body < 0 || body > 2 ? 0 : body];
-    if (L < 0) L = clipStride(body, "run", 0);
-    return L;
-}
-
-bool kitStride(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt, int body,
-               engine::Real stride, engine::Real runStride, KitClipTime& out) {
-    const bool running = runStride > 0 && speed > kKitRunFrom;
-    const engine::Real cycle = running ? runStride : stride;
-    if (speed > engine::kWalkAnimMinSpeed && cycle > 0) {
-        stridePhase += speed * dt / cycle;
-        stridePhase -= std::floor(stridePhase);
-        stillFor = 0;
-    } else {
-        stillFor += dt;
-    }
-    if (stillFor >= kKitStandAfter) return false;
-    // the engine's stride phase 0 is the legs crossing (strideSwing = 0); the clips' 0 is the left heel striking, a
-    // quarter of a stride before they cross
-    const char* clip = running && kitClipDuration(body, "run") > 0 ? "run" : "walk";
-    engine::Real u = stridePhase + 0.25;
-    u -= std::floor(u);
-    out.clip = clip;
-    out.seconds = u * kitClipDuration(body, clip);
-    return true;
+engine::anim::KitPerson kitPersonOf(int outfit, int body) {
+    return engine::anim::dealKitPerson(lowpolyKit(), kitBodyName(body), static_cast<uint64_t>(outfit) * 7919u + 17u);
 }
 
 namespace {
@@ -194,7 +96,7 @@ bool posedKitPerson(int outfit, int body, const char* clip, engine::Real seconds
     if (!c) return false;
     const std::vector<engine::Mat4> world = anim::worldJointMatrices(sk, anim::sampleClip(sk, *c, seconds));
     const std::vector<engine::Mat4> skin = anim::skinningMatrices(sk, world);
-    anim::KitPerson person = anim::dealKitPerson(kit, bodyName, static_cast<uint64_t>(outfit) * 7919u + 17u);
+    anim::KitPerson person = kitPersonOf(outfit, body);
     if (bottom && kit.bottoms.count(bottom)) person.bottom = bottom;
     out = engine::RenderMesh{};
     for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, person)) MeshBuilder::append(out, anim::skinMesh(m, skin));
@@ -219,37 +121,6 @@ void warnNoKit() {
     warned = true;
 }
 }  // namespace
-
-KitClipTime kitIdleClip(const std::vector<std::string>& clips, engine::Real seconds, int body, uint32_t who) {
-    KitClipTime out;
-    if (clips.empty()) return out;
-    // the turn's length: the first loop's (the set's loops are made the same length)
-    const engine::Real first = kitClipDuration(body, clips[0]);
-    const engine::Real turn = first > 0 ? first : 5.0;
-    const engine::Real t = std::max(seconds, engine::Real(0));
-    const uint32_t k = static_cast<uint32_t>(t / turn);
-    const std::string& pick = clips.size() == 1 ? clips[0] : clips[engine::hashPair(who, k) % clips.size()];
-    const engine::Real d = kitClipDuration(body, pick);
-    if (d <= 0) return out;
-    out.clip = pick;
-    out.seconds = std::fmod(t - turn * k, d);
-    return out;
-}
-
-const std::vector<std::string>* kitWaitIdles() {
-    const engine::anim::CharacterKit& kit = lowpolyKit();
-    if (!kit.valid()) return nullptr;
-    std::map<std::string, std::vector<std::string>>::const_iterator it = kit.idleSets.find("wait");
-    return it == kit.idleSets.end() || it->second.empty() ? nullptr : &it->second;
-}
-
-bool kitAvailable() { return lowpolyKit().valid(); }
-
-engine::Real kitClipDuration(int body, const std::string& clip) {
-    const engine::anim::CharacterKit& kit = lowpolyKit();
-    const engine::anim::Clip* c = kit.valid() ? kit.clip(kitBodyName(body), clip) : nullptr;
-    return c && c->duration > 0 ? c->duration : 0;
-}
 
 engine::RenderMesh buildKitPersonMesh(int outfit, int body, const std::string& clip, engine::Real seconds) {
     engine::RenderMesh out;
@@ -278,7 +149,7 @@ engine::RenderMesh buildKitSkinMesh(int outfit, int body) {
     const std::string bodyName = kitBodyName(body);
     engine::RenderMesh out;
     if (!kit.valid() || !kit.bodies.count(bodyName)) return out;
-    const anim::KitPerson person = anim::dealKitPerson(kit, bodyName, static_cast<uint64_t>(outfit) * 7919u + 17u);
+    const anim::KitPerson person = kitPersonOf(outfit, body);
     for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, person)) MeshBuilder::append(out, anim::packSkinInfluences(m));
     return out;
 }
@@ -308,48 +179,6 @@ bool kitClipFrames(int body, const std::string& clip, std::vector<float>& frames
         anim::appendSkinRows(anim::skinningMatrices(sk, world), framing, engine::Renderer::kCrowdJoints, frames);
     }
     return true;
-}
-
-namespace {
-std::vector<std::string>& clipNames() {
-    static std::vector<std::string> names;
-    return names;
-}
-}  // namespace
-
-int kitClipId(const std::string& clip) {
-    std::vector<std::string>& names = clipNames();
-    std::vector<std::string>::iterator it = std::find(names.begin(), names.end(), clip);
-    if (it != names.end()) return static_cast<int>(it - names.begin());
-    names.push_back(clip);
-    return static_cast<int>(names.size()) - 1;
-}
-
-const std::string& kitClipName(int id) {
-    static const std::string none;
-    const std::vector<std::string>& names = clipNames();
-    return id >= 0 && id < static_cast<int>(names.size()) ? names[static_cast<std::size_t>(id)] : none;
-}
-
-void kitAnimTo(KitAnim& a, const KitClipTime& want, engine::Real duration, engine::Real dt) {
-    const int id = kitClipId(want.clip);
-    if (id == a.clip) {
-        // on in the same clip: its time moved the short way round to the one wanted (a loop wraps; the time runs on)
-        engine::Real d = want.seconds - (duration > 0 ? std::fmod(a.t, duration) : a.t);
-        if (duration > 0) d -= duration * std::floor(d / duration + 0.5);
-        a.t += d;
-    } else {
-        // A NEW CLIP: what played fades out where it was left (a clip fading out already is dropped)
-        a.from = a.clip;
-        a.fromT = a.t;
-        a.fade = a.clip < 0 ? 1 : 0;
-        a.clip = id;
-        a.t = want.seconds;
-    }
-    if (a.from >= 0) {
-        a.fade = std::min<engine::Real>(1, a.fade + dt / kKitBlend);
-        if (a.fade >= 1) a.from = -1;
-    }
 }
 
 // SITTING ON A SEAT: origin where the seat meets the body under the hips -- the lowest point of the buttocks and

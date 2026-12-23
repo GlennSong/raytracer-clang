@@ -104,12 +104,26 @@ CirculationPlan corePreset(const Poly2& plan, const std::vector<MassTier>& tiers
 // `valid` false when it fits nowhere. `lifts` as corePreset's.
 CirculationPlan apartPreset(const Poly2& plan, const std::vector<MassTier>& tiers, const BuildingParams& params,
                             std::size_t entranceEdge, bool ends, bool facing, int lifts = 0);
+// THE CORE AT THE SIDE (Glenn, 2026-12-22: "elevators are always placed in the middle of the floor and that means the
+// entire floor is unusable if the building isn't large"): the same row of shafts with its back to the wall away from the
+// street, in a corner of it when that fits (a party wall's corner first: nobody loses a window), the corridor only
+// before its doors and at its free end. Up to kOneStairFloors floors it is one stairwell and the lift. Never across a
+// door at the ground. `valid` false where no wall takes it.
+CirculationPlan sidePreset(const Poly2& plan, const std::vector<MassTier>& tiers, const BuildingParams& params,
+                           std::size_t entranceEdge, int lifts = 0);
+constexpr int kOneStairFloors = 6;
+// A core in the middle, corridor and all, that takes more than this much of the top tier's floor goes to the side.
+constexpr Real kCoreShareMax = 0.28;
+bool wantsSideCore(const BuildingParams& params, const std::vector<MassTier>& tiers);
+// The core stands against plan edge `edge`: that wall has windows and no shops, a shop there would open onto a shaft
+// (shape_grammar.cpp groundModeFor).
+bool coreAgainstWall(const Poly2& plan, const BuildingParams& params, std::size_t edge, std::size_t entranceEdge);
 // A LAYOUT: the stairs at the ends or beside the lifts, the lifts in one bank or two facing.
 struct CirculationLayout {
     bool ends = false;
     bool facing = false;
 };
-// The words a level or a script names them by (BuildingParams::stairPlace / liftBanks): stairs "core" 1 | "ends" 2,
+// The words a level or a script names them by (BuildingParams::stairPlace / liftBanks): stairs "core" 1 | "ends" 2 | "side" 3 (the whole core at the side),
 // lifts "bank" 1 | "facing" 2; anything else 0, auto.
 uint8_t stairPlaceOf(const std::string& word);
 uint8_t liftBanksOf(const std::string& word);

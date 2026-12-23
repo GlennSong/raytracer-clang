@@ -4,7 +4,7 @@
 // WHERE A BUILDING'S ROOM PROBES STAND (room-probes plan step 1, ~/.claude/plans/room-probes.md). Light probes --
 // points that gather the light arriving from every direction -- placed inside the rooms, so a room's surfaces read only
 // their own room's light: one small grid per room the floor planner made (storeyRooms: the same rooms the walls are
-// built from), and one per storey for what no room covers (corridors, the lobby, landings). Each grid fills its room's
+// built from), and one per storey for what no walled room covers (corridors, the lobby, landings, an open floor's zones). Each grid fills its room's
 // box at about `spacing` apart, the outer probes `inset` in from the walls, the floor and the ceiling; a probe outside
 // its room's outline (a curved room), in another room, in the core's shafts or in a stair well is not placed. Pure:
 // the renderer's pool and gather (step 2) and the lookup (step 3) take these as they are.

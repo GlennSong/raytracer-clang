@@ -16,8 +16,11 @@ local a = params{
   plinth  = { 0.08, min = 0, max = 0.15 },        -- the recessed foot it stands on (0: none, a wall cupboard)
   finish  = { "wood", "white", "black", "steel" },
   wood    = kit.wood_names,
+  top     = { "none", "stone", "wood" },          -- a kitchen worktop over it, the last 4 cm of its height
+  sink    = false,                                -- a steel basin and its mixer in the worktop
 }
-local W, H, D, FOOT = a.width, a.height, a.depth, a.plinth
+local TOP = a.top ~= "none" and 0.04 or 0.0
+local W, H, D, FOOT = a.width, a.height - TOP, a.depth, a.plinth
 local doors, shelves = math.floor(a.doors + 0.5), math.floor(a.shelves + 0.5)
 local col, part = kit.finish(a.finish == "wood" and a.wood or a.finish)
 local handle = a.finish == "black" and kit.CHROME or kit.BLACK * 2
@@ -37,8 +40,30 @@ for i = 1, shelves do
   if not (a.rail == "rail" and i > 1) then c.box(part, V(0, y, -0.01), V(W - 2 * T, T, D - 0.04), 0.0, col * 0.9, 1) end
 end
 if a.rail == "rail" then c.rod("metal", V(-W / 2 + T, H - 0.12, 0), V(W / 2 - T, H - 0.12, 0), 0.012, kit.CHROME, 10) end
+if TOP > 0 then
+  -- the worktop runs flush at the sides, so a row of units has one long top, and 2 cm over the doors at the front
+  local tcol = a.top == "stone" and V(0.20, 0.20, 0.21) or kit.finish(a.wood)
+  local tpart, y = a.top == "stone" and "ceramic" or "wood", H + TOP / 2
+  local z0, z1 = -D / 2, D / 2 + 0.04
+  if a.sink then
+    local bw, b0, b1, deep = W * 0.72, -D * 0.22, D * 0.40, 0.17           -- the basin's opening, and its depth
+    c.box(tpart, V(0, y, (z0 + b0) / 2), V(W, TOP, b0 - z0), 0.0, tcol, 1)
+    c.box(tpart, V(0, y, (b1 + z1) / 2), V(W, TOP, z1 - b1), 0.0, tcol, 1)
+    for _, s in ipairs{ -1, 1 } do c.box(tpart, V(s * (W + bw) / 4, y, (b0 + b1) / 2), V((W - bw) / 2, TOP, b1 - b0), 0.0, tcol, 1) end
+    local steel, top = kit.metal.steel, H + TOP + 0.002
+    c.box("metal", V(0, top - deep, (b0 + b1) / 2), V(bw, 0.006, b1 - b0), 0.0, steel, 1)
+    for _, s in ipairs{ -1, 1 } do c.box("metal", V(s * bw / 2, top - deep / 2, (b0 + b1) / 2), V(0.008, deep, b1 - b0), 0.0, steel, 1) end
+    for _, z in ipairs{ b0, b1 } do c.box("metal", V(0, top - deep / 2, z), V(bw, deep, 0.008), 0.0, steel, 1) end
+    local tz = (z0 + b0) / 2 + 0.02
+    c.turned("metal", V(0, top, tz), { { 0.025, 0 }, { 0.022, 0.03 }, { 0.012, 0.04 }, { 0.012, 0.26 }, { 0, 0.27 } }, kit.CHROME, nil, 12)
+    c.rod("metal", V(0, top + 0.25, tz), V(0, top + 0.22, tz + 0.17), 0.012, kit.CHROME, 10)
+  else
+    c.box(tpart, V(0, y, (z0 + z1) / 2), V(W, TOP, z1 - z0), 0.0, tcol, 1)
+  end
+  m:shape("worktop", { box = { W, TOP, z1 - z0 }, pos = { 0, y, (z0 + z1) / 2 } })
+end
 kit.put(m, m, c)
-kit.far_box(m, m, part, { W, H, D }, { 0, H / 2, 0 }, col, far)
+kit.far_box(m, m, part, { W, H + TOP, D }, { 0, (H + TOP) / 2, 0 }, col, far)
 -- solid as its sides, back, top and bottom, so an open cupboard can be reached into
 m:shape("back", { box = { W, H, T }, pos = { 0, H / 2, -D / 2 + T / 2 } })
 m:shape("left", { box = { T, H, D }, pos = { -W / 2 + T / 2, H / 2, 0 } })

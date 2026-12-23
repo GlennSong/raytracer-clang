@@ -400,8 +400,11 @@ TEST_CASE(fleet_catalogue_is_the_size_the_car_is_built_at) {
         double loX = 1e30, hiX = -1e30, loZ = 1e30, hiZ = -1e30;
         // (a bike's wheels ARE its ends, standing past its guards: its drawn length is the shell with them)
         for (const Vertex& v : (bike ? body.mesh : body.chassis).vertices) {
-            loX = std::min(loX, static_cast<double>(v.position.x));
-            hiX = std::max(hiX, static_cast<double>(v.position.x));
+            // (a car's width is quoted without its wing mirrors, which stand on the doors above this)
+            if (bike || v.position.y < 0) {
+                loX = std::min(loX, static_cast<double>(v.position.x));
+                hiX = std::max(hiX, static_cast<double>(v.position.x));
+            }
             loZ = std::min(loZ, static_cast<double>(v.position.z));
             hiZ = std::max(hiZ, static_cast<double>(v.position.z));
         }
@@ -785,8 +788,7 @@ TEST_CASE(fleet_bodies_have_no_roof_glass_and_a_floor) {
 // A back seat is the model's own bench (rear_hip), not a guess (Glenn, in a cab: "He's poking out the back of the
 // car" -- the city put a back seat 0.85 m behind the driver of a model with no bench, in the boot). Where a body
 // has one it is behind the driver, inside the body, and a car's seated passenger there keeps their head under the
-// roof. (The kit sedan has none: 1.6 m from the windscreen's foot to the rear window's, so a bench 0.85 m behind
-// the front seats would be under the rear window. A cab of that model seats its rider in front.)
+// roof. (The kit sedan had none until its cabin was made longer: ADR-0762.)
 TEST_CASE(fleet_back_bench_is_inside_the_car) {
     for (const char* fleet : {"", "fleet_mixed"}) {
         VehiclesVM v;
@@ -1000,6 +1002,41 @@ TEST_CASE(drivable_spec_carries_its_tank) {
     CHECK_APPROX(hatch.fuel.tank, 38.0, 1e-9);
     CHECK_APPROX(hatch.fuel.pace, base.pace, 1e-9);
     CHECK(bus.fuel.tank > 5 * hatch.fuel.tank);
+}
+
+// ITS OWN WHEELS (ADR-0762): the driven car and one taken from the traffic grow the kit's wheel, true size, its axle on x
+// and its finishes tagged (vehicle_lamps.h) -- a driven car wore plain black cylinders
+TEST_CASE(driven_cars_wear_the_kits_wheel) {
+    VehiclesVM v;
+    CHECK(v.loaded);
+    std::string err;
+    for (const char* name : {"sedan", "taxi", "hatchback", "jeep", "pickup"}) {
+        VehicleSpec spec;
+        CHECK(loadVehicleSpec(v.vm, std::string("return vehicle.") + name + "(seed, {})", 1u, spec, &err));
+        CHECK(spec.wheelMesh != nullptr);
+        if (!spec.wheelMesh) continue;
+        CHECK(!spec.config.wheels.empty());
+        const double r = spec.config.wheels.front().radius, w = spec.config.wheels.front().width;
+        double far = 0, wide = 0;
+        int rubber = 0, lens = 0, tread = 0;
+        for (const Vertex& vert : spec.wheelMesh->vertices) {
+            CHECK(std::isfinite(vert.position.x) && std::isfinite(vert.position.y) && std::isfinite(vert.position.z));
+            far = std::max(far, std::hypot(static_cast<double>(vert.position.y), static_cast<double>(vert.position.z)));
+            wide = std::max(wide, std::fabs(static_cast<double>(vert.position.x)));
+            if (vert.u <= kFinishTagBase + 0.5f && vert.v > 0.8f) ++rubber;
+            if (isLensTag(vert.u)) ++lens;
+            if (vert.u <= kTreadTagBase) {
+                ++tread;
+                CHECK(vert.u >= kTreadTagBase - 1.001f);
+            }
+        }
+        CHECK_APPROX(far, r, 0.005);
+        CHECK(wide <= w * 0.5 + 0.01);
+        CHECK(rubber > 0);
+        CHECK(tread > 0);
+        CHECK(spec.wheelMesh->indices.size() / 3 < 3500);   // (the tread is shaded, not modelled: ADR-0763)
+        CHECK(lens == 0);
+    }
 }
 
 // ITS CARGO SPACE (ADR-0358): a saloon's boot under its lid, a hatchback's floor behind its hatch, a pickup's bed

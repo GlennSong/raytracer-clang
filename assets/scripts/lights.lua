@@ -130,6 +130,9 @@ return {
                    fitting = "round", shadow = true, size = 0.15 },
     room_pendant = { candela = 250, type = "point", color = { 1.0, 0.72, 0.45 }, intensity = 2.5, range = 4, pool = "rooms",
                      fitting = "pendant", shadow = true, size = 0.08 },
+    -- a loft's pendant (floor_programs.lua `lofts`): a big warm lamp over an open floor under a 3.6 m ceiling
+    loft_pendant = { candela = 700, type = "point", color = { 1.0, 0.76, 0.50 }, intensity = 9, range = 9, pool = "rooms",
+                     shadow = true, size = 0.10 },
     -- the Cornell box's ceiling light (cornell_box.lua; a model's room keeps it to its box, ADR-0652; and the Cornell
     -- house's Cornell room, floor_programs.lua): a white panel over a 5.5 m room, the room's only light
     cornell_panel = { candela = 8000, type = "point", color = { 1.0, 0.92, 0.8 }, intensity = 25, range = 10, pool = "rooms",

@@ -48,11 +48,12 @@ public:
     // dependencies (no clock; renderer nullable — without it, surface maps
     // stay unbound and parts shade flat).
     void step(World& world, PhysicsWorld* phys, AssetManager& assets,
-              Renderer* renderer, const Vec3& player);
+              Renderer* renderer, const Vec3& player, const Vec3* camera = nullptr);   // (`camera`: where doors are seen from)
 
     std::size_t residentCount() const { return resident_.size(); }
 
     static constexpr double APPROACH_M = 6.0;   // build when this near a door
+    static constexpr double SHUT_M = 320.0;   // (past the distance full facades are drawn to)
     static constexpr double RELEASE_M = 40.0;   // free when this far from all
     static constexpr std::size_t MAX_RESIDENT = 5;
     static constexpr std::uint64_t FREE_EVERY = 120;   // steps between GPU frees
@@ -69,6 +70,8 @@ public:
     static int storeyOf(const BuildingRecord& r, Real y, Real feetDrop = 0.7);
     // The window a resident holds ([k0, k1); k1 < 0 = whole); k1 = 0 when absent.
     void residentWindow(std::size_t key, int& k0, int& k1) const;
+    // How many of a record's doorways, street and balcony, are filled with a shut door just now.
+    std::size_t shutDoorCount(std::size_t key) const;
 
 private:
     struct Resident {
@@ -91,6 +94,19 @@ private:
     void release(World& world, PhysicsWorld* phys, std::size_t key);
 
     PhysicsSystem* physics_ = nullptr;
+    // THE DOORS SHUT (shape_grammar.h closedDoor): what stands in a building's doorways, street and balcony, while its
+    // rooms are not there -- else its walls have holes to see through. A tower's rooms are only on the storeys round
+    // the player, so its other storeys' balcony doors stay shut. Within SHUT_M, all of them one group a part.
+    struct Shut { Mat4 at; int part; };   // a door, and what fills it: Glass, GlassLit or Door
+    struct ShutDoors { int k0 = 0, k1 = 0; std::vector<Shut> doors; };   // a building's, and the residentWindow they allow for
+    void shutDoors(World& world, AssetManager& assets, const struct CityBuildings& city, const Vec2& at);
+    std::vector<Shut> doorsShutIn(const struct BuildingRecord& r, std::size_t key, int k0, int k1);   // ([k0, k1): residentWindow's)
+    void openAllDoors(World& world, AssetManager& assets);
+    std::map<std::size_t, ShutDoors> shut_;   // by record
+    std::vector<std::pair<int, Entity>> shutGroups_;  // a part, and its group
+    // The balcony doors of a record (they are its layout's: worked out once).
+    const std::vector<BalconyDoor>& balconiesOf(const struct BuildingRecord& r, std::size_t key);
+    std::unordered_map<std::size_t, std::vector<BalconyDoor>> balconies_;
     std::unordered_map<std::size_t, Resident> resident_;   // key: record index
     // Baked surface texture sets (WoodSiding, Concrete, ...), one per surface
     // id, session-lived like the loader's SurfaceTexCache. Without this bind
@@ -106,12 +122,13 @@ private:
         std::string prefab;
         Real back = -1;
         Real turn = 0;         // degrees about +y, on top of the kit piece's own facing (a prefab that faces the other way)
+        Real widest = 0;       // > 0: a kit piece wider than this stays the kit's (a lecture hall's 4 m whiteboard)
         std::string surface;   // the prefab's marker that what stood on the kit piece now rides ("": nothing rides)
     };
     void readSwaps(const std::string& file);
     // DOORS IN THE DOORWAYS (CityBuildings::prefabDoors, building_doors.lua): which door prefab hangs where. Each
     // entry is a list of prefab names a building picks one of; an empty list leaves the doorway open.
-    struct DoorChoice { std::vector<std::string> front, back, inside, insideGlass; };
+    struct DoorChoice { std::vector<std::string> front, back, inside, insideGlass, balcony; };
     void readDoors(const std::string& file);
     const std::vector<std::string>& doorsFor(const struct BuildingRecord& r, std::vector<std::string> DoorChoice::* which) const;
     // One copy of door prefab `name`, its recipe run to fill an opening `width` x `height` (the recipe's fill_width

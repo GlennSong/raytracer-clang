@@ -24,6 +24,10 @@
 
 namespace engine {
 
+// The solid shape of one placed kit piece (its description's own boxes, or its footprint box), added to `collider`; nothing
+// for a piece that is not solid. A piece stood as a prefab has its prefab's shapes instead (BuildingInteriorSystem).
+void appendPieceCollision(const PlacedPiece& piece, RenderMesh& collider);
+
 // Furnish every room of one storey whose floor is at y0. `seed` picks the building's wood, fabric and kitchen style.
 // `ceilingY` > 0: the rooms' ceiling height (world) -- each room gets its light fixtures there, and `lightsOut`, when
 // given, each fitting's light with its room (ADR-0365).

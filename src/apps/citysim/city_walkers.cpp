@@ -638,16 +638,12 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
     // (`knock` on one with no capsule: it is given one at the next tick, and thrown once it has it, ADR-0528)
     if (knockPending_) knockAgent_ = nearestAgent;
     bool thrownNearest = false;
-    // THE THROWN GET UP where they landed: the capsule stood over the torso, the walk resumed
+    // THE THROWN GET UP where they landed: the capsule stood on their feet, the walk resumed
     for (const WalkerRagdolls::Up& up : ragdolls_.step(world, pw, dt))
         for (Walker& w : walkers_)
             if (w.agentId == up.owner) {
                 if (CharacterController* c = world.get<CharacterController>(w.entity)) {
-                    Vec3 stand = up.torso + Vec3(0, kCapsuleHalf + kCapsuleRadius, 0);
-                    PhysicsWorld::RayHit g;
-                    if (pw.castRayHit(up.torso + Vec3(0, 1.0, 0), Vec3(0, -3.0, 0), g))
-                        stand = Vec3(up.torso.x, g.point.y + kCapsuleHalf + kCapsuleRadius + 0.05, up.torso.z);
-                    pw.setCharacterPosition(c->characterId, stand);
+                    pw.setCharacterPosition(c->characterId, up.feet + Vec3(0, kCapsuleHalf + kCapsuleRadius + 0.05, 0));
                 }
                 w.knock.timer = 0;
                 break;
@@ -872,8 +868,10 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
             if (!std::isfinite(speed)) continue;
             speed = std::min(speed, dodgeTuning.throwCap);
             const Vec3 throwV(away.x * speed * 0.8, 2.0 + 0.15 * speed, away.y * speed * 0.8);
-            if (ragdolls_.knock(world, ctx.assets, pw, w.agentId, pos, w.facing,
-                                (kCapsuleHalf + kCapsuleRadius) / engine::BlockBody::kHalfHeight, w.outfit, throwV) >= 0) {
+            const Real tall = sim.bodyScale(w.agentId);   // (as they are drawn: about the feet)
+            const Vec3 middle = pos - Vec3(0, (kCapsuleHalf + kCapsuleRadius) * (1.0 - tall), 0);
+            if (ragdolls_.knock(world, ctx.assets, pw, w.agentId, middle, w.facing, tall, w.outfit,
+                                bodyKindOf(sim, w.agentId), throwV) >= 0) {
                 ++knocks_;
                 thrownNearest = thrownNearest || c >= cars.size();
             }
@@ -1025,7 +1023,7 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         Real yaw = std::atan2(w.facing.x, w.facing.y);
         Quat yawQ = Quat::fromAxisAngle(Vec3(0, 1, 0), yaw);
         if (ragdolls_.down(w.agentId)) {
-            // limp: the ragdoll's blocks are the body; the walker mesh vanishes (scale 0) at its capsule
+            // limp, or getting up: the ragdoll's person is the body; the walker mesh vanishes (scale 0) at its capsule
             t->position = pos;
             t->orientation = yawQ;
             t->scale = Vec3(0, 0, 0);

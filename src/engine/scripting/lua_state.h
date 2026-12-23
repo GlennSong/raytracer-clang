@@ -25,6 +25,11 @@ struct ScriptVM::Impl {
 // The raw state behind a ScriptVM (scripting-module-internal use only).
 inline lua_State* luaState(ScriptVM& vm) { return vm.impl()->L; }
 
+// LOAD A SCRIPT'S TEXT, PARSED ONCE A PROCESS: luaL_loadbuffer, but the compiled chunk is kept (by its text and name) and
+// later states load that. A city's walls run the same few recipes in tens of thousands of fresh states, and parsing them
+// was over half the time. The same code runs either way, errors and line numbers included. Any thread may call it.
+int loadScriptChunk(lua_State* L, const std::string& code, const std::string& chunkName);
+
 }  // namespace engine
 
 #endif

@@ -350,3 +350,52 @@ TEST_CASE(a_layout_too_wide_for_its_lifts_gives_way_before_a_lift_is_dropped) {
     const CirculationPlan s = circulationOf(small, {MassTier{small, 0}}, p, entranceEdgeFor(small, p));
     CHECK(s.valid && count(s, Shaft::Kind::Hoistway) >= 1 && count(s, Shaft::Kind::Hoistway) < 3);
 }
+
+// A SMALL FLOOR KEEPS ITS MIDDLE (Glenn, 2026-12-22: "elevators are always placed in the middle of the floor and that
+// means the entire floor is unusable if the building isn't large"): the lifts and stairs stand against a wall, clear of
+// every door, and the widest clear square of floor is a good deal wider than with the core in the middle.
+TEST_CASE(a_small_building_keeps_its_lifts_at_the_side) {
+    const Real sizes[][2] = {{16, 16}, {18, 14}, {20, 20}, {22, 16}, {24, 18}, {14, 22}};
+    // the side of the widest square clear of the shafts, on a half-metre grid inside the walls
+    auto widest = [](const CirculationPlan& c, Real w, Real d) {
+        const Poly2 r = c.rect();
+        Real best = 0;
+        for (Real x = 0.6; x < w - 1; x += 0.5)
+            for (Real y = 0.6; y < d - 1; y += 0.5)
+                for (Real s = best + 0.5; x + s <= w - 0.6 && y + s <= d - 0.6; s += 0.5) {
+                    Real x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;   // (the shafts stand square to the plan)
+                    for (const Vec2& q : r) { x0 = std::min(x0, q.x); x1 = std::max(x1, q.x); y0 = std::min(y0, q.y); y1 = std::max(y1, q.y); }
+                    if (x < x1 && x + s > x0 && y < y1 && y + s > y0) break;
+                    best = s;
+                }
+        return best;
+    };
+    int atSide = 0, buildings = 0;
+    for (const auto& sz : sizes)
+        for (int floors : {4, 6, 8})
+            for (uint32_t seed = 1; seed <= 3; ++seed) {
+                const Poly2 plan = {{0, 0}, {sz[0], 0}, {sz[0], sz[1]}, {0, sz[1]}};
+                BuildingParams p = towerParams(floors);
+                p.seed = seed;
+                const std::size_t e = entranceEdgeFor(plan, p);
+                const CirculationPlan c = circulationFor(plan, p, e);
+                CHECK(c.valid);
+                if (!c.valid) continue;
+                ++buildings;
+                CHECK(count(c, Shaft::Kind::Stair) == (floors > kOneStairFloors ? 2 : 1) || c.blocks.size() > 1);
+                Real gap = 1e9;   // the block to the nearest outside wall
+                for (const Vec2& q : c.rect()) gap = std::min({gap, q.x, q.y, sz[0] - q.x, sz[1] - q.y});
+                if (gap < 1.0) ++atSide;
+                BuildingParams mid = p;
+                mid.stairPlace = 1;
+                const CirculationPlan m = circulationFor(plan, mid, e);
+                const Real open = widest(c, sz[0], sz[1]), was = m.valid ? widest(m, sz[0], sz[1]) : 0;
+                if (seed == 1) std::printf("    [side core] %gx%g m, %d floors: a clear square of %.1f m (%.1f with the core in the middle)\n", sz[0], sz[1], floors, open, was);
+                CHECK(open > was + 1.0);
+            }
+    CHECK(atSide == buildings);
+    // a big plate keeps the classic core in its middle
+    const Poly2 big = {{0, 0}, {44, 0}, {44, 40}, {0, 40}};
+    const BuildingParams p = towerParams(8);
+    CHECK(!wantsSideCore(p, massStack(big, p)));
+}

@@ -37,6 +37,39 @@
 
 local function office_kind(tags) return { family = "seating", tags = tags } end
 
+-- GROUPS SEVERAL ROOMS HAVE, at the distances people use them at; each with a tighter one for a room too small for it.
+-- A sofa and its low table: 40 cm between them, to sit down and still reach a cup. `with`: more pieces of the group.
+local function sofa_group(sides, more)
+  local function at(z)
+    local set = { { pick = { family = "seating", tags = { "living" } }, x = 1.08, fit = { 2.16, 1.0 } } }
+    if more and more.with then for _, m in ipairs(more.with) do table.insert(set, m) end end
+    table.insert(set, { pick = { family = "surface", tags = { "living" } }, x = 1.08, z = z, fit = { 1.2, 0.7 } })
+    return { wall = { 2.16, z + 0.6 }, sides = sides, clear = more and more.clear, set = set }
+  end
+  return { one_of = { at(1.35) }, fallback = at(1.15) }
+end
+-- A table for two at a wall: the near chair can be pushed back off the table before it meets the wall.
+local function table_for_two(sides)
+  local function at(z)
+    return { wall = { 1.4, z + 1.85 }, sides = sides, set = {
+      { pick = { family = "surface", tags = { "dining" } }, x = 0.7, z = z + 0.5, fit = { 1.4, 0.9 } },
+      { pick = { family = "seating", tags = { "dining" } }, x = 0.7, z = z, fit = { 0.6, 0.6 } },
+      { pick = { family = "seating", tags = { "dining" } }, x = 0.7, z = z + 1.85, faces = "wall", fit = { 0.6, 0.6 } },
+    } }
+  end
+  return { one_of = { at(0.35) }, fallback = at(0.0) }
+end
+-- A front desk `w` wide against a wall, a clerk's chair behind it at each of `chairs`, with room to stand up between.
+local function front_desk(w, sides, chairs)
+  local function at(z)
+    local set = {}
+    for _, x in ipairs(chairs) do table.insert(set, { pick = "office_chair", x = x, z = 0.05, fit = { 0.7, 0.7 } }) end
+    table.insert(set, { pick = "reception_desk", x = w / 2, z = z })
+    return { wall = { w, z + 0.85 }, sides = sides, set = set }
+  end
+  return { one_of = { at(1.0) }, fallback = at(0.75) }
+end
+
 furniture_rooms = {
   office = {
     -- the desk backs onto the window, its chair in front facing it, the monitor on top; two in a wide office
@@ -52,12 +85,15 @@ furniture_rooms = {
 
   bedroom = {
     -- the bed, head to a wall, between two nightstands; a wardrobe on another wall
-    { wall = { 2.6, 2.12 }, sides = "long", ring_sides = { 1, 3, 0 },
-      set = {
-        { pick = { family = "storage", tags = { "bedroom" } }, x = 0.25, fit = { 0.5, 0.5 } },
-        { pick = { family = "sleeping", tags = { "bedroom" } }, x = 1.3 },
-        { pick = { family = "storage", tags = { "bedroom" } }, x = 2.35, fit = { 0.5, 0.5 } },
-      } },
+    -- (a small room: the bed alone; a smaller one still, a single)
+    { one_of = { { wall = { 2.6, 2.12 }, sides = "long", ring_sides = { 1, 3, 0 },
+        set = {
+          { pick = { family = "storage", tags = { "bedroom" } }, x = 0.25, fit = { 0.5, 0.5 } },
+          { pick = { family = "sleeping", tags = { "bedroom" } }, x = 1.3 },
+          { pick = { family = "storage", tags = { "bedroom" } }, x = 2.35, fit = { 0.5, 0.5 } },
+        } } },
+      fallback = { one_of = { { wall = { 1.7, 2.12 }, sides = { 1, 3, 2, 0 }, pick = { family = "sleeping", tags = { "bedroom" } } } },
+        fallback = { wall = { 1.1, 2.12 }, sides = { 1, 3, 2, 0 }, pick = "single_bed" } } },
     { wall = { 1.2, 0.6 }, sides = { 1, 3, 0, 2 }, tall = true, clear = 0.7, pick = { family = "storage", tags = { "bedroom" } } },
   },
 
@@ -70,21 +106,12 @@ furniture_rooms = {
       } },
     { counter = "kitchenette", wall = { 0, 0.64 }, sides = { 2, 1, 3 }, tall = true,
       base = "kitchen_base", sink = "kitchen_sink", tall_unit = "kitchen_tall" },
-    { wall = { 2.16, 1.75 }, sides = { 2, 0, 1, 3 },
-      set = {
-        { pick = { family = "seating", tags = { "living" } }, x = 1.08, fit = { 2.16, 1.0 } },
-        { pick = { family = "surface", tags = { "living" } }, x = 1.08, z = 1.15, fit = { 1.2, 0.7 } },
-      } },
+    sofa_group({ 2, 0, 1, 3 }),
   },
 
   living = {
     -- the sofa on a long wall with a rug and a coffee table before it, the TV across the room, an armchair
-    { wall = { 2.16, 1.75 }, sides = "long",
-      set = {
-        { pick = { family = "seating", tags = { "living" } }, x = 1.08, fit = { 2.16, 1.0 } },
-        { pick = { family = "decor", tags = { "living", "floor" } }, x = 1.08, z = 0.75 },
-        { pick = { family = "surface", tags = { "living" } }, x = 1.08, z = 1.15, fit = { 1.2, 0.7 } },
-      } },
+    sofa_group("long", { with = { { pick = { family = "decor", tags = { "living", "floor" } }, x = 1.08, z = 0.75 } } }),
     { wall = { 1.6, 0.42 }, sides = "opposite", tall = true, clear = 0.8, pick = { family = "storage", tags = { "living" } } },
     { wall = { 0.84, 0.84 }, sides = { 1, 3, 0, 2 }, pick = { family = "seating", tags = { "living" } } },
   },
@@ -93,12 +120,7 @@ furniture_rooms = {
     -- the counter run on the longest wall (fridge tower, sink, hob, a wall cupboard over each base), a table for two
     { counter = "kitchen", wall = { 0, 0.64 }, sides = "long", tall = true, clear = 0.9,
       base = "kitchen_base", sink = "kitchen_sink", hob = "kitchen_hob", tall_unit = "kitchen_tall", wall_unit = "kitchen_wall" },
-    { wall = { 1.4, 1.85 }, sides = { 0, 1, 2, 3 },
-      set = {
-        { pick = { family = "surface", tags = { "dining" } }, x = 0.7, z = 0.5, fit = { 1.4, 0.9 } },
-        { pick = { family = "seating", tags = { "dining" } }, x = 0.7, z = 0.0, fit = { 0.6, 0.6 } },
-        { pick = { family = "seating", tags = { "dining" } }, x = 0.7, z = 1.85, faces = "wall", fit = { 0.6, 0.6 } },
-      } },
+    table_for_two({ 0, 1, 2, 3 }),
   },
 
   open_plan = {
@@ -142,11 +164,7 @@ furniture_rooms = {
   reception = {
     -- an office floor's front desk, its back to the screen, facing the lifts across the corridor: the receptionist's
     -- chair behind it; a chair for visitors at each end of the room, a plant
-    { wall = { 2.4, 1.6 }, sides = { 0 },
-      set = {
-        { pick = "office_chair", x = 1.2, z = 0.05, fit = { 0.7, 0.7 } },
-        { pick = "reception_desk", x = 1.2, z = 0.75 },
-      } },
+    front_desk(2.4, { 0 }, { 1.2 }),
     { wall = { 0.84, 0.84 }, sides = { 1 }, pick = "lounge_chair" },
     { wall = { 0.84, 0.84 }, sides = { 3 }, pick = "lounge_chair" },
     { wall = { 0.9, 0.9 }, sides = { 3, 1 }, pick = { family = "decor", tags = { "plant" } } },
@@ -155,7 +173,7 @@ furniture_rooms = {
   gallery = {
     -- a museum's room: pictures round the walls (never over a window), glass display cases down the middle, a bench
     { grid = { 1.6, 0.7 }, from = 2.2, aisle = { 1.8, 2.0 }, pick = "display_case" },
-    { wall = { 1.8, 0.6 }, sides = { 2, 1, 3 }, clear = 1.0, pick = "bench" },
+    { wall = { 1.8, 0.66 }, sides = { 2, 1, 3 }, clear = 1.0, pick = "bench" },
     { hang = "picture", sides = { 1, 3, 2, 0 } },
     { hang = "picture", sides = { 3, 1, 2, 0 } },
     { hang = "picture", sides = { 2, 1, 3, 0 } },
@@ -183,7 +201,7 @@ furniture_rooms = {
 
   exam = {
     -- an examination room: the couch along a side wall, the doctor's desk at the window, a basin by the door
-    { wall = { 2.0, 0.8 }, sides = { 1, 3 }, clear = 0.7, pick = "exam_couch" },
+    { wall = { 0.8, 1.95 }, sides = { 1, 3 }, clear = 0.7, pick = "exam_couch" },
     { wall = { 1.6, 1.6 }, sides = { 0, 2 },
       set = {
         { pick = { family = "surface", tags = { "office" } }, x = 0.8 },
@@ -195,22 +213,13 @@ furniture_rooms = {
 
   nurses_station = {
     -- the counter facing the ward corridor, two nurses' chairs behind it, the records cabinets on the end walls
-    { wall = { 2.4, 1.6 }, sides = { 2 },
-      set = {
-        { pick = "office_chair", x = 0.6, z = 0.05, fit = { 0.7, 0.7 } },
-        { pick = "office_chair", x = 1.8, z = 0.05, fit = { 0.7, 0.7 } },
-        { pick = "reception_desk", x = 1.2, z = 0.75 },
-      } },
+    front_desk(2.4, { 2 }, { 0.6, 1.8 }),
     { wall = { 0.46, 0.6 }, sides = { 1, 3 }, tall = true, clear = 0.6, pick = { family = "storage", tags = { "office" } } },
   },
 
   waiting = {
     -- the entrance lobby: the information desk facing the doors, rows of waiting seats between, plants
-    { wall = { 2.4, 1.6 }, sides = { 2 },
-      set = {
-        { pick = "office_chair", x = 1.2, z = 0.05, fit = { 0.7, 0.7 } },
-        { pick = "reception_desk", x = 1.2, z = 0.75 },
-      } },
+    front_desk(2.4, { 2 }, { 1.2 }),
     { grid = { 2.4, 0.8 }, from = 3.0, aisle = { 1.4, 1.0 }, pick = "waiting_seats" },
     { wall = { 0.9, 0.9 }, sides = { 1, 3 }, pick = { family = "decor", tags = { "plant" } } },
     { wall = { 0.9, 0.9 }, sides = { 3, 1 }, pick = { family = "decor", tags = { "plant" } } },
@@ -228,13 +237,9 @@ furniture_rooms = {
 
   foyer = {
     -- a cinema's: the ticket desk facing the doors, the concession (a counter and its fridges), seats to wait on
-    { wall = { 2.4, 1.6 }, sides = { 2, 1 },
-      set = {
-        { pick = "office_chair", x = 1.2, z = 0.05, fit = { 0.7, 0.7 } },
-        { pick = "reception_desk", x = 1.2, z = 0.75 },
-      } },
+    front_desk(2.4, { 2, 1 }, { 1.2 }),
     { wall = { 1.8, 0.7 }, sides = { 1, 3, 2 }, clear = 1.0, pick = "shop_counter" },
-    { wall = { 0.9, 0.7 }, sides = "opposite", tall = true, clear = 0.8, pick = "drinks_fridge" },
+    { wall = { 0.9, 0.76 }, sides = "opposite", tall = true, clear = 0.8, pick = "drinks_fridge" },
     { grid = { 2.4, 0.8 }, from = 2.0, aisle = { 1.6, 1.4 }, rows = 2, pick = "waiting_seats" },
     { hang = "picture", sides = { 1, 3, 2 } },
     { hang = "picture", sides = { 3, 1, 2 } },
@@ -292,15 +297,15 @@ furniture_rooms = {
     -- behind each open bay door is its engine's (the city sim parks it there) and stays clear
     { grid = { 0.9, 0.6 }, from = 11.0, aisle = { 0.05, 1.8 }, rows = 1, run = { 6, 2.0 }, pick = "gear_locker" },
     { wall = { 0.9, 0.6 }, sides = { 1, 3 }, tall = true, clear = 0.8, count = { per = 4.0, min = 1, max = 4 }, pick = "gear_locker" },
-    { wall = { 2.4, 0.75 }, sides = { 2 }, clear = 0.8, pick = { family = "surface", tags = { "lab" } } },
+    { wall = { 2.0, 0.8 }, sides = { 2 }, clear = 0.8, pick = "workbench" },
     { wall = { 0.46, 0.6 }, sides = { 2 }, tall = true, clear = 0.6, pick = { family = "storage", tags = { "office" } } },
   },
 
   garage = {
     -- a house's (ADR-0731): shelving along the side walls and a workbench at the back; the floor behind the bay door
     -- is the household's car's (the city sim parks it there) and stays clear
-    { wall = { 0.9, 0.45 }, sides = { 1, 3 }, tall = true, clear = 0.6, count = { per = 2.5, min = 1, max = 3 }, pick = { family = "storage", tags = { "office" } } },
-    { wall = { 1.6, 0.7 }, sides = { 2 }, clear = 0.8, pick = { family = "surface", tags = { "lab" } } },
+    { wall = { 1.2, 0.5 }, sides = { 1, 3 }, tall = true, clear = 0.6, count = { per = 2.5, min = 1, max = 3 }, pick = "shelving" },
+    { wall = { 2.0, 0.8 }, sides = { 2 }, clear = 0.8, pick = "workbench" },
   },
 
   shop_floor = {
@@ -324,22 +329,9 @@ furniture_rooms = {
   hotel_lobby = {
     -- a hotel's: the reception desk on the back wall facing the doors, two clerks behind it; a sofa and its table on
     -- each side wall, an armchair, plants, pictures; the middle kept for the walk from the doors to the lifts
-    { wall = { 3.0, 1.6 }, sides = { 2 },
-      set = {
-        { pick = "office_chair", x = 0.9, z = 0.05, fit = { 0.7, 0.7 } },
-        { pick = "office_chair", x = 2.1, z = 0.05, fit = { 0.7, 0.7 } },
-        { pick = "reception_desk", x = 1.5, z = 0.75 },
-      } },
-    { wall = { 2.16, 1.75 }, sides = { 1 }, clear = 1.0,
-      set = {
-        { pick = { family = "seating", tags = { "living" } }, x = 1.08, fit = { 2.16, 1.0 } },
-        { pick = { family = "surface", tags = { "living" } }, x = 1.08, z = 1.15, fit = { 1.2, 0.7 } },
-      } },
-    { wall = { 2.16, 1.75 }, sides = { 3 }, clear = 1.0,
-      set = {
-        { pick = { family = "seating", tags = { "living" } }, x = 1.08, fit = { 2.16, 1.0 } },
-        { pick = { family = "surface", tags = { "living" } }, x = 1.08, z = 1.15, fit = { 1.2, 0.7 } },
-      } },
+    front_desk(3.0, { 2 }, { 0.9, 2.1 }),
+    sofa_group({ 1 }, { clear = 1.0 }),
+    sofa_group({ 3 }, { clear = 1.0 }),
     { wall = { 0.84, 0.84 }, sides = { 1, 3 }, pick = "lounge_chair" },
     { wall = { 0.9, 0.9 }, sides = { 2, 1, 3 }, pick = { family = "decor", tags = { "plant" } } },
     { wall = { 0.9, 0.9 }, sides = { 2, 3, 1 }, pick = { family = "decor", tags = { "plant" } } },
@@ -348,19 +340,17 @@ furniture_rooms = {
   },
 
   meeting = {
-    { wall = { 3.0, 2.4 }, sides = { 0, 2 }, pick = { family = "surface", tags = { "meeting" } } },
+    -- the table off the wall, so the chairs behind it can be pushed back and walked past; hard against it in a small room
+    { one_of = { { wall = { 3.0, 3.2 }, sides = { 0, 2 },
+        set = { { pick = { family = "surface", tags = { "meeting" } }, x = 1.5, z = 0.8, fit = { 3.0, 2.4 } } } } },
+      fallback = { wall = { 3.0, 2.4 }, sides = { 0, 2 }, pick = { family = "surface", tags = { "meeting" } } } },
     { hang = "whiteboard", sides = { 1, 3 } },
   },
 
   kitchenette = {
     { counter = "kitchenette", wall = { 0, 0.64 }, sides = { 2, 0 }, tall = true,
       base = "kitchen_base", sink = "kitchen_sink", tall_unit = "kitchen_tall" },
-    { wall = { 1.4, 1.85 }, sides = { 0, 1, 3 },
-      set = {
-        { pick = { family = "surface", tags = { "dining" } }, x = 0.7, z = 0.5, fit = { 1.4, 0.9 } },
-        { pick = { family = "seating", tags = { "dining" } }, x = 0.7, z = 0.0, fit = { 0.6, 0.6 } },
-        { pick = { family = "seating", tags = { "dining" } }, x = 0.7, z = 1.85, faces = "wall", fit = { 0.6, 0.6 } },
-      } },
+    table_for_two({ 0, 1, 3 }),
     { wall = { 0.34, 0.36 }, sides = { 1, 3, 0 }, clear = 0.7, pick = "water_cooler" },
   },
 
@@ -418,7 +408,7 @@ furniture_rooms = {
   },
   ["sales_floor:bookshop"] = {
     -- books: rows of bookcases back to back, a cross aisle every four; a table to browse at
-    { wall = { 1.4, 1.85 }, sides = { 0, 1, 3 }, pick = "reading_table" },
+    { wall = { 2.6, 2.0 }, sides = { 0, 1, 3 }, pick = "reading_table" },
     { grid = { 1.2, 0.72 }, from = 1.4, to = 1.4, aisle = { 0.0, 1.5 }, run = { 4, 1.6 },
       set = {
         { pick = { family = "storage", tags = { "books" } }, x = 0.6, z = 0.36, faces = "wall", fit = { 1.2, 0.36 } },
@@ -446,7 +436,7 @@ furniture_rooms = {
     -- on, a plant
     { wall = { 1.0, 1.3 }, sides = "long", clear = 1.0, count = { per = 1.05, min = 1, max = 8 }, pick = "fitting_room" },
     { wall = { 1.0, 1.3 }, sides = "opposite", clear = 1.0, count = { per = 1.05, min = 1, max = 8 }, pick = "fitting_room" },
-    { wall = { 1.5, 0.5 }, sides = { 1, 3 }, pick = "bench" },
+    { wall = { 1.8, 0.66 }, sides = { 1, 3 }, pick = "bench" },
     { wall = { 0.9, 0.9 }, sides = { 3, 1 }, pick = { family = "decor", tags = { "plant" } } },
   },
   stockroom = {
@@ -484,18 +474,9 @@ furniture_rooms = {
         { pick = { family = "sleeping", tags = { "bedroom" } }, x = 1.3 },
         { pick = { family = "storage", tags = { "bedroom" } }, x = 2.35, fit = { 0.5, 0.5 } },
       } },
-    { wall = { 2.16, 1.75 }, sides = "opposite",
-      set = {
-        { pick = { family = "seating", tags = { "living" } }, x = 1.08, fit = { 2.16, 1.0 } },
-        { pick = { family = "surface", tags = { "living" } }, x = 1.08, z = 1.15, fit = { 1.2, 0.7 } },
-      } },
+    sofa_group("opposite"),
     { wall = { 1.6, 0.42 }, sides = { 2, 1, 3 }, clear = 0.8, pick = "tv_unit" },
-    { wall = { 1.4, 1.85 }, sides = { 0 },
-      set = {
-        { pick = { family = "surface", tags = { "dining" } }, x = 0.7, z = 0.5, fit = { 1.4, 0.9 } },
-        { pick = { family = "seating", tags = { "dining" } }, x = 0.7, z = 0.0, fit = { 0.6, 0.6 } },
-        { pick = { family = "seating", tags = { "dining" } }, x = 0.7, z = 1.85, faces = "wall", fit = { 0.6, 0.6 } },
-      } },
+    table_for_two({ 0 }),
     { wall = { 0.84, 0.84 }, sides = { 0, 1, 3 }, pick = "lounge_chair" },
     { wall = { 1.2, 0.6 }, sides = { 2, 1, 3 }, tall = true, clear = 0.7, pick = { family = "storage", tags = { "bedroom" } } },
     { wall = { 0.9, 0.9 }, sides = { 0, 1, 3 }, pick = { family = "decor", tags = { "plant" } } },
@@ -592,6 +573,70 @@ furniture_rooms.dorm = {
 }
 -- (a DORM is its own room kind and program, apart from a home's bedroom: its pieces are picked by the "dorm" tag --
 -- singles, not the double; a wardrobe each -- so the two can change independently)
+
+-- A LOFT'S OPEN FLOOR (floor_programs.lua `lofts`): the furniture stands in groups out on the floor, not round walls.
+furniture_rooms.loft_living = {
+  -- a sofa under the windows, a rug, a low table, an armchair facing it from across the rug
+  { wall = { 2.4, 2.9 }, sides = { 0, 1, 3, 2 },
+    set = {
+      { pick = "rug", x = 1.2, z = 0.7 },
+      { pick = "sofa", x = 1.2, z = 0.0 },
+      { pick = "coffee_table", x = 1.2, z = 1.35 },
+      { pick = "lounge_chair", x = 1.2, z = 2.9, faces = "wall" },
+    } },
+  { wall = { 0.9, 0.9 }, sides = { 1, 3, 0 }, pick = "planter" },
+  { wall = { 1.6, 0.42 }, sides = { 2, 1, 3 }, clear = 0.8, pick = "tv_unit" },
+}
+furniture_rooms.loft_dining = {
+  -- a long table: two put end to end, six chairs
+  { grid = { 2.9, 2.0 }, from = 1.6, to = 0.4, rows = 1, aisle = { 3.0, 9.0 },
+    set = {
+      { pick = "dining_table", x = 0.75, z = 0.55 },
+      { pick = "dining_table", x = 2.15, z = 0.55 },
+      { pick = "dining_chair", x = 0.45, z = 0.0 },
+      { pick = "dining_chair", x = 1.45, z = 0.0 },
+      { pick = "dining_chair", x = 2.45, z = 0.0 },
+      { pick = "dining_chair", x = 0.45, z = 1.95, faces = "wall" },
+      { pick = "dining_chair", x = 1.45, z = 1.95, faces = "wall" },
+      { pick = "dining_chair", x = 2.45, z = 1.95, faces = "wall" },
+    } },
+  { wall = { 0.9, 0.9 }, sides = { 0 }, pick = "planter" },
+}
+furniture_rooms.loft_kitchen = {
+  -- an island with stools at it, the run of units on the wall behind
+  { counter = "kitchen", wall = { 0, 0.64 }, sides = { 2, 1, 3 }, tall = true, clear = 1.0,
+    base = "kitchen_base", sink = "kitchen_sink", hob = "kitchen_hob", tall_unit = "kitchen_tall" },
+  { grid = { 2.4, 1.3 }, from = 1.6, to = 1.6, rows = 1, aisle = { 9.0, 9.0 },
+    set = {
+      { pick = "kitchen_base", x = 0.3, z = 1.25, faces = "wall" },
+      { pick = "kitchen_base", x = 0.9, z = 1.25, faces = "wall" },
+      { pick = "kitchen_base", x = 1.5, z = 1.25, faces = "wall" },
+      { pick = "kitchen_base", x = 2.1, z = 1.25, faces = "wall" },
+      { pick = "bar_stool", x = 0.5, z = 0.1 },
+      { pick = "bar_stool", x = 1.2, z = 0.1 },
+      { pick = "bar_stool", x = 1.9, z = 0.1 },
+    } },
+}
+furniture_rooms.loft_floor = {   -- the open floor between them: a chair by a window, a plant
+  { wall = { 0.9, 0.9 }, sides = { 0, 1, 3 }, pick = "planter" },
+  { wall = { 0.84, 0.84 }, sides = { 0, 1, 3 }, pick = "lounge_chair" },
+}
+furniture_rooms.loft_studio = {
+  -- somebody's work corner: a desk at the glass, an armchair and its books, a piano
+  { wall = { 1.6, 1.6 }, sides = { 0, 1, 3 },
+    set = {
+      { pick = "desk", x = 0.8 },
+      { pick = "monitor", x = 0.8, z = 0.12, y = 0.75 },
+      { pick = "office_chair", x = 0.8, z = 1.55, faces = "wall" },
+    } },
+  { wall = { 1.5, 0.61 }, sides = { 2, 1, 3 }, clear = 0.9, pick = "upright_piano" },
+  { grid = { 2.4, 1.6 }, from = 2.2, to = 0.6, rows = 1, aisle = { 9.0, 9.0 },
+    set = {
+      { pick = "bookcase", x = 0.6, z = 0.0 },
+      { pick = "bookcase", x = 1.8, z = 0.0 },
+      { pick = "lounge_chair", x = 1.2, z = 0.75 },
+    } },
+}
 
 -- PREFAB PIECES IN ROOMS (#191, "One catalog"; Glenn, 2026-11-22: "I want to see new prefabs used and integrated").
 -- Steps added to the programs above, each naming a prefab piece (furniture_library.lua, "PREFAB PIECES"): a thing

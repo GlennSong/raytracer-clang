@@ -19,6 +19,7 @@ struct PlayerPose {
     Real stride = 0;          // walk cycles so far (the fraction is the phase)
     bool run = false;
     bool crouched = false;
+    Real standing = 0;        // the capsule's half height stood up (m; 0: as it is now)
     // HANDS ON SOMETHING (mantle, climb, ladder): where each hand holds (world) and the surface's normal
     Vec3 handL, handR;
     Vec3 wallNormal;
@@ -68,6 +69,10 @@ struct PlayerPose {
     Vec3 seatLean, seatNod;
     Real steer = 0;
     Real crank = 0;
+    // THE HANDS AS THE BODY IS DRAWN this frame, left and right (PlayerBodySystem's render; world), for what hangs from
+    // them -- the grapple's rope, the canopy's lines. Not set in first person: the arms' own hands are there.
+    Vec3 drawnHand[2];
+    bool handsDrawn = false;
     // GONE LIMP: the ten blocks where the ragdoll's bodies are (engine/block_body.h order)
     Vec3 ragdollPos[10];   // (BlockBody::kParts)
     Quat ragdollRot[10];

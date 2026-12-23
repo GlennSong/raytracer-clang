@@ -16,8 +16,11 @@ character = {
   -- frame, the engine turns them over), and so are drive (a car's or a bus's driver: reclined, hands on the wheel, feet
   -- on the pedals) and ride (astride a motorbike: leaning to the bars); the rest are LOOPS ON THE SPOT, 5 s each, starting and ending on the stand
   -- (anim_idle.py): talk, listen and laugh for a chat (activities.lua roles' `idle`), the others for waiting.
+  -- sprint loops as run does, its stride starting on the same foot, so the two mix. jump and leap (a running jump) are
+  -- played by how fast the body rises or falls: first frame the take-off, middle the top, last reaching for the ground;
+  -- fall loops, for a longer drop (anim_air.py, ADR-0767).
   -- (A clip not named here is still found by its own name.)
-  clips = { walk = "walk", run = "run", stand = "stand", sit = "sit", sit_ground = "sit_ground",
+  clips = { walk = "walk", run = "run", sprint = "sprint", jump = "jump", leap = "leap", fall = "fall", stand = "stand", sit = "sit", sit_ground = "sit_ground",
             drive = "drive", ride = "ride",
             lie_0 = "lie_0", lie_1 = "lie_1", lie_2 = "lie_2",
             talk = "talk", listen = "listen", laugh = "laugh",
@@ -58,4 +61,12 @@ character = {
     grey   = { { 0.78, 0.78, 0.76 }, { 0.55, 0.55, 0.55 }, { 0.92, 0.91, 0.88 }, { 0.66, 0.64, 0.60 } },
   },
   hair_palette = { elder = "grey" },   -- a body type whose hair is dealt from another palette
+
+  -- WHO THE PLAYER IS until there is a way to choose (ADR-0765): the red jacket. Any body, top, bottom, hair and shoe
+  -- named above, and a colour (sRGB) per slot.
+  player = {
+    body = "adult", top = "long", bottom = "trousers", hair = "hair_cap", shoe = "shoe_sneaker",
+    colours = { skin = { 0.90, 0.68, 0.52 }, top = { 0.80, 0.16, 0.13 }, bottom = { 0.22, 0.28, 0.45 },
+                shoes = { 0.92, 0.92, 0.92 }, sole = { 0.92, 0.90, 0.86 }, hair = { 0.15, 0.10, 0.06 } },
+  },
 }

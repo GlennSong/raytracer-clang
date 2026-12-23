@@ -109,6 +109,14 @@ std::vector<RecipeTreeLevel> growRecipeLevels(const TreeRecipe& r, uint32_t seed
                     L.atlas = set.atlas;
                     return L;
                 }
+                if (twigs && bc.tufts > 0 && !L.tree.lobes.empty()) {   // (a street tree: tufts at every level, fewer and larger further out)
+                    if (set.empty()) set = bakeLeafTufts(r, bc.tuftSize, 3, nameHash(r.name));
+                    const bool mid = !near && edge <= bc.woodEdge * 1.7, light = !near && !mid && edge < 0.2;
+                    const double share = near ? 1.0 : mid ? 0.55 : light ? 0.28 : 0.14;
+                    wearLeafTufts(L.tree, set, static_cast<int>(bc.tufts * share), std::pow(share, -0.42), seed ^ 0x7f4a7c15u);
+                    L.atlas = set.atlas;
+                    return L;
+                }
                 if (twigs && near && drawn.colonize == 0) {   // (the hero: twigs of bark and leaves one by one)
                     wearNearLeaves(L.tree, r, bc.nearLeaves, twigBark, bc.fillRadius, bc.fillSpacing, seed ^ 0x51ed27u);
                     L.atlas = recipeLeafAtlas(r, L.tree);

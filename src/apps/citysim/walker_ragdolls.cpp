@@ -2,16 +2,15 @@
 
 #include "../../engine/asset_manager.h"
 #include "../../engine/components.h"
-#include "../../engine/mesh_builder.h"
-#include "../../engine/procgen/person.h"
+#include "city_meshes.h"   // kitPersonOf, the stand
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
 
 namespace citysim {
 
-using engine::Entity;
 using engine::PhysicsWorld;
 using engine::Quat;
 using engine::Real;
@@ -22,11 +21,12 @@ using engine::World;
 namespace {
 constexpr Real kStillFor = 1.0;    // s lying still before it gets up
 constexpr Real kMaxDown = 6.0;     // s at most, still or not
+constexpr Real kRise = 0.8;        // s getting to its feet
 constexpr Real kOut = -100000.0;   // a free slot's blocks: far below the world
 }  // namespace
 
 int WalkerRagdolls::knock(World& world, engine::AssetManager& assets, PhysicsWorld& pw, int owner, const Vec3& centre,
-                          Vec2 facing, Real scale, int outfit, const Vec3& velocity) {
+                          Vec2 facing, Real scale, int outfit, int body, const Vec3& velocity) {
     // a free slot, else the one down longest
     int pick = -1;
     Real oldest = -1;
@@ -52,26 +52,27 @@ int WalkerRagdolls::knock(World& world, engine::AssetManager& assets, PhysicsWor
     s.body = pw.addRagdoll(engine::blockRagdoll(pose), velocity);
     if (s.body == PhysicsWorld::INVALID_RAGDOLL) return -1;
     if (!s.made) {
-        const engine::MeshHandle box = assets.acquireMesh(engine::MeshBuilder::box(Vec3(1, 1, 1)), "player:arm_block");
-        for (Entity& e : s.parts) {
-            e = world.create();
-            engine::Transform away;
-            away.position = Vec3(0, kOut, 0);
-            world.add<engine::Transform>(e, away);
-            world.add<engine::PrevTransform>(e, engine::PrevTransform{away});
-            engine::Renderable r;
-            r.mesh = box;
-            r.material.roughness = 0.9f;
-            r.material.metallic = 0.0f;
-            r.material.opacity = 1.0f;
-            world.add<engine::Renderable>(e, r);
-        }
+        s.drawn = world.create();
+        engine::Transform away;
+        away.position = Vec3(0, kOut, 0);
+        world.add<engine::Transform>(s.drawn, away);
+        world.add<engine::PrevTransform>(s.drawn, engine::PrevTransform{away});
+        engine::Renderable r;
+        r.material.albedo = Vec3(1, 1, 1);   // (the person's colours are in the vertices)
+        r.material.roughness = 0.9f;
+        r.material.metallic = 0.0f;
+        r.material.opacity = 1.0f;
+        r.drawClass = engine::DrawClass::SimBody;
+        world.add<engine::Renderable>(s.drawn, r);
         s.made = true;
     }
-    const engine::PersonOutfit& o = engine::personOutfit(outfit);
-    for (int i = 0; i < engine::BlockBody::kParts; ++i)
-        if (engine::Renderable* r = world.get<engine::Renderable>(s.parts[static_cast<std::size_t>(i)]))
-            r->material.albedo = i == engine::BlockBody::Head ? o.skin : engine::BlockBody::isLeg(i) ? o.pants : o.shirt;
+    engine::anim::KitBody& person = people_[outfit * 3 + body];
+    if (!person.valid()) person.make(engine::anim::peopleKit(), kitPersonOf(outfit, body));
+    s.person = person.valid() ? &person : nullptr;
+    s.bodyType = body;
+    s.facing = facing;
+    s.rising = -1;
+    s.posed = engine::anim::KitBody::Posed{};
     s.owner = owner;
     s.age = 0;
     s.still = 0;
@@ -79,52 +80,67 @@ int WalkerRagdolls::knock(World& world, engine::AssetManager& assets, PhysicsWor
     return pick;
 }
 
+void WalkerRagdolls::draw(World& world, Slot& s, const engine::anim::KitBody::Posed& posed) {
+    engine::Transform* t = world.get<engine::Transform>(s.drawn);
+    engine::PrevTransform* pt = world.get<engine::PrevTransform>(s.drawn);
+    engine::Renderable* r = world.get<engine::Renderable>(s.drawn);
+    if (!t || !r || !s.person || !assets_) return;
+    const Vec3 at = s.person->hip(posed);
+    const engine::MeshHandle old = r->mesh;
+    r->mesh = assets_->acquireMesh(s.person->mesh(posed, engine::anim::KitBody::Whole, at));
+    assets_->releaseMesh(old);
+    const bool first = t->position.y < kOut * 0.5;   // (no streak up from below the world)
+    if (pt) pt->value = *t;
+    t->position = at;
+    if (pt && first) pt->value = *t;
+    s.posed = posed;
+}
+
 std::vector<WalkerRagdolls::Up> WalkerRagdolls::step(World& world, PhysicsWorld& pw, Real dt) {
     std::vector<Up> up;
     for (Slot& s : slots_) {
         if (s.owner < 0) continue;
         s.age += dt;
-        s.still = pw.ragdollSpeed(s.body) < 0.4 ? s.still + dt : 0;
-        // the parts where physics has them, drawn as the player's are: blocks and skinned limbs (body_draw.h)
-        std::array<engine::PartTransform, engine::BlockBody::kParts> blocks;
-        bool all = true;
-        for (int i = 0; i < engine::BlockBody::kParts; ++i) {
-            engine::PartTransform& b = blocks[static_cast<std::size_t>(i)];
-            all = pw.ragdollPart(s.body, i, b.position, b.orientation) && all;
-            b.size = engine::BlockBody::parts()[static_cast<std::size_t>(i)].size * s.scale;
-        }
-        if (all && assets_) {
-            const std::array<engine::BodyPiece, engine::BlockBody::kParts> pieces = meshes_.pieces(*assets_, blocks, s.scale);
+        if (s.rising < 0) {
+            // LIMP: the skeleton where physics has the blocks
+            const Real speed = pw.ragdollSpeed(s.body);
+            s.still = speed < 0.4 ? s.still + dt : 0;
+            std::array<engine::PartTransform, engine::BlockBody::kParts> blocks;
+            bool all = true;
             for (int i = 0; i < engine::BlockBody::kParts; ++i) {
-                const engine::BodyPiece& b = pieces[static_cast<std::size_t>(i)];
-                engine::Transform* t = world.get<engine::Transform>(s.parts[static_cast<std::size_t>(i)]);
-                engine::PrevTransform* pt = world.get<engine::PrevTransform>(s.parts[static_cast<std::size_t>(i)]);
-                if (!t) continue;
-                const bool first = t->position.y < kOut * 0.5;
-                if (pt) pt->value = *t;
-                if (!b.drawn) {
-                    t->position = Vec3(0, kOut, 0);
-                    if (pt) pt->value = *t;
-                    continue;
-                }
-                if (engine::Renderable* r = world.get<engine::Renderable>(s.parts[static_cast<std::size_t>(i)]))
-                    r->mesh = b.mesh;
-                t->position = b.position;
-                t->orientation = b.orientation;
-                t->scale = b.scale;
-                if (pt && first) pt->value = *t;   // no streak up from below the world
+                engine::PartTransform& b = blocks[static_cast<std::size_t>(i)];
+                all = pw.ragdollPart(s.body, i, b.position, b.orientation) && all;
+                b.size = engine::BlockBody::parts()[static_cast<std::size_t>(i)].size * s.scale;
             }
-        }
-        if (s.still > kStillFor || s.age > kMaxDown) {
+            if (all && s.person && (speed > 0.01 || s.posed.joints.empty())) draw(world, s, s.person->pose(blocks, s.scale, {}));
+            if (s.still <= kStillFor && s.age <= kMaxDown) continue;
+            // UP AGAIN, on the ground under where it lies
             Vec3 torso;
             Quat q;
             pw.ragdollPart(s.body, engine::BlockBody::Torso, torso, q);
-            up.push_back({s.owner, torso});
             pw.removeRagdoll(s.body);
             s.body = PhysicsWorld::INVALID_RAGDOLL;
-            s.owner = -1;
-            stow(world, s);
+            PhysicsWorld::RayHit ground;
+            s.feet = pw.castRayHit(torso + Vec3(0, 1.0, 0), Vec3(0, -3.0, 0), ground) ? Vec3(torso.x, ground.point.y, torso.z) : torso;
+            s.lay = s.posed;
+            s.rising = 0;
         }
+        s.rising += dt;
+        if (s.rising < kRise && s.person && !s.lay.joints.empty()) {
+            const Real u = s.rising / kRise, k = u * u * (3 - 2 * u);
+            KitAnim stand;
+            stand.clip = kitClipId("stand");
+            engine::anim::KitBody::Posed to =
+                s.person->played(engine::anim::kitAnimPose(s.bodyType, stand), s.feet,
+                                 Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(s.facing.x, s.facing.y)), s.scale);
+            s.person->crouch(to, 0.4 * (1 - k) * s.scale, 0.6 * (1 - k));   // (up through a crouch)
+            draw(world, s, s.person->blend(s.lay, to, std::min(Real(1), k * 1.3)));
+            continue;
+        }
+        up.push_back({s.owner, s.feet});
+        s.owner = -1;
+        s.rising = -1;
+        stow(world, s);
     }
     return up;
 }
@@ -135,6 +151,10 @@ std::string WalkerRagdolls::describe(PhysicsWorld& pw) const {
     for (const Slot& s : slots_) {
         if (s.owner < 0) continue;
         ++n;
+        if (s.rising >= 0) {
+            out += "; agent " + std::to_string(s.owner) + " getting up";
+            continue;
+        }
         Vec3 p;
         Quat q;
         pw.ragdollPart(s.body, engine::BlockBody::Torso, p, q);
@@ -153,13 +173,11 @@ bool WalkerRagdolls::down(int owner) const {
 }
 
 void WalkerRagdolls::stow(World& world, Slot& s) {
-    for (Entity e : s.parts) {
-        engine::Transform* t = world.get<engine::Transform>(e);
-        engine::PrevTransform* pt = world.get<engine::PrevTransform>(e);
-        if (!t) continue;
-        t->position = Vec3(0, kOut, 0);
-        if (pt) pt->value = *t;
-    }
+    engine::Transform* t = world.get<engine::Transform>(s.drawn);
+    engine::PrevTransform* pt = world.get<engine::PrevTransform>(s.drawn);
+    if (!t) return;
+    t->position = Vec3(0, kOut, 0);
+    if (pt) pt->value = *t;
 }
 
 void WalkerRagdolls::clear(World& world, PhysicsWorld& pw) {

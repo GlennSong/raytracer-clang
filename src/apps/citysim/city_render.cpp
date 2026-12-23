@@ -1079,6 +1079,9 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     carInteriorGroups_.clear();
     carSeeInto_.clear();
     carGlassOpacity_.clear();
+    carGlassMesh_.clear();
+    carCabinMesh_.clear();
+    carWheelMesh_.clear();
     carOpenSeat_.clear();
     nearSwap_.clear();
     carDriverSeat_.clear();
@@ -1103,7 +1106,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             MeshHandle mh{}, chassisMh{};
             std::vector<LampMarker> lights;
             std::vector<CarWheel> wheels;
-            engine::RenderMesh glassMesh, interiorMesh, midMesh, farMesh;
+            engine::RenderMesh glassMesh, interiorMesh, wheelMesh, midMesh, farMesh;
             Real midFrom = 0, farFrom = 0;
             bool seeInto = false;
             bool openSeat = false;
@@ -1145,6 +1148,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                             lights.push_back({att.name, att.pos});
                         glassMesh = std::move(recipe.glass);
                         interiorMesh = std::move(recipe.interior);
+                        wheelMesh = std::move(recipe.wheel);
                         midMesh = std::move(recipe.mid);
                         midFrom = static_cast<Real>(recipe.midFrom);
                         farMesh = std::move(recipe.far);
@@ -1243,6 +1247,9 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 carInteriorGroups_.push_back(gi);
                 carGlassMesh_.push_back(glassH);   // for a commandeered car (city_vehicles.cpp): its own glass + cabin
                 carCabinMesh_.push_back(cabinH);
+                carWheelMesh_.push_back(assets && !wheelMesh.vertices.empty()
+                                            ? assets->acquireMesh(wheelMesh, "city:carwheel" + std::to_string(v))
+                                            : MeshHandle{});
                 carSeeInto_.push_back(seeInto ? 1 : 0);
                 carGlassOpacity_.push_back(glassOpacity);
                 carOpenSeat_.push_back(openSeat ? 1 : 0);
@@ -3185,6 +3192,7 @@ void CityRenderSystem::syncGroups(World& world) {
             // a seat with bars is ridden astride (a motorbike's, a bicycle's); a wheel is driven (a car's, a bus's)
             const std::vector<InstanceGroup*>& pool = v < carSeatGeom_.size() && !carSeatGeom_[v].wheel ? riders : drivers;
             if (!hasDriver || pool.empty()) continue;
+            const Real fit = v < carSeatGeom_.size() ? engine::seatFit(carSeatGeom_[v].headroom) : Real(1);   // (under its roof)
             for (std::size_t k = standing; k < ids.size() && k < cars[v]->transforms.size(); ++k) {
                 const int ai = ids[k];
                 if (!always && (!nearSwap_.count(ai) || !carInteriorGroups_[v].valid())) continue;   // behind opaque glass: nobody to see
@@ -3195,7 +3203,7 @@ void CityRenderSystem::syncGroups(World& world) {
                 if (!atWheel(ai)) continue;
                 const uint64_t body = k < cars[v]->ids.size() ? cars[v]->ids[k] : 0;
                 if (InstanceGroup* g = pool[lookOf(body, pool.size())])
-                    g->push(xf * Mat4::trs(carDriverSeat_[v], Quat(), Vec3(1, 1, 1)), body | 3);
+                    g->push(xf * Mat4::trs(carDriverSeat_[v], Quat(), Vec3(fit, fit, fit)), body | 3);
             }
         }
         for (InstanceGroup* g : drivers) refreshBounds(g);

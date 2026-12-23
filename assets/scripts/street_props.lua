@@ -111,6 +111,37 @@ props.legacy = {
 props.knock = { push = 0.6, up = 1.0, up_per_speed = 0.05 }
 -- a street tree's trunk (it stops the car) and a lamp post's (so does it)
 props.tree_trunk = { radius = 0.16, height = 2.6 }
+
+-- HOW MANY TREES THE CITY HAS, AND HOW BIG (Glenn, 2026-12-22: "not all of the streets need to be heavily lined with
+-- trees ... wider streets could have trees. For residentials and close buildings we could have narrower or smaller
+-- trees"). A street's character still picks its planting (an avenue, a mix, none); this thins it by the street's width.
+--   wide_from   a street whose carriageway is this many metres across is a wide one
+--   bare        the share of streets left with no trees (on top of those whose character has none)
+--   spacing     times the distance between two trees
+--   crown       the furthest a tree reaches from its trunk, metres: a wider one is planted younger and smaller
+--   kinds       what may grow there; any other kind becomes one of `instead`
+--   models      each kind's recipe (tree_recipes.lua) and the age planted: "street" is a tree of ten or fifteen years,
+--               small and full, its leaves faked with cards (a few thousand triangles)
+--   trees       what grows in the gardens and in the parks, the same way
+props.street_trees = {
+  wide_from = 15,
+  wide = { bare = 0.25, spacing = 1.4, crown = 3.8,
+           kinds = { "oak", "maple", "beech", "river_birch", "sakura", "magnolia", "royal_palm", "coconut_palm", "pine", "spruce", "birch" },
+           instead = { "oak" } },
+  narrow = { bare = 0.55, spacing = 1.7, crown = 2.3,
+             kinds = { "oak", "maple", "beech", "river_birch", "sakura", "magnolia", "pine", "spruce", "birch" },
+             instead = { "sakura", "maple", "magnolia", "river_birch" } },
+  models = {
+    oak = { "oak", "street" }, maple = { "maple", "street" }, beech = { "beech", "street" }, birch = { "birch", "street" },
+    river_birch = { "river_birch", "street" }, sakura = { "sakura", "street" }, magnolia = { "magnolia", "street" },
+    spruce = { "spruce", "young" }, pine = { "pine" }, royal_palm = { "royal_palm" }, coconut_palm = { "coconut_palm" },
+  },
+  -- the gardens and courts round the buildings
+  yard = { keep = 0.6, crown = 2.8,
+           trees = { { "oak", "street" }, { "maple", "street" }, { "sakura", "street" }, { "magnolia", "street" }, { "birch", "street" } } },
+  park = { crown = 5.5,
+           trees = { { "oak", "young" }, { "oak", "mature" }, { "maple" }, { "sakura", "mature" }, { "birch" }, { "beech", "young" } } },
+}
 props.lamp_post = { radius = 0.09, height = 4.4 }
 
 return props

@@ -261,4 +261,44 @@ Poly2 inset(const Poly2& poly, Real d) {
     return out;
 }
 
+OBB2 boxInside(const Poly2& poly, const OBB2& box, Real margin) {
+    constexpr int N = 24;   // (cells each way)
+    const auto at = [&](int i, int j) {
+        return box.center + box.axis[0] * (box.half[0] * (Real(2 * i) / N - 1)) + box.axis[1] * (box.half[1] * (Real(2 * j) / N - 1));
+    };
+    const auto clear = [&](const Vec2& p) {
+        if (!pointInPolygon(poly, p)) return false;
+        for (std::size_t k = 0; k < poly.size(); ++k) {
+            const Vec2 a = poly[k], ab = poly[(k + 1) % poly.size()] - a;
+            const Real l2 = ab.lengthSquared();
+            const Real t = l2 > 1e-12 ? std::clamp(dot(p - a, ab) / l2, Real(0), Real(1)) : Real(0);
+            if ((a + ab * t - p).lengthSquared() < margin * margin) return false;
+        }
+        return true;
+    };
+    bool in[N + 1][N + 1];
+    bool all = true;
+    for (int i = 0; i <= N; ++i)
+        for (int j = 0; j <= N; ++j) all = (in[i][j] = clear(at(i, j))) && all;
+    if (all) return box;
+    // the largest rectangle of cells with all four corners in: for each row, how many good cells run back from it
+    int run[N] = {};
+    int best = 0, i0 = 0, i1 = 0, j0 = 0, j1 = 0;
+    for (int i = 0; i < N; ++i) {
+        for (int j = 0; j < N; ++j) run[j] = in[i][j] && in[i + 1][j] && in[i][j + 1] && in[i + 1][j + 1] ? run[j] + 1 : 0;
+        for (int j = 0; j < N; ++j)
+            for (int k = j, deep = N; k < N && run[k] > 0; ++k) {
+                deep = std::min(deep, run[k]);
+                if (deep * (k - j + 1) <= best) continue;
+                best = deep * (k - j + 1);
+                i0 = i + 1 - deep; i1 = i + 1; j0 = j; j1 = k + 1;
+            }
+    }
+    OBB2 out = box;
+    out.center = (at(i0, j0) + at(i1, j1)) * Real(0.5);
+    out.half[0] = best > 0 ? box.half[0] * Real(i1 - i0) / N : Real(0);
+    out.half[1] = best > 0 ? box.half[1] * Real(j1 - j0) / N : Real(0);
+    return out;
+}
+
 }  // namespace engine

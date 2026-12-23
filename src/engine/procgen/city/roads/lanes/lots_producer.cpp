@@ -5,6 +5,7 @@
 #include "engine/city_grow.h"
 #include "engine/level_params.h"   // readTerrainParams, levelDrawnGroundCell, readErodedBase
 #include "engine/lot_grow_setup.h"
+#include "engine/procgen/city/facade_kit.h"   // facadeKitScripts
 #include "engine/procgen/city/lot_cache.h"
 #include "engine/procgen/city/roads/lanes/block_audit.h"
 #include "engine/procgen/city/roads/lanes/city_producer.h"
@@ -28,7 +29,7 @@ namespace engine {
 namespace roads::lanes {
 
 // Bump whenever the lot pass's output changes for the same inputs (the key cannot see code).
-const char* const kLotsBuildTag = "2026-12-19.2";   // 2026-12-19.2: a garage's portal in the middle of its front, away from the junctions (ADR-0736); .1: parking garages face their street and have a path along the ground floor (ADR-0736); .9: car parks have paths for walkers in from the gate and down each aisle (a loose path end reaches a wide street from its sidewalk edge); .8: car park stalls 2.7 m wide; .7: car parks around town, a share of each district's lots (ADR-0732); .6: garage floors sealed and concrete; .5: wider garages, no steps; .4: houses with garages, grown beside them; .3: driveways run to the sidewalk; .2: front walks and driveways sealed   //   // houses stand to one side of their lots beside a paved driveway (ADR-0731; Glenn OK 2026-12-18)   // 2026-11-30.1: community gardens and park/plaza fountains are prefabs (ADR-0524 parts 3-4, merged from tmp/mesh-tools; Glenn asked 2026-11-30)   // 2026-11-26.1: a road class says whether buildings may face it: no lots along the island's mountain pass and coast roads (ADR-0515; Glenn's word 2026-11-26)   // 2026-11-25.3: a playground's equipment is prefabs placed by name from open_lots.lua, not meshes sculpted into the lot (ADR-0524; Glenn's OK 2026-11-25)   // 2026-11-25.2: grown, cut and written a 1 km tile at a time, each tile kept from the last bake when its key is the same: every lot cell changes once (ADR-0504); .1 every block's and lot's dice from its own outline, the blocks taken in that order: every lot changes once (ADR-0503); 2026-11-22.1 two new trades, the barber's and the gym: every street's shops dealt again (Glenn's word); .20.2 a lot's paths stated as walkways with their ends, read from the planned road model (ADR-0476); .1 every building and door records the street it fronts, its station and kerb (ADR-0474); 2026-11-14.1 the lot pass reads the road model's streets and the drawn deck, not a copy of the road graph (ADR-0430); 2026-11-06.3 the furniture upgraded with soft shapes (ADR-0347); .2 the furniture modelled by its Lua recipes (ADR-0346); .1 one annulus / band / fill / skirt for every disc, ring and paved plate (ADR-0345); 2026-11-03.1 a landmark is never planned onto a lot that is already a store, campus, depot or car park (ADR-0314); .3 beach car parks: a curved lot's open frame from its simplified outline; .2 whole blocks of homes rise, courtyard blocks uncapped (ADR-0299); denser housing (ADR-0298); history: git log -G kLotsBuildTag
+const char* const kLotsBuildTag = "2026-12-22.1";   // 2026-12-22.1: modelled fronts, true window sizes, balconies, plazas at the pavement's height, whole roofs, fire escapes to climb, lifts at the side (ADR-0761, 0764, 0768-0778); 2026-12-19.2: a garage's portal in the middle of its front, away from the junctions (ADR-0736); .1: parking garages face their street and have a path along the ground floor (ADR-0736); .9: car parks have paths for walkers in from the gate and down each aisle (a loose path end reaches a wide street from its sidewalk edge); .8: car park stalls 2.7 m wide; .7: car parks around town, a share of each district's lots (ADR-0732); .6: garage floors sealed and concrete; .5: wider garages, no steps; .4: houses with garages, grown beside them; .3: driveways run to the sidewalk; .2: front walks and driveways sealed   //   // houses stand to one side of their lots beside a paved driveway (ADR-0731; Glenn OK 2026-12-18)   // 2026-11-30.1: community gardens and park/plaza fountains are prefabs (ADR-0524 parts 3-4, merged from tmp/mesh-tools; Glenn asked 2026-11-30)   // 2026-11-26.1: a road class says whether buildings may face it: no lots along the island's mountain pass and coast roads (ADR-0515; Glenn's word 2026-11-26)   // 2026-11-25.3: a playground's equipment is prefabs placed by name from open_lots.lua, not meshes sculpted into the lot (ADR-0524; Glenn's OK 2026-11-25)   // 2026-11-25.2: grown, cut and written a 1 km tile at a time, each tile kept from the last bake when its key is the same: every lot cell changes once (ADR-0504); .1 every block's and lot's dice from its own outline, the blocks taken in that order: every lot changes once (ADR-0503); 2026-11-22.1 two new trades, the barber's and the gym: every street's shops dealt again (Glenn's word); .20.2 a lot's paths stated as walkways with their ends, read from the planned road model (ADR-0476); .1 every building and door records the street it fronts, its station and kerb (ADR-0474); 2026-11-14.1 the lot pass reads the road model's streets and the drawn deck, not a copy of the road graph (ADR-0430); 2026-11-06.3 the furniture upgraded with soft shapes (ADR-0347); .2 the furniture modelled by its Lua recipes (ADR-0346); .1 one annulus / band / fill / skirt for every disc, ring and paved plate (ADR-0345); 2026-11-03.1 a landmark is never planned onto a lot that is already a store, campus, depot or car park (ADR-0314); .3 beach car parks: a curved lot's open frame from its simplified outline; .2 whole blocks of homes rise, courtyard blocks uncapped (ADR-0299); denser housing (ADR-0298); history: git log -G kLotsBuildTag
 //   // .2-.4: soft foliage (emitSoftBox hedges, bushes, beds)   // 2026-09-24.1: grows on terrain, on the loader's ground (laneErodedBase + lotGroundFor, ADR-0095);   // ground-relative (draped) dressing slots; blocks behind the drawn sidewalk; door walks reach it   // 2026-09-22.1: ONE grow (engine::growCity) — the bake gets the streets and the paved band the loader always had
 
 namespace {
@@ -107,7 +108,10 @@ uint64_t lotsInputsKey(const bundle::LevelInputs& in, std::vector<bundle::InputF
     Vec2 spawn;
     if (authoredSpawnXZ(in.level, spawn)) { k = bundle::fnv1a(&spawn.x, sizeof(spawn.x), k); k = bundle::fnv1a(&spawn.y, sizeof(spawn.y), k); }
     else k = bundle::fnv1aStr("nospawn", k);
-    for (const char* book : {"style_book.lua", "archetype_book.lua", "open_lots.lua"}) {
+    // (the trades deal the shops along a front; the kits' scripts build its walls and what stands on its roof)
+    std::vector<std::string> books = {"style_book.lua", "archetype_book.lua", "open_lots.lua", "trades.lua"};
+    for (const std::string& script : facadeKitScripts()) books.push_back(script);
+    for (const std::string& book : books) {
         const std::string p = resolveScriptPath(book, in.levelDir);
         if (p.empty()) { k = bundle::fnv1aStr(std::string("nobook:") + book, k); continue; }
         bundle::InputFile f; f.path = p; uint64_t fk = bundle::kFnvOffset;
@@ -177,6 +181,21 @@ public:
         { BinReader r(bytes.data(), bytes.size()); if (!bundle::getDeckField(r, city.deck)) return fail(pre + "roads/deck: unreadable"); }
         if (!out.readBack(pre + "roads/bands", bytes)) return fail(pre + "roads/bands: missing");
         { BinReader r(bytes.data(), bytes.size()); CurbBandAudit b; if (!bundle::getCurbBands(r, b)) return fail(pre + "roads/bands: unreadable"); city.pavedSidewalk = b.sidewalkWidth; }
+        {   // the drawn sidewalks: what a paved lot's paving comes up to
+            if (!out.readBack(pre + "cells", bytes)) return fail(pre + "cells: missing");
+            nlohmann::json list; try { list = nlohmann::json::parse(bytes.begin(), bytes.end()); } catch (const std::exception&) { return fail(pre + "cells: malformed"); }
+            std::vector<CityCellMesh> walks;
+            for (const nlohmann::json& c : list.value("cells", nlohmann::json::array()))
+                for (const nlohmann::json& m : c.value("materials", nlohmann::json::array())) {
+                    if (m.get<std::string>() != "sidewalk") continue;
+                    CityCellMesh cm; cm.cx = c.value("cx", 0); cm.cz = c.value("cz", 0);
+                    const std::string sec = pre + "cell/" + std::to_string(cm.cx) + "_" + std::to_string(cm.cz) + "/mesh/sidewalk";
+                    if (!out.readBack(sec, bytes)) return fail(sec + ": missing");
+                    BinReader r(bytes.data(), bytes.size()); if (!bundle::getPackedMesh(r, cm.mesh)) return fail(sec + ": unreadable");
+                    walks.push_back(std::move(cm));
+                }
+            city.sidewalkTop = lanesSidewalkTop(walks);
+        }
         // the rail lines, when the city has any: buildings stand clear of them
         if (out.readBack(pre + "rail/tracks", bytes)) {
             try { city.rails = railTracksFromJson(nlohmann::json::parse(bytes.begin(), bytes.end())); } catch (const std::exception&) { return fail(pre + "rail/tracks: malformed"); }
@@ -317,6 +336,7 @@ LotsCityInputs lotsCityInputs(const CityProducts& p) {
     city.pavedSidewalk = p.bands.sidewalkWidth;
     city.deck = p.deck;
     city.rails = p.rails;
+    city.sidewalkTop = lanesSidewalkTop(p.cells);
     return city;
 }
 
@@ -462,6 +482,7 @@ NetLotResult growLotsForLevel(const bundle::LevelInputs& in, const LotsCityInput
     for (const std::string& n : plannedNotes) LOG_WARN << "[lots] the level's road model: " << n;
     gin.roads = &roads;
     gin.pavedSidewalk = city.pavedSidewalk;
+    gin.sidewalkTop = city.sidewalkTop;
     gin.smoothGround = smoothGround;
     if (auto nf = lanesNearFreeway(city.deck, 6.0)) gin.nearFreeway = [nf](Real x, Real z) { return nf(x, z); };
     gin.trackKeepOut = lanesTrackKeepOut(city.deck, city.rails);

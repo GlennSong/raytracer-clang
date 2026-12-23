@@ -2,6 +2,9 @@
 
 #include "../../check.h"
 
+#include <mutex>
+#include <unordered_map>
+
 namespace engine {
 
 namespace {
@@ -39,7 +42,35 @@ void openSandboxLibs(lua_State* L) {
     }
 }
 
+int appendBytes(lua_State*, const void* bytes, std::size_t n, void* into) {
+    static_cast<std::string*>(into)->append(static_cast<const char*>(bytes), n);
+    return 0;
+}
+
 }  // namespace
+
+int loadScriptChunk(lua_State* L, const std::string& code, const std::string& chunkName) {
+    static std::mutex mutex;
+    static std::unordered_map<std::string, std::shared_ptr<const std::string>> compiled;   // by name and text
+    constexpr std::size_t kKept = 512;   // (scripts are few; text made up per call must not pile up)
+    const std::string key = chunkName + '\n' + code;
+    std::shared_ptr<const std::string> kept;
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        const std::unordered_map<std::string, std::shared_ptr<const std::string>>::const_iterator it = compiled.find(key);
+        if (it != compiled.end()) kept = it->second;
+    }
+    if (kept != nullptr) return luaL_loadbufferx(L, kept->data(), kept->size(), chunkName.c_str(), "b");
+    const int status = luaL_loadbufferx(L, code.data(), code.size(), chunkName.c_str(), "t");
+    if (status != LUA_OK) return status;
+    std::shared_ptr<std::string> bytes = std::make_shared<std::string>();
+    if (lua_dump(L, appendBytes, bytes.get(), 0) == 0) {   // (0: names and lines kept, for errors)
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (compiled.size() >= kKept) compiled.clear();
+        compiled[key] = bytes;
+    }
+    return LUA_OK;
+}
 
 ScriptVM::ScriptVM() : impl_(std::make_unique<Impl>()) {
     impl_->L = luaL_newstate();

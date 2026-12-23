@@ -38,8 +38,8 @@ constexpr Real INNER_DOOR_WIDTH  = 1.2;   // single-leaf interior opening: a
                                           // 0.6 m player capsule walks through
                                           // it instead of squeezing
 constexpr Real GLASS_THICKNESS   = 0.06;  // a pane reads as glazing, not a plane
-constexpr Real WINDOW_SILL       = 0.9;
-constexpr Real WINDOW_HEAD       = 2.4;   // top of window above its floor
+constexpr Real WINDOW_SILL       = 0.8;
+constexpr Real WINDOW_HEAD       = 2.5;   // top of window above its floor
 constexpr Real PARAPET           = 1.1;   // roof-edge railing height
 }
 
@@ -51,7 +51,7 @@ enum class PartId : uint8_t {
     // (materialFor packs the Surface id into the RenderMaterial flags).
     Brick, Concrete, Stucco, Metal,
     Wood,    // rooftop water tanks, timber details
-    Siding,  // painted wood-siding facades (WoodSiding surface, colour in verts)
+    Siding,  // painted wood-siding facades (PaintedBoards surface, colour in verts)
     Path,    // walking paths / front walks (Pavement surface)
     Foliage, // hedges, planter greenery (lot landscaping)
     Vent,    // HVAC intake grille (VentGrille surface, long faces)
@@ -286,6 +286,8 @@ inline int roomFittingOf(const char* name) {
 }
 
 struct BuildingParams;
+// The colour a building's flat roof is covered in, by its seed: tar and chippings, grey felt, or a pale membrane.
+Vec3 roofDeckColour(const BuildingParams& p);
 // How far inside the facade line the inner face of the outside wall is (the wall's depth).
 Real outsideWallDepth(const BuildingParams& p);
 
@@ -303,6 +305,7 @@ struct BuildingMesh {
     std::vector<RenderMesh> parts;     // one per non-empty PartId, materialIndex set
     std::vector<PlacedPiece> furniture;   // the interior's pieces (growInterior only)
     std::vector<RoomLight> roomLights;    // the ceiling fittings' lights (growInterior only)
+    std::vector<Vec3> framePosts;         // the feet of its frame's posts (growInterior only, a kit with a frame)
     std::vector<Doorway> doorways;        // the doorways between rooms (growInterior only)
     std::vector<FurnishedUnit> units;     // the shop rooms among them (PlacedPiece::unit)
     std::vector<AttachPoint> attaches;
@@ -425,6 +428,9 @@ constexpr Real kCoreTierMin = 14.0;
 // Shared by growPlanBuilding, interiorLayout callers and growInterior so no
 // two layers ever pick different front doors.
 std::size_t entranceEdgeFor(const Poly2& plan, const BuildingParams& params);
+// WHERE THE FRONT DOOR IS on that edge, at the wall: a front of an even number of bays has it half a bay off the middle.
+// The steps, the porch and the garden path all start here.
+Vec2 entranceDoorAt(const Poly2& plan, const BuildingParams& params);
 
 // The building's interior floor finish (dark walnut / light oak / stone
 // tile), seed-picked. The streamed-interior system binds the matching
@@ -484,14 +490,16 @@ struct WallOpening;   // room_plan.h
 // ends on the plan edge, world XZ, and the edge's outward normal. The layout emitBayFront draws. Empty: none.
 std::vector<std::pair<Vec2, Vec2>> vehicleBayDoors(const Poly2& plan, const BuildingParams& params, Vec2& outward);
 std::vector<WallOpening> storeyOpenings(const Poly2& splan, const BuildingParams& params, int storey, Real y0, Real h,
-                                        std::size_t entranceEdge);
+                                        std::size_t entranceEdge, const struct StairRun* on = nullptr);   // `on`: the stair of this upper storey (runOn)
 
 // The interior wall inset: the inner face of the exterior wall, where the room planner's rooms stop.
 Real interiorWallInset(const BuildingParams& p);
 
+// `furnitureSolid` false: the furniture is left out of the collider, for a caller that stands some of it as prefabs and
+// adds the rest itself (furniture.h appendPieceCollision).
 BuildingMesh growInterior(const Poly2& plan, const BuildingParams& params,
                           Real baseY, RenderMesh* colliderOut = nullptr,
-                          int k0 = 0, int k1 = -1);
+                          int k0 = 0, int k1 = -1, bool furnitureSolid = true);
 
 // Parameters for the mid-rise mixed-use hero (ADR-0038 §7) and its variants. All
 // lengths in metres. A skyscraper is just this with a big `floors` and setbacks.
@@ -745,6 +753,9 @@ struct BuildingParams {
     // set) -- a floor program's name, which the room planner lays, or a planner's (a house, a hotel, a civic building).
     // RUNTIME ONLY like officeUse: set from the recipe by the architect and the interior system, never in the lot cache.
     uint8_t floorUse = 0;
+    // THE FACADE KIT (facade_kit.h, facade_kits.lua): the Lua pieces its bays, crown and timber frame are built of
+    // (0: the grammar's own drawing). RUNTIME ONLY like floorUse, set from the recipe beside it, never in the lot cache.
+    uint8_t facadeKit = 0;
     // A CIVIC BUILDING'S OWN ROOMS (Glenn, the same day): off the campus, a university is a teaching hall (1), a library
     // its reading room and stacks (2), a museum its galleries (4), a school its classrooms (5) -- campusPlan's corridor
     // floor, by these numbers (the campus field's, plus 4 and 5) -- and a hospital its wards (6, hospitalPlan); a
@@ -930,8 +941,30 @@ constexpr uint8_t kGarageCivicRooms = 18;
 inline bool bayTakesRollerDoor(const BuildingParams& p) { return p.civicRooms == kGarageCivicRooms; }
 std::size_t rearEdgeOf(const Poly2& plan, const BuildingParams& params);
 // A building's FIRE ESCAPE as a walker meets it: its treads, landings and rails, world space (empty: none). The
-// LadderSystem keeps it round the player, so the stair climbs whether the building's interior is streamed or not.
+// FireEscapeSystem keeps it round the player, so the stair climbs whether the building's interior is streamed or not.
 RenderMesh fireEscapeCollider(const Poly2& plan, const BuildingParams& params, Real baseY);
+// THE DOORS ONTO THE BALCONIES (facade_kits.lua `balcony`) of a building people can go into, from the same layout as its
+// windows: the pair of glass doors from `a` to `b` on the wall's outer face, its floor `y0`, its head `h` above it, `n`
+// outward; the balcony `deep` metres out (0: it opens onto the roof of the storey below), from `deck0` to `deck1`.
+struct BalconyDoor {
+    int storey = 0;
+    Vec2 a, b, n, deck0, deck1;
+    Real y0 = 0, h = 0, deep = 0;
+    WallCut cut() const { WallCut c; c.a = a; c.b = b; c.y0 = y0; c.y1 = y0 + h; return c; }   // (its edge is the reader's to find)
+};
+std::vector<BalconyDoor> balconyDoors(const Poly2& plan, const BuildingParams& params, Real baseY);
+RenderMesh balconyCollider(const Poly2& plan, const BuildingParams& params, Real baseY);   // their floors and railings
+// A DOORWAY SHUT, as it stands while a building's rooms are not there: two leaves in a frame, seen from outside (+z), on
+// y = 0, kClosedDoorW x kClosedDoorH and stretched to fit. All it may be, a part each: Glass, GlassLit or Door, in Detail.
+constexpr Real kClosedDoorW = 2.0, kClosedDoorH = 2.6;
+BuildingMesh closedDoor();
+bool litAtNight(const Vec3& at);   // the window at `at` is one of the lit ones
+// Its plain stair climbs to the top storey: every floor can be reached without a lift.
+bool stairReachesTop(const Poly2& plan, const BuildingParams& params);
+bool fireEscapeFits(const Poly2& plan, const BuildingParams& params);   // the rear wall has room for one (fireEscape set)
+// Where a ladder goes on from its top balcony: a point on the wall at that floor, the wall's outward normal, and the
+// way its flights rise along the wall. False: no fire escape.
+bool fireEscapeTop(const Poly2& plan, const BuildingParams& params, Real baseY, Vec3& at, Vec2& out, Vec2& rise);
 // A campus hall's door onto its quad (params.backDoor): the rear face's middle bay, or -- when the stair hugs that wall,
 // as it does in campus halls -- the bay a metre short of the flight's foot. Its centre on the wall and the wall's
 // outward normal; false when there is none. The facade and the floor plan both place it by this.

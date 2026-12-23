@@ -12,7 +12,7 @@
 namespace engine {
 
 const char* streetSpeciesName(StreetSpecies s) {
-    static const char* const n[] = {"maple", "oak", "beech", "royal_palm", "coconut_palm", "monkeypod", "poinciana", "jacaranda", "plumeria",
+    static const char* const n[] = {"maple", "oak", "beech", "royal_palm", "coconut_palm", "river_birch", "sakura", "magnolia",
                                     "pine", "spruce", "birch"};
     const int i = static_cast<int>(s);
     return i >= 0 && i < static_cast<int>(StreetSpecies::Count) ? n[i] : "maple";
@@ -34,10 +34,9 @@ StreetPlanting choosePlanting(const StreetCharacter& c, RoadClass klass, Real u,
         pl.spacing = spacing; pl.scaleLo = lo; pl.scaleHi = hi;
     };
     const bool main = klass != RoadClass::Local;
-    const S shade[4] = {S::Monkeypod, S::Oak, S::Maple, S::Beech};
-    const S bloom[3] = {S::Poinciana, S::Jacaranda, S::Plumeria};
-    const S shadeK = shade[std::min(3, static_cast<int>(v * 4))];
-    const S bloomK = bloom[std::min(2, static_cast<int>(v * 3))];
+    const S shade[4] = {S::RiverBirch, S::Oak, S::Maple, S::Beech};
+        const S shadeK = shade[std::min(3, static_cast<int>(v * 4))];
+    const S bloomK = S::Sakura;   // (the one that blossoms: whole streets of it)
     const S palmK = c.coastal ? S::CoconutPalm : S::RoyalPalm;
     switch (c.kind) {
         case StreetCharacter::Rural:
@@ -45,7 +44,7 @@ StreetPlanting choosePlanting(const StreetCharacter& c, RoadClass klass, Real u,
             break;
         case StreetCharacter::Industrial:   // yards and loading bays: bare kerbs, a few scrappy survivors
             if (u < 0.75) pl.scheme = StreetPlanting::None;
-            else { mix(StreetPlanting::Sparse, S::Monkeypod, S::Plumeria, S::Maple, 3, 20.0, 0.7, 1.1); pl.gaps = 0.4; }
+            else { mix(StreetPlanting::Sparse, S::RiverBirch, S::Magnolia, S::Maple, 3, 20.0, 0.7, 1.1); pl.gaps = 0.4; }
             break;
         case StreetCharacter::Downtown:     // the boulevards get their palms or a formal row; the side streets pits of young trees
             if (main) {
@@ -54,13 +53,13 @@ StreetPlanting choosePlanting(const StreetCharacter& c, RoadClass klass, Real u,
                 else pl.scheme = StreetPlanting::None;   // a plaza of glass and nothing green
             } else {
                 if (u < 0.35) pl.scheme = StreetPlanting::None;
-                else one(StreetPlanting::Saplings, v < 0.5 ? S::Plumeria : shadeK, 11.0, 0.5, 0.65);
+                else one(StreetPlanting::Saplings, v < 0.5 ? S::Magnolia : shadeK, 11.0, 0.5, 0.65);
             }
             break;
         case StreetCharacter::Commercial:   // the low strips: open to the signs, now and then a row of palms
             if (u < 0.4) pl.scheme = StreetPlanting::None;
             else if (u < 0.7) one(StreetPlanting::Palms, palmK, 12.0, 0.9, 1.1);
-            else { mix(StreetPlanting::Sparse, S::Plumeria, S::Monkeypod, S::Poinciana, 3, 16.0, 0.7, 1.0); pl.gaps = 0.25; }
+            else { mix(StreetPlanting::Sparse, S::Magnolia, S::RiverBirch, S::Sakura, 3, 16.0, 0.7, 1.0); pl.gaps = 0.25; }
             break;
         case StreetCharacter::OldTown:
         case StreetCharacter::Residential:
@@ -78,9 +77,9 @@ StreetPlanting choosePlanting(const StreetCharacter& c, RoadClass klass, Real u,
                 pl.gaps = 0.03;
             } else if (c.wealth < 0.35) {   // the poorer streets: mostly bare, what was planted half gone
                 if (u < 0.45) pl.scheme = StreetPlanting::None;
-                else { mix(StreetPlanting::Sparse, shadeK, S::Plumeria, S::Monkeypod, 3, 15.0 + 7.0 * v, 0.7, 1.2); pl.gaps = 0.45; }
+                else { mix(StreetPlanting::Sparse, shadeK, S::Magnolia, S::RiverBirch, 3, 15.0 + 7.0 * v, 0.7, 1.2); pl.gaps = 0.45; }
             } else {   // in between: a mix at a looser spacing, now and then one side only
-                mix(StreetPlanting::Mixed, shadeK, bloomK, v < 0.5 ? S::Monkeypod : S::Maple, 3, 11.0 + 3.0 * v, 0.8, 1.1);
+                mix(StreetPlanting::Mixed, shadeK, bloomK, v < 0.5 ? S::RiverBirch : S::Maple, 3, 11.0 + 3.0 * v, 0.8, 1.1);
                 pl.gaps = 0.12;
                 pl.oneSide = !main && u > 0.75;
             }
@@ -99,8 +98,7 @@ StreetPlanting choosePlanting(const StreetCharacter& c, RoadClass klass, Real u,
         const Real w = u * 7.31 + v * 3.17, draw = w - std::floor(w);   // a third draw of its own
         for (int k = 0; k < 3; ++k) {
             S& sp = pl.species[k];
-            const bool tropical = sp == S::RoyalPalm || sp == S::CoconutPalm || sp == S::Monkeypod || sp == S::Poinciana ||
-                                  sp == S::Jacaranda || sp == S::Plumeria;
+            const bool tropical = sp == S::RoyalPalm || sp == S::CoconutPalm || sp == S::Magnolia;
             if (tropical || draw < c.highland) sp = hill[(k + static_cast<int>(v * 3)) % 3];
         }
         if (pl.scheme == StreetPlanting::Palms || pl.scheme == StreetPlanting::Flowering) pl.scheme = StreetPlanting::Avenue;
@@ -459,7 +457,7 @@ StreetFurniturePlan planStreetFurniture(
         return false;
     };
     auto add = [&](Spaced& s, Vec2 v, Vec2 d) { s.g[keyOf(v, s.spacing)].push_back({v, d}); };
-    Spaced trees{p.character ? Real(24) : std::max(p.treeSpacing, Real(4)), {}}, bins{30.0, {}}, props{std::max(p.propSpacing, Real(10)), {}};
+    Spaced trees{p.character ? Real(45) : std::max(p.treeSpacing, Real(4)), {}}, bins{30.0, {}}, props{std::max(p.propSpacing, Real(10)), {}};
     Spaced lamps{12.0, {}}, poles{12.0, {}};
     for (const Vec3& b : out.lampBases) add(lamps, Vec2(b.x, b.z), Vec2(0, 0));
     for (const SignalSpot& s : out.signals) add(poles, Vec2(s.base.x, s.base.z), Vec2(0, 0));
@@ -483,6 +481,7 @@ StreetFurniturePlan planStreetFurniture(
         const int steps = std::max(1, static_cast<int>(std::ceil(len / Real(1.5))));
         // THIS STREET'S PLANTING: by its character, and the same all along its stated run (streetRun), else along its
         // line (its bearing to 10 degrees, its offset across to 30 m, 700 m stretches along it, its class)
+        const StreetFurnitureParams::TreeRule& rule = K.half * 2 >= p.wideFrom ? p.wide : p.narrow;
         StreetPlanting pl;
         pl.spacing = p.treeSpacing;
         Vec2 lineDir = dir;
@@ -504,6 +503,15 @@ StreetFurniturePlan planStreetFurniture(
                   (static_cast<uint64_t>(off) * 0x94D049BB133111EBull) ^ (static_cast<uint64_t>(along) * 0xD6E8FEB86659FD93ull) ^
                   static_cast<uint64_t>(K.klass) * 0x2545F4914F6CDD1Dull);
             pl = choosePlanting(p.character(mid), K.klass, (k & 0xFFFF) / 65536.0, ((k >> 16) & 0xFFFF) / 65536.0);
+            // ...by the street's width too: fewer, smaller, or none (TreeRule)
+            if (pl.scheme != StreetPlanting::None) {
+                if (((k >> 32) & 0xFFFF) / 65536.0 < rule.bare) pl.scheme = StreetPlanting::None;
+                pl.spacing = std::min(pl.spacing * rule.spacing, Real(45));
+                if (!rule.kinds.empty() && !rule.instead.empty())
+                    for (StreetSpecies& sp : pl.species)
+                        if (std::find(rule.kinds.begin(), rule.kinds.end(), sp) == rule.kinds.end())
+                            sp = rule.instead[(((k >> 48) & 0xFF) + static_cast<std::size_t>(sp)) % rule.instead.size()];
+            }
             ++out.planted[std::min<int>(pl.scheme, 7)];
         }
         for (int side = 0; side < 2; ++side) {
@@ -529,6 +537,7 @@ StreetFurniturePlan planStreetFurniture(
                             out.trees.push_back({Vec3(sp.x, gy(sp.x, sp.y), sp.y),
                                                  pl.scaleLo + (pl.scaleHi - pl.scaleLo) * ((h >> 8) & 0xFF) / 255.0, (h2 >> 20) % 3u,
                                                  pl.species[(h >> 16) % static_cast<uint32_t>(std::max(1, pl.kinds))]});
+                            out.trees.back().crown = rule.crown;
                         }
                         add(trees, sp, kerbDir);
                     }

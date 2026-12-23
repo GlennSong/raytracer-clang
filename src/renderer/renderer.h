@@ -294,6 +294,9 @@ struct RenderMaterial {
         // THE RAIN SHEET (ADR-0618): a cylinder round the camera on which the far rain's streaks are drawn (rain.glsl),
         // under the open sky only. Its opacity is the shader's; nothing else reads it.
         RainSheet,
+        // PAINTED BOARDS: lapped house siding, near white -- the paint is the vertex colour. (WoodSiding is bare brown
+        // timber: a tank's staves, a floor's planks. Paint over it came out brown whatever its colour.)
+        PaintedBoards,
     };
     static constexpr uint32_t SURFACE_SHIFT = 8;
     static constexpr uint32_t SURFACE_MASK = 0xFF00u;
@@ -346,6 +349,7 @@ inline RenderMaterial::Surface surfaceFromName(const std::string& s) {
     if (s == "pavement" || s == "sidewalk") return S::Pavement;
     if (s == "cobblestone" || s == "cobble") return S::Cobblestone;
     if (s == "wood" || s == "woodsiding" || s == "siding") return S::WoodSiding;
+    if (s == "boards" || s == "paintedboards") return S::PaintedBoards;
     if (s == "roadmarkings" || s == "road_markings" || s == "lanes") return S::RoadMarkings;
     if (s == "water" || s == "ocean" || s == "river") return S::Water;
     if (s == "terrain" || s == "ground" || s == "terrainground") return S::TerrainGround;
@@ -385,6 +389,7 @@ inline const char* surfaceName(RenderMaterial::Surface s) {
         case S::Fabric:          return "fabric";
         case S::RainDrop:        return "rain";
         case S::RainSheet:       return "rain_sheet";
+        case S::PaintedBoards:   return "boards";
         default:                 return "";
     }
 }

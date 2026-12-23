@@ -332,7 +332,8 @@ TEST_CASE(a_big_box_store_has_its_sign_checkouts_and_stock) {
             for (const Vertex& v : part.vertices) {
                 if (part.materialIndex == static_cast<int>(PartId::LitBand) && v.position.z > 28 && v.position.y > 5) ++signLit;
                 if ((part.materialIndex == static_cast<int>(PartId::Glass) ||
-                     part.materialIndex == static_cast<int>(PartId::GlassLit)) && std::fabs(v.normal.x) > 0.9) ++sideGlass;
+                     part.materialIndex == static_cast<int>(PartId::GlassLit)) && std::fabs(v.normal.x) > 0.9 &&
+                    v.position.y < p.groundHeight) ++sideGlass;   // (a rooflight's panes have edges too)
             }
         }
         CHECK(signLit > 0);
@@ -1484,11 +1485,12 @@ TEST_CASE(furniture_keeps_out_of_the_outside_doors_and_off_the_windows) {
                 p.openDoorway = true;
                 const std::vector<StoreyPlan> sps = storeyPlans(plan, p);
                 const std::size_t ee = entranceEdgeFor(plan, p);
+                const std::vector<StairRun> climb = stairRuns(plan, p, ee, sps);
                 const int top = std::min<int>(static_cast<int>(sps.size()), 4);   // the ground and the first floors
                 const BuildingMesh in = growInterior(plan, p, 0.0, nullptr, 0, top);
                 for (int k = 0; k < top; ++k) {
                     const StoreyPlan& sp = sps[static_cast<std::size_t>(k)];
-                    const std::vector<WallOpening> ops = storeyOpenings(sp.plan, p, k, sp.y0, sp.h, ee);
+                    const std::vector<WallOpening> ops = storeyOpenings(sp.plan, p, k, sp.y0, sp.h, ee, runOn(climb, k));
                     for (const WallOpening& o : ops) (o.door ? doors : windows)++;
                     for (const PlacedPiece& pp : in.furniture) {
                         const Real y = pp.xform.m[1][3] - sp.y0;
@@ -2297,4 +2299,101 @@ TEST_CASE(a_notched_office_plate_takes_the_office_floor) {
                 rp.rooms.size(), open, meeting, offices, outside);
     CHECK(open > 0 && meeting > 0);
     CHECK(outside == 0);
+}
+
+// A HOUSE IS A WHOLE HOME (ADR-0776), one storey or two: somewhere to sleep, to cook and to wash on every lot size it is
+// grown at, and never three storeys (`floors` counts the ones above the ground: a bungalow had two, a villa three).
+TEST_CASE(every_house_is_a_whole_home_of_one_or_two_storeys) {
+    UseShippedFurniture shipped;
+    const char* recipes[] = {"yard_house", "modern_house", "cottage", "duplex", "ranch_house", "bungalow", "craftsman_house", "villa"};
+    const Real sizes[][2] = {{9, 8}, {11, 9}, {14, 11}, {20, 12}};
+    int houses = 0, noBed = 0, noKitchen = 0, noBath = 0, single = 0;
+    for (const char* rn : recipes)
+        for (uint32_t seed = 1; seed <= 6; ++seed)
+            for (const auto& sz : sizes) {
+                BuildingRecipe rc;
+                if (!architectRecipeByName(rn, seed * 2654435761u, 0.3, sz[1], sz[0] * sz[1], rc)) continue;
+                BuildingParams p = rc.params;
+                p.openDoorway = true;
+                const Poly2 plan = {{0, 0}, {sz[0], 0}, {sz[0], sz[1]}, {0, sz[1]}};
+                const int storeys = static_cast<int>(storeyPlans(plan, p).size());
+                CHECK(storeys >= 1 && storeys <= 2);
+                if (storeys == 1) ++single;
+                const BuildingMesh in = growInterior(plan, p, 0.0, nullptr, 0, storeys);
+                bool bed = false, hob = false, toilet = false;
+                for (const PlacedPiece& pp : in.furniture) {
+                    const std::string n = furniturePieceName(static_cast<Piece>(pp.piece));
+                    if (n.rfind("bed", 0) == 0) bed = true;
+                    if (n == "kitchen_hob") hob = true;
+                    if (n == "toilet") toilet = true;
+                }
+                ++houses;
+                if (!bed || !hob || !toilet)
+                    std::printf("    [home] %s seed %u %.0fx%.0f, %d storeys:%s%s%s\n", rn, seed, sz[0], sz[1], storeys,
+                                bed ? "" : " no bed", hob ? "" : " no kitchen", toilet ? "" : " no bath");
+                noBed += !bed; noKitchen += !hob; noBath += !toilet;
+            }
+    std::printf("    [home] %d houses, %d of one storey; without a bed %d, a kitchen %d, a bath %d\n", houses, single, noBed, noKitchen, noBath);
+    CHECK(noBed == 0 && noKitchen == 0 && noBath == 0);
+}
+
+// A BALCONY IS A LIVING ROOM'S OR A BEDROOM'S (Glenn, 2026-12-22: "enter them and go to the rooms and out onto the
+// balcony"): a narrow condo's opened off its bathroom, and its flats had no living room at all.
+TEST_CASE(no_balcony_opens_off_a_bathroom) {
+    UseShippedFurniture shipped;
+    int doors = 0, bad = 0, badNarrow = 0, badFront = 0, floors = 0, noLiving = 0, planned = 0;
+    for (const char* name : {"garden_condo", "terrace_condo", "condo_tower"})
+        for (const Vec2& size : {Vec2(9, 10), Vec2(9, 17), Vec2(11, 17), Vec2(15, 20), Vec2(20, 29)})
+            for (uint32_t seed : {3u, 8u, 21u})
+                for (const Real face : {1.0, -1.0}) {
+                    BuildingRecipe rc;
+                    if (!architectRecipeByName(name, seed, 0.5, size.x, size.x * size.y, rc)) continue;
+                    BuildingParams p = rc.params;
+                    p.openDoorway = true;
+                    p.faceDir = Vec3(0, 0, face);
+                    const Poly2 plan = {{-size.x / 2, -size.y / 2}, {size.x / 2, -size.y / 2}, {size.x / 2, size.y / 2}, {-size.x / 2, size.y / 2}};
+                    const std::size_t entrance = entranceEdgeFor(plan, p);
+                    const std::vector<StoreyPlan> storeys = storeyPlans(plan, p);
+                    const CorePlan core = coreFor(plan, p, entrance);
+                    const std::vector<StairRun> runs = stairRuns(plan, p, entrance, storeys);
+                    const std::vector<BalconyDoor> bal = balconyDoors(plan, p, 0.0);
+                    {   // nor does the front door
+                        const StoreyRooms sr = storeyRooms(plan, p, 0.0, storeys, 0, core, runs, entrance);
+                        const Vec2 a = plan[entrance], b = plan[(entrance + 1) % plan.size()];
+                        const Vec2 in = (a + b) * 0.5 - Vec2(0, face) * (interiorWallInset(p) + 0.6);
+                        for (const Room& r : sr.rp.rooms)
+                            if ((r.kind == RoomKind::Bath || r.kind == RoomKind::Bed) && pointInPolygon(r.rect, in)) {
+                                ++badFront;
+                                std::printf("    [balcony] %s %gx%g seed %u face %g: the front door opens into a %s\n", name, size.x, size.y, seed, face,
+                                            r.kind == RoomKind::Bath ? "bathroom" : "bedroom");
+                            }
+                    }
+                    for (int k = 1; k < static_cast<int>(storeys.size()); ++k) {
+                        const StoreyRooms sr = storeyRooms(plan, p, 0.0, storeys, k, core, runs, entrance);
+                        ++floors;
+                        if (sr.rp.rooms.empty()) continue;
+                        ++planned;
+                        bool living = false;
+                        for (const Room& r : sr.rp.rooms) living = living || r.kind == RoomKind::Living || r.kind == RoomKind::Flat || r.kind == RoomKind::Lounge;
+                        noLiving += !living;
+                        for (const BalconyDoor& d : bal) {
+                            if (d.storey != k) continue;
+                            ++doors;
+                            const Vec2 in = (d.a + d.b) * 0.5 - d.n * (interiorWallInset(p) + 0.6);
+                            for (const Room& r : sr.rp.rooms)
+                                if (r.kind == RoomKind::Bath && pointInPolygon(r.rect, in)) {
+                                    ++bad;
+                                    badNarrow += size.x < 12;
+                                    if (size.x < 12) std::printf("    [balcony] %s %gx%g seed %u face %g storey %d: a balcony off a bathroom\n", name, size.x, size.y, seed, face, k);
+                                }
+                        }
+                        if (!living) std::printf("    [balcony] %s %gx%g seed %u face %g storey %d: no living room\n", name, size.x, size.y, seed, face, k);
+                    }
+                }
+    std::printf("    [balcony] %d doors on %d floors (%d with rooms): %d off a bathroom, %d floors without a living room\n", doors, floors, planned, bad, noLiving);
+    CHECK(doors > 200);
+    CHECK(badFront == 0);
+    CHECK(badNarrow == 0);
+    CHECK(bad * 40 < doors);   // (OWED, #443: flats wrapped round a core end in a bath, at times on the street: 47 of 2090)
+    CHECK(noLiving == 0);
 }

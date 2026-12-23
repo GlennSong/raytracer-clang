@@ -2,12 +2,12 @@
 
 #include "../asset_manager.h"
 #include "../components.h"
+#include "../../log.h"
 #include "../interaction.h"   // Seated
 #include "../mesh_builder.h"
 #include "../player_pose.h"
 #include "../player/tools.h"
 #include "../wrist_watch.h"
-#include "../procgen/person.h"
 
 #include <algorithm>
 #include <cmath>
@@ -93,7 +93,21 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
         if (!pose) return;
         const MeshHandle box = ctx.assets.acquireMesh(MeshBuilder::box(Vec3(1, 1, 1)), "player:arm_block");
         const MeshHandle canopy = ctx.assets.acquireMesh(buildCanopy(), "player:canopy");
-        const PersonOutfit& outfit = personOutfit(personOutfitTotal() - 1);   // the player's red jacket
+        if (!kit_.make(anim::peopleKit(), anim::peopleKit().player)) LOG_WARN << "[player] no kit person: no arms in first person";
+        for (Entity& arm : arm_) {
+            arm = world.create();
+            Transform away;
+            away.position = Vec3(0, kOut, 0);
+            world.add<Transform>(arm, away);
+            world.add<PrevTransform>(arm, PrevTransform{away});
+            Renderable r;
+            r.material.albedo = Vec3(1, 1, 1);   // (the person's colours are in the vertices)
+            r.material.roughness = 0.9f;
+            r.material.metallic = 0.0f;
+            r.material.opacity = 1.0f;
+            r.drawClass = DrawClass::SimBody;   // (no cover in the rain map, #377 review 2)
+            world.add<Renderable>(arm, r);
+        }
         for (int i = 0; i < kParts; ++i) {
             parts_[i] = world.create();
             Transform away;
@@ -101,16 +115,15 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
             world.add<Transform>(parts_[i], away);
             world.add<PrevTransform>(parts_[i], PrevTransform{away});
             Renderable r;
-            r.mesh = i == 6 ? canopy : box;
-            r.material.albedo = i < 2 ? outfit.shirt : i < 4 ? outfit.skin : i < 6 ? Vec3(0.95, 0.45, 0.08)
-                              : i == 6 ? Vec3(1, 1, 1) : i == 11 ? Vec3(0.25, 0.25, 0.27)
-                              : i == 12 ? Vec3(0.06, 0.06, 0.07) : i == 13 ? Vec3(0.03, 0.03, 0.03)
-                                        : Vec3(0.15, 0.15, 0.17);
-            if (i == 12) {   // the watch's case: a little sheen
+            r.mesh = i == kCanopy ? canopy : box;
+            r.material.albedo = i < kCanopy ? Vec3(0.95, 0.45, 0.08) : i == kCanopy ? Vec3(1, 1, 1)
+                              : i == kHook ? Vec3(0.25, 0.25, 0.27) : i == kWatchCase ? Vec3(0.06, 0.06, 0.07)
+                              : i == kWatchStrap ? Vec3(0.03, 0.03, 0.03) : Vec3(0.15, 0.15, 0.17);
+            if (i == kWatchCase) {   // the watch's case: a little sheen
                 r.material.roughness = 0.35f;
                 r.material.metallic = 0.6f;
             }
-            if (i != 12) {
+            if (i != kWatchCase) {
                 r.material.roughness = 0.85f;
                 r.material.metallic = 0.0f;
             }
@@ -133,7 +146,6 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
             r.drawClass = DrawClass::SimBody;   // (no cover in the rain map, #377 review 2)
             world.add<Renderable>(seg, r);
         }
-        arms_.warm(ctx.assets, BodyMeshes::kFirstPersonGirth);
         made_ = true;
     }
     auto place = [&](int i, const Vec3& at, const Quat& q, const Vec3& scale) {
@@ -151,7 +163,7 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
         const bool on = pose && body && pose->mode == PlayerPose::Mode::Parachute;
         if (!on) {
             if (canopyShown_)
-                for (int i = 6; i < 11; ++i) place(i, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
+                for (int i = kCanopy; i < kHook; ++i) place(i, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
             canopyShown_ = false;
             return;
         }
@@ -161,10 +173,12 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
         const Vec3 side(-h.z, 0, h.x);   // the canopy's right
         const Vec3 top = body->position + Vec3(0, 1.2 + 2.6 * open, 0);
         const Quat q = facing(h, Vec3(0, 1, 0));
-        place(6, top, q, Vec3(0.15 + 0.85 * open, 0.4 + 0.6 * open, 0.3 + 0.7 * open));
+        place(kCanopy, top, q, Vec3(0.15 + 0.85 * open, 0.4 + 0.6 * open, 0.3 + 0.7 * open));
         const Vec3 shoulderL = body->position + Vec3(0, 0.5, 0) - side * 0.2;
         const Vec3 shoulderR = body->position + Vec3(0, 0.5, 0) + side * 0.2;
-        const Vec3 from[2] = {armsDrawn ? handWorld_[0] : shoulderL, armsDrawn ? handWorld_[1] : shoulderR};
+        const bool hands = pose->handsDrawn;   // (third person: the body's own hands, on the toggles)
+        const Vec3 from[2] = {armsDrawn ? handWorld_[0] : hands ? pose->drawnHand[0] : shoulderL,
+                              armsDrawn ? handWorld_[1] : hands ? pose->drawnHand[1] : shoulderR};
         const Real span = 2.0 * open + 0.2, droop = -0.75 * open;
         for (int j = 0; j < 4; ++j) {
             const int k = j < 2 ? 0 : 1;
@@ -173,18 +187,18 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
             Vec3 d = end - from[k];
             const Real len = std::max(d.length(), Real(0.01));
             d = d * (1.0 / len);
-            place(7 + j, from[k] + d * (len * 0.5), facing(d, Vec3(0, 1, 0)), Vec3(0.012, 0.012, len));
+            place(kLine + j, from[k] + d * (len * 0.5), facing(d, Vec3(0, 1, 0)), Vec3(0.012, 0.012, len));
         }
     };
     // THE ROPE, in either view: the chain PlayerSystem steps (engine/rope_line.h), its hand end moved onto the hand as
-    // drawn -- the right hand in first person, the raised hand over the body in third -- the move fading out along
+    // drawn -- the right hand in first person, the body's own in third (PlayerPose::drawnHand) -- the move fading out along
     // it so the far end stays where the hook is. The hook itself is a dark block on the end.
     auto drawRope = [&](bool armsDrawn) {
         const int n = pose ? pose->ropePoints : 0;
         const bool on = pose && body && n >= 2 && !world.has<InVehicle>(player);
         if (!on) {
             if (ropeShown_) {
-                place(11, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
+                place(kHook, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
                 for (Entity seg : rope_)
                     if (Transform* st = world.get<Transform>(seg)) {
                         st->position = Vec3(0, kOut, 0);
@@ -195,7 +209,7 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
             return;
         }
         ropeShown_ = true;
-        const Vec3 from = armsDrawn ? handWorld_[1] : body->position + Vec3(0, 0.9, 0);
+        const Vec3 from = armsDrawn ? handWorld_[1] : pose->handsDrawn ? pose->drawnHand[1] : pose->rope[0];
         const Vec3 shift = from - pose->rope[0];
         Vec3 pts[PlayerPose::kRopePoints];
         for (int i = 0; i < n; ++i) {
@@ -220,20 +234,26 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
         }
         const Vec3 tip = pts[n - 1], before = pts[n - 2];
         const Vec3 td = tip - before;
-        place(11, tip, facing(td.length() > 1e-5 ? td : Vec3(0, 0, 1), Vec3(0, 1, 0)), Vec3(0.07, 0.07, 0.12));
+        place(kHook, tip, facing(td.length() > 1e-5 ? td : Vec3(0, 0, 1), Vec3(0, 1, 0)), Vec3(0.07, 0.07, 0.12));
     };
     WristWatch* watch = player.valid() ? world.get<WristWatch>(player) : nullptr;
     if (watch) watch->faceShown = false;
     auto hideWatch = [&]() {
         if (!watchShown_) return;
-        place(12, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
-        place(13, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
+        place(kWatchCase, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
+        place(kWatchStrap, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
         watchShown_ = false;
     };
     if (!visible) {
         hideWatch();
-        if (shown_)
-            for (int i = 0; i < 6; ++i) place(i, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
+        if (shown_) {
+            for (int i = kWing; i < kCanopy; ++i) place(i, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
+            for (Entity arm : arm_)
+                if (Transform* t = world.get<Transform>(arm)) {
+                    t->position = Vec3(0, kOut, 0);
+                    if (PrevTransform* pt = world.get<PrevTransform>(arm)) pt->value = *t;
+                }
+        }
         shown_ = false;
         haveLocal_ = false;
         drawCanopy(false);
@@ -366,9 +386,9 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
         const Real rate = held || gun ? 30.0 : 14.0;
         local_[k] = local_[k] + (want - local_[k]) * (1.0 - std::exp(-dt * rate));
 
-        // THE BODY'S ARM (ADR-0254): its skinned tube from the shoulder the view shows, the elbow bent so the hand
-        // lands where it is wanted (two-bone IK; straight and short of it out of reach). The body faces the view:
-        // its x (the left) is the view's left, its z the view's forward.
+        // THE BODY'S ARM (ADR-0254, ADR-0765): the kit person's, from the shoulder the view shows, the elbow bent so the
+        // palm lands where it is wanted. The body faces the view: its x (the left) is the view's left, its z the
+        // view's forward; the block arm says which way the elbow goes.
         const Vec3 shoulder = toWorld(Vec3(s * 0.21, -0.26, -0.04));
         const BlockBody::Part upperArm = BlockBody::upper(k);   // (k 0 the left: ArmL)
         BodyPose arm;
@@ -376,25 +396,28 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
         arm.scale = bodyScale;
         arm.position = shoulder - arm.orientation.rotate(BlockBody::parts()[upperArm].joint * bodyScale);
         reachTo(arm, upperArm, toWorld(local_[k]));
-        const LimbSolve solved = solveLimb(arm, k);
-        const std::array<PartTransform, BlockBody::kParts> blocks = poseBlocks(arm);
-        const PartTransform& upperBlock = blocks[static_cast<std::size_t>(upperArm)];
-        const PartTransform& lowerBlock = blocks[static_cast<std::size_t>(BlockBody::lower(k))];
-        if (Renderable* r = world.get<Renderable>(parts_[k])) {
-            r->mesh = arms_.limb(ctx.assets, k, foldOf(upperBlock.orientation, lowerBlock.orientation),
-                                 BodyMeshes::kFirstPersonGirth);
-            const Wetness* wet = player.valid() ? world.get<Wetness>(player) : nullptr;   // (how wet, ADR-0616)
-            r->instanceWet = wet ? wet->wet : 0.0f;
+        Vec3 hand = toWorld(local_[k]), wristAt = hand, along = fwd;
+        if (kit_.valid()) {
+            const anim::KitBody::Posed posed = kit_.armOnly(k, shoulder, arm.orientation, hand, solveLimb(arm, k).hingeAxis, bodyScale);
+            hand = kit_.grip(posed, k);
+            wristAt = kit_.wrist(posed, k);
+            along = normalize(hand - wristAt);   // the forearm, toward the hand
+            Renderable* r = world.get<Renderable>(arm_[k]);
+            Transform* t = world.get<Transform>(arm_[k]);
+            if (r && t) {
+                const MeshHandle old = r->mesh;
+                r->mesh = ctx.assets.acquireMesh(kit_.mesh(posed, k == 0 ? anim::KitBody::LeftArm : anim::KitBody::RightArm, shoulder));
+                ctx.assets.releaseMesh(old);
+                const Wetness* wet = player.valid() ? world.get<Wetness>(player) : nullptr;   // (how wet, ADR-0616)
+                r->instanceWet = wet ? wet->wet : 0.0f;
+                t->position = shoulder;
+                if (PrevTransform* pt = world.get<PrevTransform>(arm_[k])) pt->value = *t;   // glued to the view
+            }
         }
-        place(k, jointOf(upperArm, upperBlock, bodyScale), upperBlock.orientation, Vec3(bodyScale, bodyScale, bodyScale));
-        const Vec3 hand = solved.end;
-        const Vec3 along = solved.lowerDir;   // the forearm, toward the hand
-        const Quat q = facing(along, up);
-        place(2 + k, hand - along * 0.03, q, Vec3(0.07, 0.05, 0.1));   // the hand over the forearm's end
         handWorld_[k] = hand;
         // THE WATCH, on the back of the left wrist: its face turned to the eye, 12 o'clock up the view
         if (k == 0) {
-            const Vec3 wrist = hand - along * 0.06;   // between the cuff (0.07 back) and the hand's block (0.05)
+            const Vec3 wrist = wristAt - along * 0.015;   // just behind the hand
             Vec3 n = eye - wrist;
             n = n.length() > 1e-5 ? normalize(n) : fwd * -1.0;
             Vec3 fr = cross(up, n);
@@ -402,12 +425,13 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
             const Vec3 fu = cross(n, fr);
             const Real r = watch ? watch->radius : 0.022;
             const Quat fq = facing(n, fu);
-            place(12, wrist + n * 0.034, fq, Vec3(r * 2.3, r * 2.3, 0.012));      // the case, on the strap
-            place(13, wrist, facing(along, up), Vec3(0.074, 0.056, 0.026));        // the strap round the wrist
+            const Real cuff = kit_.cuff() * bodyScale;
+            place(kWatchCase, wrist + n * (cuff + 0.003), fq, Vec3(r * 2.3, r * 2.3, 0.012));      // the case, on the strap
+            place(kWatchStrap, wrist, facing(along, up), Vec3(cuff * 1.8, cuff * 1.8, 0.026));   // the strap round the wrist
             watchShown_ = true;
             if (watch && lift > 0.6) {
                 watch->faceShown = true;
-                watch->centre = wrist + n * 0.0405;   // (just proud of the case's front)
+                watch->centre = wrist + n * (cuff + 0.0095);   // (just proud of the case's front)
                 watch->right = fr;
                 watch->up = fu;
             }
@@ -416,10 +440,10 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
             Vec3 span = hand - shoulder;
             const Real len = std::max(span.length(), Real(0.05));
             span = span * (1.0 / len);
-            place(4 + k, shoulder + span * (len * 0.5) - up * 0.16, facing(span, up), Vec3(0.012, 0.3, len));
+            place(kWing + k, shoulder + span * (len * 0.5) - up * 0.16, facing(span, up), Vec3(0.012, 0.3, len));
         }
         else
-            place(4 + k, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
+            place(kWing + k, Vec3(0, kOut, 0), Quat::identity(), Vec3(1, 1, 1));
     }
     haveLocal_ = true;
     drawCanopy(true);

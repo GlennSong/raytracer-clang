@@ -550,10 +550,7 @@ TEST_CASE(lanes_lots_bake_reads_the_city_products_back_and_is_deterministic) {
     LevelInputs in; std::string err; CHECK(loadLevelInputs("assets/lanelab/levels/ring.json", in, &err));
     // The producer's grow, twice, from the cached ring scene's products: byte-identical lots.
     const CityProducts p = cityProductsFromResult(scene("ring_city"), cityRenderCell(in.level));
-    LotsCityInputs city; city.hasTerrain = p.hasTerrain; city.ground = p.ground; city.holes = p.holes; city.pavedSidewalk = p.bands.sidewalkWidth;
-    // the decks too, as the producer reads them back: they set the earthwork and the 6 m freeway clearance (60c72b30).
-    // Without them this grow kept the 8 lots by the ring's ramps that the bake drops: 189 here vs 181 read back.
-    city.deck = p.deck;
+    const LotsCityInputs city = lotsCityInputs(p);   // (the producer's own derivation)
     nlohmann::json ra, rb;
     const NetLotResult ga = growLotsForLevel(in, city, &ra), gb = growLotsForLevel(in, city, &rb);
     CHECK(ga.lots.size() > 100 && ga.lots.size() == gb.lots.size() && ra["units"] == rb["units"] && !ga.parts.empty());
@@ -595,8 +592,7 @@ TEST_CASE(lanes_every_lot_mesh_passes_the_mesh_audit) {
     struct Restore { std::filesystem::path p; ~Restore() { std::error_code ec; std::filesystem::current_path(p, ec); } } restore{before};
     LevelInputs in; std::string err; CHECK(loadLevelInputs("assets/lanelab/levels/ring.json", in, &err));
     const CityProducts p = cityProductsFromResult(scene("ring_city"), cityRenderCell(in.level));
-    LotsCityInputs city; city.hasTerrain = p.hasTerrain; city.ground = p.ground; city.holes = p.holes; city.pavedSidewalk = p.bands.sidewalkWidth;
-    city.deck = p.deck;
+    const LotsCityInputs city = lotsCityInputs(p);   // (the producer's own derivation)
     const NetLotResult g = growLotsForLevel(in, city, nullptr);
     MeshAudit total;
     auto look = [&](const char* kind, size_t part, const RenderMesh& m) {

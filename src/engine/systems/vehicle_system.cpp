@@ -377,10 +377,13 @@ void VehicleSystem::createVehicles(FrameContext& ctx) {
             ctx.world.add<Transform>(we, wt);
             ctx.world.add<PrevTransform>(we, {wt});
             Renderable r;
-            r.mesh = wheelMesh;
-            r.material.albedo = Vec3(0.05, 0.05, 0.06);
+            // (its own wheel, its colours and finishes in its vertices, or the plain black cylinder)
+            const bool own = v->wheelLook.valid();
+            r.mesh = own ? v->wheelLook : wheelMesh;
+            r.material.albedo = own ? Vec3(1, 1, 1) : Vec3(0.05, 0.05, 0.06);
             r.material.metallic = 0.1f;
             r.material.roughness = 0.8f;
+            if (own) r.material.flags |= RenderMaterial::FLAG_LAMP_STATE;   // (reads the finish tags, ADR-0762)
             r.material.opacity = 1.0f;
             r.drawClass = DrawClass::SimBody;   // (a body moving through: no cover in the rain map, #377 review 2)
             ctx.world.add<Renderable>(we, r);
@@ -527,7 +530,13 @@ void VehicleSystem::writeBack(FrameContext& ctx) {
                     pw.wheelTransform(v.vehicleId, static_cast<int>(i)));
                 Real radius = (i < v.config.wheels.size()) ? v.config.wheels[i].radius : 0.34;
                 Real width = (i < v.config.wheels.size()) ? v.config.wheels[i].width : 0.24;
-                pose.scale = Vec3(width, 2.0 * radius, 2.0 * radius);
+                if (v.wheelLook.valid()) {   // (true size already; the far side's turned to show its face)
+                    pose.scale = Vec3(1, 1, 1);
+                    if (i < v.config.wheels.size() && v.config.wheels[i].position.x < 0)
+                        pose.orientation = pose.orientation * Quat::fromAxisAngle(Vec3(0, 1, 0), PI);
+                } else {
+                    pose.scale = Vec3(width, 2.0 * radius, 2.0 * radius);
+                }
                 *wt = pose;
             }
 

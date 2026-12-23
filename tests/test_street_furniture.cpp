@@ -173,6 +173,23 @@ TEST_CASE(streets_are_planted_by_their_character) {
     CHECK(east > 40);
     CHECK(west < east / 3);
     CHECK(eastKinds.size() == 1);
+
+    // THE TREES BY THE STREET'S WIDTH (ADR-0779): the same streets under a rule for narrow ones -- further apart, of the
+    // kinds that stay small, their size capped -- and all of them bare where the rule says so
+    fp.wideFrom = 15;
+    fp.narrow.spacing = 2;
+    fp.narrow.crown = 2.3;
+    fp.narrow.kinds = {StreetSpecies::Magnolia};
+    fp.narrow.instead = {StreetSpecies::Magnolia};
+    const StreetFurniturePlan few = plan(scene, fp);
+    std::printf("    [planting] by width: %zu trees, were %zu\n", few.trees.size(), p.trees.size());
+    CHECK(few.trees.size() > 10 && few.trees.size() < p.trees.size() * 6 / 10);
+    for (const StreetTree& t : few.trees) CHECK(t.species == StreetSpecies::Magnolia && t.crown == 2.3);
+    fp.wideFrom = 5;   // (now they count as wide, and the narrow rule leaves them alone)
+    CHECK(plan(scene, fp).trees.size() == p.trees.size());
+    fp.wideFrom = 15;
+    fp.narrow.bare = 1;
+    CHECK(plan(scene, fp).trees.empty());
 }
 
 #ifdef RT_ENABLE_SCRIPTING
@@ -197,6 +214,9 @@ TEST_CASE(street_props_lua_builds_every_kind_and_the_bus_stop_stands_at_the_stop
         if (k.name == "bus_stop" && k.atBusStops) post = static_cast<int>(i);
     }
     CHECK(hydrant);
+    // the trees by the street's width: every kind named is one (a wrong name lands in err), narrow streets the smaller
+    CHECK(spec.wideFrom > 0 && !spec.wideTrees.kinds.empty() && !spec.narrowTrees.instead.empty());
+    CHECK(spec.narrowTrees.crown > 0 && spec.narrowTrees.crown < spec.wideTrees.crown && spec.narrowTrees.bare > spec.wideTrees.bare);
     CHECK(shelter >= 0 && post > shelter);   // (the first a stop has room for is taken: the shelter is tried first)
     if (shelter >= 0 && post >= 0) {
         CHECK(spec.kinds[static_cast<std::size_t>(shelter)].minPavement > spec.kinds[static_cast<std::size_t>(shelter)].minPavementRegional);

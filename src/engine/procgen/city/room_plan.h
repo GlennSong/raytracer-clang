@@ -143,6 +143,9 @@ struct Room {
     // ITS OWN FIT-OUT (floor_zones.h RoomFinish: per-side paint, its lights, its furniture program): an index into
     // FloorProgramBook::global()'s finishes, -1 none (the floor's paint, its kind's lights and furniture)
     int16_t finish = -1;
+    // A ZONE OF AN OPEN FLOOR (floor_zones.cpp, a rule not `enclosed`): no walls of its own, one space with the open
+    // floor beside it. Its light probes are the storey's open space's (lights/room_grids.h).
+    bool open = false;
 };
 
 // AN OPENING IN AN OUTSIDE WALL (Glenn, 2026-10-13: "a tv sitting in front of the front doorway ... a shelf in a store
@@ -163,6 +166,7 @@ struct RoomPlan {
     std::vector<Room> rooms;
     std::vector<RoomWall> walls;
     std::vector<WallOpening> openings;   // the outside walls' doors and windows (empty: none known)
+    std::vector<Vec2> posts;             // the frame's posts standing in the rooms (facade_kit.h): floor nothing else takes
 };
 
 // Which topology a plate takes. A plate with a core, or behind a curtain

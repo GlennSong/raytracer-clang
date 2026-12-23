@@ -62,11 +62,12 @@ NetLotResult growCity(const CityGrowInputs& in, LotGrowSetup* setupOut) {
         s.lp.roadMargin = 0;   // the block already begins behind the drawn sidewalk
         s.lp.smoothGround = in.smoothGround;
         s.lp.streetHeight = in.streetHeight;
+        s.lp.sidewalkTop = in.sidewalkTop;
         s.lp.nearFreeway = in.nearFreeway;
         s.lp.trackKeepOut = in.trackKeepOut;
         s.lp.tiles = in.tiles;
 #ifdef RT_ROADS_LANES
-        s.lp.sidewalkRise = roads::lanes::lanesSidewalkRise();   // paving meets the drawn sidewalk (ADR-0086)
+        s.lp.sidewalkRise = roads::lanes::lanesSidewalkRise(static_cast<bool>(in.streetHeight));   // paving meets the drawn sidewalk (ADR-0086)
         s.lp.padFeatherInside = static_cast<Real>(roads::lanes::lanesPadFalloff(in.citysim.value("sidewalk", 4.0)));
 #endif
         // The width of the pavement beside them, which the lattice gets from its own net's

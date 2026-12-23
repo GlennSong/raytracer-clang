@@ -232,6 +232,11 @@ bool loadFleetCarBody(ScriptVM& vm, int slot, CarBodyRecipe& out,
             lua_settop(L, base);
             return fail(err, where + ": `interior` is not a Mesh");
         }
+        bool hasWheel = false;   // one wheel, true size: what a car taken from the traffic grows
+        if (!optMeshField(L, rec, "wheel", body.wheel, hasWheel)) {
+            lua_settop(L, base);
+            return fail(err, where + ": `wheel` is not a Mesh");
+        }
         // THE MID-RANGE BODY (`mid`, optional): the whole car (shell, dark glass, wheels) as a cheaper mesh drawn past
         // `mid_from` metres -- the kit's faceted cage shaded with the smooth body's normals (vehicles.lua kit_car)
         bool hasMid = false;

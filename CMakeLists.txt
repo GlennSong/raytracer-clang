@@ -129,7 +129,6 @@ add_library(engine_core STATIC
     src/engine/block_body.cpp            # the person as ten blocks: poses, two-bone limbs, the ragdoll's parts
     src/engine/player/driver_seat.cpp    # the player at the wheel: the eject rule and the seated pose (ADR-0252)
     src/engine/player/seat_motion.cpp    # every rider: the seat's jolt and the body's sway (ADR-0252, ADR-0275)
-    src/engine/body_draw.cpp             # the jointed body drawn: blocks + skinned limb tubes by fold
     src/engine/procgen/tree_cache.cpp
     src/engine/procgen/vehicle/train_mesh.cpp
     src/engine/procgen/texture_field.cpp
@@ -198,6 +197,7 @@ add_library(engine_core STATIC
     src/engine/procgen/city/road_network.cpp
     src/engine/procgen/city/street_kit.cpp
     src/engine/procgen/city/street_furniture.cpp
+    src/engine/procgen/city/tree_room.cpp
     src/engine/procgen/city/street_names.cpp     # the planner's street-name generator (ADR-0420)
     src/engine/procgen/city/street_signs.cpp     # street name signs: plan, lettered atlas, meshes
     src/engine/text/font.cpp                     # TrueType text into images (stb_truetype)
@@ -223,6 +223,7 @@ add_library(engine_core STATIC
     src/engine/procgen/city/road_offset.cpp
     src/engine/procgen/city/architect.cpp
     src/engine/procgen/city/building_uses.cpp
+    src/engine/procgen/city/facade_kit.cpp
     src/engine/procgen/city/building_collider.cpp
     src/engine/procgen/city/city_lots.cpp
     src/engine/procgen/city/structure_set.cpp
@@ -269,6 +270,8 @@ add_library(engine_core STATIC
     src/engine/anim/clip.cpp
     src/engine/anim/rig_roles.cpp
     src/engine/anim/character_kit.cpp
+    src/engine/anim/kit_play.cpp         # what a kit person plays: strides, idles, fades (crowd and player)
+    src/engine/anim/kit_body.cpp         # a kit person posed by the block body's moves (the player, ADR-0765)
     src/engine/audio/audio_engine.cpp
     src/engine/audio/sfx.cpp
     src/engine/audio/engine_voices.cpp   # the running cars, heard: one pool (ADR-0285)
@@ -973,6 +976,7 @@ add_executable(run_tests
     tests/test_skeleton.cpp
     tests/test_skin.cpp
     tests/test_character_kit.cpp
+    tests/test_kit_body.cpp
     tests/test_input_map.cpp
     tests/test_ui_text.cpp   # the game UI's words; the watch's readouts (ADR-0250/0251)
     src/renderer/null_renderer.cpp   # Renderer::create (the UI kit's textures, uploaded nowhere)
@@ -1047,6 +1051,7 @@ add_executable(run_tests
     tests/test_regrade.cpp
     tests/test_earthwork.cpp
     tests/test_winding.cpp
+    tests/test_see_through.cpp
     tests/test_road_semantics.cpp
     tests/test_road_layers.cpp
     tests/test_road_offset.cpp
@@ -1057,6 +1062,7 @@ add_executable(run_tests
     tests/test_road_weld.cpp
     tests/test_road_spec.cpp
     tests/test_street_furniture.cpp
+    tests/test_tree_room.cpp
     tests/test_bus_lines.cpp
     tests/test_bus_ride.cpp
     tests/test_street_signs.cpp
@@ -1139,6 +1145,7 @@ if(RT_ENABLE_SCRIPTING)
         tests/test_model_store.cpp      # the model store and the list of named models (#191)
         tests/test_prefab.cpp           # the prefab list, a model's draws by distance, stamping one entity (#191)
         tests/test_prefab_use.cpp       # what a person can do to a stamped prefab: uses read, written and done (#191)
+        tests/test_facade_kit.cpp       # a building in a facade kit: its pieces, its frame, its open floors (#308)
         tests/test_openings.cpp         # openings.lua: a hole through a wall with a frame and a pane (#191)
         tests/test_script_modules.cpp
         tests/test_script_system.cpp
@@ -1327,6 +1334,7 @@ if(RT_ENABLE_PHYSICS)
         src/engine/systems/vehicle_system.cpp
         src/engine/systems/carry_system.cpp
         src/engine/systems/nature_collider_system.cpp   # trunk + rock colliders round the player (#55)
+        src/engine/systems/fire_escape_system.cpp   # the fire escapes near the player, solid
         src/engine/systems/footstep_system.cpp   # the player's feet, heard (#62/#63/#64)
         src/engine/systems/motion_audio_system.cpp   # the player's moves, heard: wind, grapple, canopy, boards
         src/apps/citysim/city_physics.cpp   # kinematic colliders for AI cars (needs Jolt)
@@ -1369,6 +1377,7 @@ if(RT_ENABLE_PHYSICS)
         src/engine/physics/physics_world.cpp
         src/engine/physics/jolt_job_adapter.cpp
         src/engine/systems/physics_system.cpp
+        src/engine/systems/fire_escape_system.cpp
         src/engine/locomotion.cpp
         src/engine/rope_line.cpp
         src/engine/riding.cpp

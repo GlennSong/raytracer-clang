@@ -122,7 +122,9 @@ std::vector<RoomGrid> roomGrids(const Poly2& planIn, const BuildingParams& param
         const Poly2& sp2 = sp.plan.size() >= 3 ? sp.plan : plan;
         const std::vector<Room>& rooms = sr.rp.rooms;
         for (std::size_t ri = 0; ri < rooms.size(); ++ri) {
-            if (rooms[ri].rect.size() < 3) continue;
+            // (an open floor's zones are one space, lit as one: a grid each, and the strips between two zones, too narrow
+            // for a probe of their own, read the light outdoors -- a bright line across the floor)
+            if (rooms[ri].rect.size() < 3 || rooms[ri].open) continue;
             const Poly2 rect = interiorOf(rooms[ri].rect, sp2, wall);
             RoomGrid g = gridOver(orientedBoundingBox(rect), k, static_cast<int>(ri), floorY, ceilY, r, [&](const Vec2& p) {
                 return depthInside(rect, p) >= r.inset * 0.99 && depthInside(sp2, p) >= wall + r.inset * 0.99 && !inHole(p);
@@ -130,11 +132,15 @@ std::vector<RoomGrid> roomGrids(const Poly2& planIn, const BuildingParams& param
             g.outline = rect;
             if (!g.probes.empty()) out.push_back(std::move(g));
         }
-        // ...and the storey's open space: inside the outside walls, in no room, no shaft, no well
+        // ...and the storey's open space: inside the outside walls, in no walled room, no shaft, no well
+        // (its walls stand where they stand, not in line with its grid: a row of probes that falls within `inset` of one is
+        // kept until it all but touches it. Dropped, the floor between that wall and the row had no live probe round it
+        // and read the light outdoors: a bright strip along the wall)
+        const double openInset = r.inset * 0.25;
         RoomGrid open = gridOver(orientedBoundingBox(sp2), k, -1, floorY, ceilY, r, [&](const Vec2& p) {
-            if (depthInside(sp2, p) < wall + r.inset * 0.99 || inHole(p)) return false;
+            if (depthInside(sp2, p) < wall + openInset || inHole(p)) return false;
             for (const Room& room : rooms)
-                if (room.rect.size() >= 3 && depthInside(room.rect, p) > -r.inset) return false;   // (in a room, or by its wall)
+                if (!room.open && room.rect.size() >= 3 && depthInside(room.rect, p) > -openInset) return false;   // (in a room, or by its wall)
             return true;
         });
         open.outline = sp2;

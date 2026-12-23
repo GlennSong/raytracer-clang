@@ -420,6 +420,61 @@ void writeCityProducts(bundle::BundleWriter& w, int ordinal, const CityProducts&
     w.addJson(pre + "report", p.report);
 }
 
+SidewalkTop lanesSidewalkTop(const std::vector<CityCellMesh>& cells) {
+    constexpr Real kReach = 1.0, kCell = 8.0;
+    struct Tri { Vec3 a, b, c; };
+    struct Tops {
+        std::vector<Tri> tris;
+        std::unordered_map<long long, std::vector<uint32_t>> grid;
+        static long long key(long i, long j) { return (static_cast<long long>(i) << 32) ^ static_cast<long long>(static_cast<uint32_t>(j)); }
+    };
+    std::shared_ptr<Tops> tops = std::make_shared<Tops>();
+    for (const CityCellMesh& cell : cells) {
+        const bundle::PackedMesh& m = cell.mesh;
+        if (m.name != "sidewalk") continue;
+        auto at = [&m](uint32_t v) { return Vec3(m.pos[3 * v], m.pos[3 * v + 1], m.pos[3 * v + 2]); };
+        for (std::size_t t = 0; t + 2 < m.idx.size(); t += 3) {
+            const Tri tri{at(m.idx[t]), at(m.idx[t + 1]), at(m.idx[t + 2])};
+            const Vec3 n = cross(tri.b - tri.a, tri.c - tri.a);
+            if (std::fabs(n.y) < 0.5 * n.length() || n.length() < 1e-9) continue;   // a side
+            const uint32_t id = static_cast<uint32_t>(tops->tris.size());
+            tops->tris.push_back(tri);
+            const long i0 = std::lround(std::floor((std::min({tri.a.x, tri.b.x, tri.c.x}) - kReach) / kCell)), i1 = std::lround(std::floor((std::max({tri.a.x, tri.b.x, tri.c.x}) + kReach) / kCell));
+            const long j0 = std::lround(std::floor((std::min({tri.a.z, tri.b.z, tri.c.z}) - kReach) / kCell)), j1 = std::lround(std::floor((std::max({tri.a.z, tri.b.z, tri.c.z}) + kReach) / kCell));
+            for (long i = i0; i <= i1; ++i) for (long j = j0; j <= j1; ++j) tops->grid[Tops::key(i, j)].push_back(id);
+        }
+    }
+    if (tops->tris.empty()) return {};
+    return [tops](Real x, Real z, Real* y) {
+        const std::unordered_map<long long, std::vector<uint32_t>>::const_iterator it = tops->grid.find(Tops::key(std::lround(std::floor(x / kCell)), std::lround(std::floor(z / kCell))));
+        if (it == tops->grid.end()) return false;
+        const Vec2 q(x, z);
+        Real best = kReach;
+        bool found = false;
+        for (uint32_t id : it->second) {
+            const Tri& t = tops->tris[id];
+            const Vec2 a(t.a.x, t.a.z), b(t.b.x, t.b.z), c(t.c.x, t.c.z);
+            const Real det = cross(b - a, c - a);
+            if (std::fabs(det) < 1e-9) continue;
+            const Real u = cross(q - a, c - a) / det, v = cross(b - a, q - a) / det;
+            if (u >= 0 && v >= 0 && u + v <= 1) {
+                *y = t.a.y + u * (t.b.y - t.a.y) + v * (t.c.y - t.a.y);
+                return true;
+            }
+            const Vec3* p[3] = {&t.a, &t.b, &t.c};
+            for (int k = 0; k < 3; ++k) {   // outside it: the nearest point of its edges
+                const Vec3 &e0 = *p[k], &e1 = *p[(k + 1) % 3];
+                const Vec2 d(e1.x - e0.x, e1.z - e0.z);
+                const Real l2 = dot(d, d);
+                const Real s = l2 > 1e-12 ? std::clamp(dot(q - Vec2(e0.x, e0.z), d) / l2, Real(0), Real(1)) : Real(0);
+                const Real dist = (q - (Vec2(e0.x, e0.z) + d * s)).length();
+                if (dist < best) { best = dist; *y = e0.y + (e1.y - e0.y) * s; found = true; }
+            }
+        }
+        return found;
+    };
+}
+
 bool readCityProducts(const bundle::Bundle& b, int ordinal, CityProducts& p, std::string* err) {
     const std::string pre = citySectionPrefix(ordinal);
     auto fail = [&](const std::string& why) { if (err) *err = pre + why; return false; };

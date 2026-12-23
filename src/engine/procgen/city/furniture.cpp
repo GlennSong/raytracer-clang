@@ -54,6 +54,36 @@ struct Placement {
     }
 };
 
+}  // namespace
+
+void appendPieceCollision(const PlacedPiece& pp, RenderMesh& collider) {
+    const FurniturePiece& kit = furniturePiece(static_cast<Piece>(pp.piece), pp.variant);
+    if (!kit.solid) return;
+    auto q = [&](const Vec3& p0, const Vec3& p1, const Vec3& p2, const Vec3& p3) {
+        MeshBuilder::emitTri(collider, p0, p1, p2, normalize(cross(p1 - p0, p2 - p0)), Vec3(1, 1, 1));
+        MeshBuilder::emitTri(collider, p0, p2, p3, normalize(cross(p2 - p0, p3 - p0)), Vec3(1, 1, 1));
+    };
+    // a box x0..x1 by z0..z1 (piece space), from ya to yb over the piece's foot: its four sides and its top
+    auto block = [&](Real x0, Real x1, Real z0, Real z1, Real ya, Real yb) {
+        const Vec2 c[4] = {Vec2(x0, z0), Vec2(x1, z0), Vec2(x1, z1), Vec2(x0, z1)};
+        auto V = [&](int i, Real y) { return pp.xform.transformPoint(Vec3(c[i].x, y, c[i].y)); };
+        q(V(0, ya), V(1, ya), V(1, yb), V(0, yb)); q(V(1, ya), V(2, ya), V(2, yb), V(1, yb));
+        q(V(2, ya), V(3, ya), V(3, yb), V(2, yb)); q(V(3, ya), V(0, ya), V(0, yb), V(3, yb));
+        q(V(0, yb), V(1, yb), V(2, yb), V(3, yb));
+    };
+    if (!kit.colliders.empty()) {   // the parts that block (a cubicle's panels, a table's top)
+        for (const auto& b : kit.colliders)
+            block(b[0].x - b[1].x * 0.5, b[0].x + b[1].x * 0.5, b[0].z - b[1].z * 0.5, b[0].z + b[1].z * 0.5,
+                  std::max(Real(0), b[0].y - b[1].y * 0.5), b[0].y + b[1].y * 0.5);
+        return;
+    }
+    // The footprint box, the piece's height.
+    const Real hw = kit.size.x * 0.5;
+    block(-hw, hw, 0, kit.size.z, 0, kit.colliderH > 0 ? kit.colliderH : kit.size.y);
+}
+
+namespace {
+
 struct Furnisher {
     std::vector<PlacedPiece>& out;
     RenderMesh* collider;
@@ -186,32 +216,7 @@ struct Furnisher {
         M.m[0][3] = a.x; M.m[1][3] = y0 + yOff; M.m[2][3] = a.y;
         out.push_back(pp);
         dress(pc, M);
-        const FurniturePiece& kit = furniturePiece(pc, pp.variant);
-        if (!kit.solid || !collider) return;
-        auto W = [&](Real px, Real pz) {
-            return Vec3(a.x + X.x * px + Z.x * pz, 0, a.y + X.z * px + Z.z * pz);
-        };
-        auto q = [&](const Vec3& p0, const Vec3& p1, const Vec3& p2, const Vec3& p3) {
-            MeshBuilder::emitTri(*collider, p0, p1, p2, normalize(cross(p1 - p0, p2 - p0)), Vec3(1, 1, 1));
-            MeshBuilder::emitTri(*collider, p0, p2, p3, normalize(cross(p2 - p0, p3 - p0)), Vec3(1, 1, 1));
-        };
-        // a box x0..x1 by z0..z1 (piece space), from the floor + ya to + yb: its four sides and its top
-        auto block = [&](Real x0, Real x1, Real z0, Real z1, Real ya, Real yb) {
-            const Vec3 c[4] = {W(x0, z0), W(x1, z0), W(x1, z1), W(x0, z1)};
-            auto V = [&](int i, Real y) { return Vec3(c[i].x, y0 + yOff + y, c[i].z); };
-            q(V(0, ya), V(1, ya), V(1, yb), V(0, yb)); q(V(1, ya), V(2, ya), V(2, yb), V(1, yb));
-            q(V(2, ya), V(3, ya), V(3, yb), V(2, yb)); q(V(3, ya), V(0, ya), V(0, yb), V(3, yb));
-            q(V(0, yb), V(1, yb), V(2, yb), V(3, yb));
-        };
-        if (!kit.colliders.empty()) {   // the parts that block (a cubicle's panels, a table's top)
-            for (const auto& b : kit.colliders)
-                block(b[0].x - b[1].x * 0.5, b[0].x + b[1].x * 0.5, b[0].z - b[1].z * 0.5, b[0].z + b[1].z * 0.5,
-                      std::max(Real(0), b[0].y - b[1].y * 0.5), b[0].y + b[1].y * 0.5);
-            return;
-        }
-        // The footprint box, the piece's height.
-        const Real hw = kit.size.x * 0.5;
-        block(-hw, hw, 0, kit.size.z, 0, kit.colliderH > 0 ? kit.colliderH : kit.size.y);
+        if (collider) appendPieceCollision(pp, *collider);
     }
 
     // THE DRESSING (the furniture library, M3): every anchor the placed piece's description carries -- a desk's
@@ -339,6 +344,16 @@ struct Furnisher {
                 bool clear = true;
                 for (const Box2& b : doorways) if (overlaps(fp, b, 0.05)) clear = false;
                 for (const Box2& b : tall) if (overlaps(fp, b, 0.05)) clear = false;
+                // (nor over a picture that is up already: two zones of an open floor can share one wall)
+                const Vec2 at = f.world(c.roomAt(w * 0.5, 0).x, c.roomAt(w * 0.5, 0).y);
+                const Vec2 face = f.world(c.roomAt(w * 0.5, 1).x, c.roomAt(w * 0.5, 1).y) - at;
+                for (const PlacedPiece& other : out) {
+                    if (other.piece != static_cast<uint8_t>(what)) continue;
+                    const Vec3 o = instanceCentre(other.xform, Vec3(0, 0, 0));
+                    const Vec3 n = instanceCentre(other.xform, Vec3(0, 0, 1)) - o;
+                    const Real gap = (furniturePiece(what, other.variant).size.x + w) * 0.5 + 0.1;
+                    if (std::fabs(o.y - y0) < 1.0 && n.x * face.x + n.z * face.y > 0.5 && (Vec2(o.x, o.z) - at).length() < gap) clear = false;
+                }
                 if (!clear) continue;
                 const uint32_t keep = variant;
                 variant = artVariant;
@@ -570,7 +585,7 @@ struct ProgramRun {
             case FurnStep::Kind::Counter: {
                 const bool kitchen = st.pattern == "kitchen";
                 const Real wall = kitchen ? std::max(F.f.W, F.f.D) : F.f.W;
-                const int mods = std::clamp(static_cast<int>((wall - (kitchen ? 1.0 : 0.6)) / 0.6), 2, 6);
+                int mods = std::clamp(static_cast<int>((wall - (kitchen ? 1.0 : 0.6)) / 0.6), 2, 6);
                 const Piece base = pickOf(st.base, 0.6, st.d), sink = pickOf(st.sink, 0.6, st.d);
                 const Piece hob = st.hob.valid() ? pickOf(st.hob, 0.6, st.d) : Piece::Count;
                 const Piece tallU = st.tallUnit.valid() ? pickOf(st.tallUnit, 0.6, st.d) : Piece::Count;
@@ -579,8 +594,11 @@ struct ProgramRun {
                 prevPlaced = false;
                 // the run's base units may stand under a window (a sink under the kitchen window); the fridge tower
                 // and the wall cupboards keep off the glass, module by module
-                if (!F.place(mods * 0.6, st.d, sidesOf(st), p, st.tall, clear,
-                             std::max({F.heightOf(base), F.heightOf(sink), F.heightOf(hob)}))) return;
+                // THE LONGEST RUN THAT FITS: a small kitchen has a short one, never none (every house of 11 x 9 m or less
+                // had a kitchen with nothing in it: the run its size asked for did not clear the door)
+                const Real high = std::max({F.heightOf(base), F.heightOf(sink), F.heightOf(hob)});
+                while (!F.place(mods * 0.6, st.d, sidesOf(st), p, st.tall, clear, high))
+                    if (--mods < 2) return;
                 prevPlaced = true;
                 prevSide = p.side;
                 for (int i = 0; i < mods; ++i) {
@@ -764,6 +782,12 @@ void emitFurniture(std::vector<PlacedPiece>& out, RenderMesh* colliderOut, const
         F.f.u = du * (1.0 / F.f.W); F.f.v = dv * (1.0 / F.f.D);
         F.learnWalls(rp.walls);
         F.learnOpenings(rp.openings);
+        for (const Vec2& post : rp.posts) {   // (a frame's post, and room to pass it)
+            constexpr Real kPostClear = 0.22;
+            const Vec2 l = F.f.local(post);
+            if (l.x > -kPostClear && l.x < F.f.W + kPostClear && l.y > -kPostClear && l.y < F.f.D + kPostClear)
+                F.taken.push_back({l.x - kPostClear, l.y - kPostClear, l.x + kPostClear, l.y + kPostClear});
+        }
         for (const Vec2& dp : doors) {
             const Vec2 l = F.f.local(dp);
             if (l.x < -0.4 || l.x > F.f.W + 0.4 || l.y < -0.4 || l.y > F.f.D + 0.4) continue;
@@ -1032,7 +1056,7 @@ void emitFurniture(std::vector<PlacedPiece>& out, RenderMesh* colliderOut, const
                         }
                         if (!barRun({1, 3}, 3)) counterAtBack();
                         for (int k = 0; k < 2; ++k) booth({3, 1});
-                        along(Piece::Sofa, 2.0, 0.9, {3, 1}, 1);
+                        along(Piece::Sofa, 2.16, 0.94, {3, 1}, 1);
                         highTables();
                         break;
                     }
@@ -1078,8 +1102,12 @@ void emitFurniture(std::vector<PlacedPiece>& out, RenderMesh* colliderOut, const
             auto hangAt = [&](Real a, Real b, int kind) {
                 if (fin && fin->fitting >= 0) kind = fin->fitting;
                 const bool alongV = F.f.D > F.f.W;
+                // (a pendant over an open floor lights past its own zone: there is no wall at the zone's edge, and its
+                // shadows stop it at the walls there are)
+                constexpr Real kOpenReach = 9.0;
+                const Real past = room.open && kind == 2 ? kOpenReach : 0.0;
                 hangFitting(out, lightsOut, F.f.world(a, b), alongV ? F.f.v : F.f.u, kind, ceilingY, hr,
-                            RoomBox{F.f.world(F.f.W * 0.5, F.f.D * 0.5), F.f.u, F.f.W * 0.5, F.f.D * 0.5, y0},
+                            RoomBox{F.f.world(F.f.W * 0.5, F.f.D * 0.5), F.f.u, F.f.W * 0.5 + past, F.f.D * 0.5 + past, y0},
                             fin ? fin->light : std::string(), static_cast<int>(&room - rp.rooms.data()), rp.rooms.size(),
                             static_cast<int>(room.kind));
             };

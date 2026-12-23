@@ -253,7 +253,9 @@ void PlayerBody::goLimp(BodyStep& s, const Vec3& velocity, const std::string& wh
     const Real tilt = is(wingsuit) ? 1.4 : 0.0;   // a suit goes down flat
     pose.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(face.x, face.z)) *
                        Quat::fromAxisAngle(Vec3(1, 0, 0), tilt);
-    ragdoll.id = pw.addRagdoll(blockRagdoll(pose), velocity);
+    // (stood still and plumb, ten stacked blocks would balance: a limp person tips the way they face)
+    const Vec3 thrown = velocity.length() < 1.2 ? velocity + face * 1.2 : velocity;
+    ragdoll.id = pw.addRagdoll(blockRagdoll(pose), thrown);
     if (ragdoll.id == PhysicsWorld::INVALID_RAGDOLL) return;
     enter(ragdoll);
     ragdoll.limpFor = 0;
@@ -394,6 +396,7 @@ void PlayerBody::publish(BodyStep& s) {
     p->stride = stride;
     p->run = s.in.active && s.in.run;
     p->crouched = crouched;
+    p->standing = standCaptured ? standHalfHeight + s.cc.radius : Real(0);
     p->stamina = std::clamp(stamina / std::max(tune.staminaMax, Real(0.1)), Real(0), Real(1));
     p->landed = landed;
     p->climbCycle = climbCycle;

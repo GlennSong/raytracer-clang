@@ -1,11 +1,11 @@
 -- BUILDING USES (src/engine/procgen/city/building_uses.h): what each building's upper floors are FOR, recipe by recipe.
--- The use names the floor's layout: a floor program in floor_programs.lua (office, apartments) or a planner of its
+-- The use names the floor's layout: a floor program in floor_programs.lua (office, apartments, lofts) or a planner of its
 -- own kind (house, hotel, hospital, civic). Read while the game runs: change a line, and the interiors round the
 -- player are planned again.
 --
 -- What shapes the OUTSIDE stays with the recipe (C++, baked in the lot cache): whether a building is homes (its lit
 -- windows, flats over shops) and its civic kind (a hotel's entrance, a fire station's open bays). A recipe whose use
--- here is apartments or house must be one the recipe makes residential; a test holds the two together.
+-- here is apartments, lofts or house must be one the recipe makes residential; a test holds the two together.
 --
 -- defaults   the use of a recipe not listed, by its place type
 -- recipes    recipe name = use, or { use = use, debug = true }: a DEBUG building, a level's test building placed by
@@ -104,6 +104,7 @@ building_uses = {
 
     -- debug buildings: placed by a level, never rolled (the Cornell house, prefab_street; ADR-0655)
     cornell_house = { use = "cornell_house", debug = true },
+    brick_loft = { use = "lofts", debug = true },
 
     -- parks, and the open lots a mix or a level names
     pocket_park = "office",

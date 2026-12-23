@@ -85,6 +85,11 @@ CityProducts cityProductsFromResult(const Result& r, double renderCell, bool wit
 // The drawn deck of a road build, as the city's products carry it (CityProducts::deck): one spine per road of the
 // file, in its order.
 RoadDeckField deckFromResult(const Result& r);
+// THE TOP OF THE DRAWN SIDEWALK beside (x, z): the nearest of the city's "sidewalk" triangles, within a metre. Read off the
+// mesh, because no rule gives it: a sidewalk is blended between the roads it runs beside, and at a corner the street's own
+// height plus the kerb was 5 cm out. False where there is none. Empty when the city draws no sidewalk.
+using SidewalkTop = std::function<bool(Real, Real, Real*)>;
+SidewalkTop lanesSidewalkTop(const std::vector<CityCellMesh>& cells);
 void writeCityProducts(bundle::BundleWriter& w, int ordinal, const CityProducts& p);
 bool readCityProducts(const bundle::Bundle& b, int ordinal, CityProducts& p, std::string* err);
 

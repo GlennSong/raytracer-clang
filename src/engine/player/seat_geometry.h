@@ -16,7 +16,18 @@ struct SeatGeometry {
     bool wheel = true;             // a steering wheel (the hands turn round it), not bars
     bool pedals = false;           // a bicycle's cranks: the feet go round (`foot` is the crank's centre then)
     Real crank = 0.17;             // ...this far out
+    Real headroom = 0;             // hip to the lining over the head; 0: nothing low over it
 };
+
+// HOW BIG A PERSON SITS THERE, against a 1.8 m one: a kit person reclined at a wheel is kSeatedHeight from the hip to the
+// top of the hair, and a low car's roof is lower than that -- they are drawn smaller, as the occupant always was
+// (procgen/vehicle/occupant.h), rather than through it.
+constexpr Real kSeatedHeight = 0.94;
+inline Real seatFit(Real headroom) {
+    if (headroom <= 0) return 1;
+    const Real fit = headroom / kSeatedHeight;
+    return fit > 1 ? Real(1) : fit < Real(0.75) ? Real(0.75) : fit;
+}
 
 }  // namespace engine
 

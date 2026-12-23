@@ -12,6 +12,8 @@ namespace engine {
 RenderMesh buildSkateboard();
 // A KICK SCOOTER: a low deck, the stem up from the front, the bar across.
 RenderMesh buildScooter();
+// Where its grips are (wheels on y = 0, +z ahead): x to either side. What the bar is built from and the hands hold.
+inline const Vec3 kScooterGrip{0.22, 1.02, 0.34};
 
 }  // namespace engine
 

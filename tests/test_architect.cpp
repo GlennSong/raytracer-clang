@@ -321,7 +321,7 @@ TEST_CASE(new_facade_styles_have_seeded_palettes) {
     }
     // The new parts carry the intended surfaces.
     RenderMaterial siding = materialFor(PartId::Siding, Vec3(0.7, 0.7, 0.7));
-    CHECK(siding.surface() == RenderMaterial::Surface::WoodSiding);
+    CHECK(siding.surface() == RenderMaterial::Surface::PaintedBoards);
     RenderMaterial path = materialFor(PartId::Path, Vec3(1, 1, 1));
     CHECK(path.surface() == RenderMaterial::Surface::Pavement);
 }
@@ -427,7 +427,7 @@ TEST_CASE(lit_pane_colour_packs_glass_and_lit_tint) {
 
 // WHAT THE FLOORS ARE FOR (assets/scripts/building_uses.lua, the building-uses plan): every recipe is listed by name,
 // so the table is the one place to read a building's use; and the table agrees with the recipes about homes -- a
-// recipe's floors are apartments or a house exactly when the recipe makes it residential (the exterior's fact: its
+// recipe's floors are apartments, lofts or a house exactly when the recipe makes it residential (the exterior's fact: its
 // lit windows, flats over shops), and an office floor never is.
 TEST_CASE(building_uses_list_every_recipe_and_agree_about_homes) {
     int recipes = 0, unlisted = 0, disagree = 0;
@@ -438,7 +438,7 @@ TEST_CASE(building_uses_list_every_recipe_and_agree_about_homes) {
         ++recipes;
         if (!floorUseListed(name)) { ++unlisted; std::printf("    [uses] %s is not in building_uses.lua\n", name); }
         const std::string use = floorUseFor(name, r.placeType);
-        const bool homes = use == "apartments" || use == "house";
+        const bool homes = use == "apartments" || use == "house" || use == "lofts";
         if (homes != r.params.residential) {
             ++disagree;
             std::printf("    [uses] %s: use %s, residential %d\n", name, use.c_str(), r.params.residential ? 1 : 0);

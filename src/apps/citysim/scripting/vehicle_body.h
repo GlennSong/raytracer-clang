@@ -63,6 +63,9 @@ struct CarBodyRecipe {
     // The cabin, apart from the shell, in its own matte material: ordinary traffic's drawn only near the player, a
     // see-into vehicle's (a bus's saloon, an open car's seats) always (ADR-0383).
     RenderMesh interior;
+    // ONE WHEEL as the driven car wears it (`wheel`, VehicleSpec::wheelMesh's form): a car the player takes from the
+    // traffic grows these. Empty: the engine's plain cylinder.
+    RenderMesh wheel;
     // The MID-RANGE form (`mid`): the whole car, shell + dark glass + wheels, cheaper, drawn from `midFrom` metres out
     // (the near body, its glass and cabin stop there). Empty: the near body is drawn at every distance.
     RenderMesh mid;

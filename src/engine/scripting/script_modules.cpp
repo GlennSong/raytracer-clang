@@ -73,7 +73,7 @@ int luaRequire(lua_State* L) {
 
     // Chunkname "@<name>.lua" so tracebacks name the module, not "[string ...]".
     const std::string chunk = "@" + name + ".lua";
-    if (luaL_loadbuffer(L, code.c_str(), code.size(), chunk.c_str()) != LUA_OK)
+    if (loadScriptChunk(L, code, chunk) != LUA_OK)
         return lua_error(L);
     lua_call(L, 0, 1);
 

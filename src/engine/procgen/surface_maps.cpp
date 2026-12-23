@@ -78,7 +78,7 @@ CellHit gridCell(double u, double v, int cellsU, int cellsV, bool runningBond,
 // staggers odd rows, so an odd count seams two aligned rows at every vertical
 // tile repeat (the "double row of bricks" device bug).
 constexpr int    kBrickCoursesU = 4;      // bricks per tile row
-constexpr int    kBrickCoursesV = 8;      // courses per tile (EVEN — see above)
+constexpr int    kBrickCoursesV = 10;     // courses per tile (EVEN — see above)
 constexpr double kBrickMortar   = 0.12;   // mortar band width (fraction of cell)
 const     Vec3   kMortarColor{0.78, 0.75, 0.70};   // cream-grey lime mortar
 
@@ -113,7 +113,7 @@ SurfSample evalConcrete(double u, double v, uint32_t seed) {
 SurfSample evalStucco(double u, double v, uint32_t seed) {
     SurfSample s;
     double coarse = wrapFbm(u, v, 6, 3, seed);
-    double grain = wrapNoise(u, v, 64, seed + 3u);
+    double grain = wrapNoise(u, v, 170, seed + 3u);   // sand in the render: 1.5 cm over a 2.5 m tile
     s.h = 0.5 + 0.3 * (grain - 0.5) + 0.15 * (coarse - 0.5);
     double val = 0.92 + 0.10 * (coarse - 0.5) + 0.08 * (grain - 0.5);
     s.albedo = Vec3(0.84, 0.79, 0.70) * val;
@@ -227,6 +227,20 @@ SurfSample evalWood(double u, double v, uint32_t seed) {
                     clamp01(0.4 + 0.5 * bv + 0.5 * (grain - 0.5))) *
                mixd(0.7, 1.0, drop);
     s.rough = 0.8;
+    return s;
+}
+
+// Lapped siding, painted: boards 18 cm deep, each one's foot standing proud of the one below and shading it. The paint's
+// colour is the vertex's, so this is near white; it varies a little from board to board and with the grain under it.
+SurfSample evalPaintedBoards(double u, double v, uint32_t seed) {
+    SurfSample s;
+    const double boards = 6;
+    const double row = std::floor(v * boards), fy = v * boards - row;   // 0 at the board's foot, 1 under the next one's
+    const double grain = wrapNoise(u * 0.5, row * 3.1 + v, 40, seed);
+    const double lap = smoothstep(1.0, 0.90, fy);                       // the next board's foot shades the top
+    s.h = mixd(0.40, 0.75 - 0.20 * fy, lap) + 0.04 * (grain - 0.5);
+    s.albedo = Vec3(1, 1, 1) * ((0.94 + 0.04 * ihash(0, static_cast<int>(row), seed) + 0.03 * (grain - 0.5)) * mixd(0.62, 1.0, lap));
+    s.rough = 0.62;
     return s;
 }
 
@@ -409,6 +423,7 @@ SurfSample evalSurface(Surface s, double u, double v, uint32_t seed) {
         case Surface::Pavement:        return evalPavement(u, v, seed);
         case Surface::Cobblestone:     return evalCobble(u, v, seed);
         case Surface::WoodSiding:      return evalWood(u, v, seed);
+        case Surface::PaintedBoards:   return evalPaintedBoards(u, v, seed);
         case Surface::VentGrille:      return evalVent(u, v, seed);
         case Surface::UtilityPanel:    return evalUtilityPanel(u, v, seed);
         case Surface::FanTop:          return evalFanTop(u, v, seed);
@@ -427,6 +442,16 @@ void alloc(TextureData& t, int size, int ch) {
 uint8_t u8(double x) { return static_cast<uint8_t>(clamp01(x) * 255.0 + 0.5); }
 
 }  // namespace
+
+// How much of the bump below a surface wears. The bump is a share of the TILE, so a wide tile's grain stood out by
+// centimetres: render looked like rubble. A float finish is a few millimetres deep; cast concrete smoother still.
+static double reliefOf(Surface surface) {
+    switch (surface) {
+        case Surface::Stucco:   return 0.10;
+        case Surface::Concrete: return 0.35;
+        default:                return 1.0;
+    }
+}
 
 SurfaceMaps surfaceMaps(Surface surface, int size, uint32_t seed) {
     if (seed == 0) seed = 0x9e3779b9u;
@@ -463,7 +488,7 @@ SurfaceMaps surfaceMaps(Surface surface, int size, uint32_t seed) {
     // Bump strength scales with resolution so the relief reads the same at any
     // size. Kept strong: facades should visibly catch light on the mortar/joint
     // grooves, not look like a flat decal.
-    const double strength = size * 0.035;
+    const double strength = size * 0.035 * reliefOf(surface);
     for (int y = 0; y < size; ++y)
         for (int x = 0; x < size; ++x) {
             size_t i = static_cast<size_t>(y) * size + x;
@@ -487,12 +512,13 @@ SurfaceMaps surfaceMaps(Surface surface, int size, uint32_t seed) {
 
 double surfaceWorldTileSize(Surface surface) {
     switch (surface) {
-        case Surface::Brick:           return 0.8;   // 4 bricks ~0.2 m, 8 courses (even = seamless bond)
+        case Surface::Brick:           return 0.8;   // 4 bricks 20 cm long, 10 courses of 8 cm with their joints (even = seamless bond)
         case Surface::RoofShingle:     return 1.5;
         case Surface::RoofTile:        return 1.1;
         case Surface::Cobblestone:     return 0.9;
         case Surface::CorrugatedMetal: return 1.0;
         case Surface::WoodSiding:      return 1.1;
+        case Surface::PaintedBoards:   return 1.1;   // 6 boards of 18 cm
         case Surface::Pavement:        return 3.6;   // 3 slabs ~1.2 m
         case Surface::Concrete:        return 3.0;
         case Surface::Asphalt:         return 4.0;

@@ -119,7 +119,8 @@ struct CoreMeshes {
     RenderMesh drywall;
     RenderMesh floor;
     RenderMesh stair;
-    RenderMesh shell;   // the bulkhead's outside faces and lid (the Trim part): what the roof sees
+    RenderMesh shell;   // the bulkhead's outside faces (the Trim part): what the roof sees
+    RenderMesh lid;     // ...and its top (the Roof part)
 };
 void emitCoreStorey(CoreMeshes& out, RenderMesh* colliderOut, const CorePlan& core,
                     const StoreyPlan& sp, Real baseY, const BuildingParams& params,

@@ -13,10 +13,12 @@
 #include "../src/engine/procgen/furniture_library.h"
 #include "../src/engine/scripting/furniture_library_lua.h"
 #include "../src/engine/scripting/prefab_list.h"
+#include "../src/engine/scripting/model_recipes.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -799,6 +801,51 @@ TEST_CASE(a_buildings_prefab_seats_take_the_citys_people_in_a_fixed_order) {
     setBatchUseOn(world, holder, rockCopy, rockUse, false);
     CHECK(world.get<PrefabBatches>(holder)->copies[rockCopy].busy == 0 && !world.get<PrefabUses>(woken)->uses[rockUse].on);
     releaseBatches(world, holder);
+}
+
+// EVERY SWAP FITS WHERE IT GOES (prefab_swaps.lua): the prefab stands in the floor the planner kept for the kit piece, and is
+// about its height. A wardrobe was 20 cm narrower than its place, and a filing cabinet 25 cm taller.
+TEST_CASE(every_prefab_swap_fits_the_place_of_its_kit_piece) {
+    CHECK(ensureFurnitureLibraryLoaded());
+    nlohmann::json list, doors;
+    std::string why;
+    CHECK(readScriptList("prefab_swaps.lua", std::string(), list, &why));
+    CHECK(list.size() >= 15u);
+    ModelStore store;
+    for (nlohmann::json::const_iterator it = list.begin(); it != list.end(); ++it) {
+        Piece piece = Piece::Count;
+        CHECK(furniturePieceByName(it.key(), piece));
+        const std::string name = it.value().value("prefab", std::string());
+        Prefab p;
+        const bool found = findPrefab(name, p, std::string(), &why);
+        if (!found) std::printf("    %s: %s\n", name.c_str(), why.c_str());
+        CHECK(found);
+        if (!found) continue;
+        World world;
+        const Entity e = stampPrefab(world, nullptr, p, Transform(), std::string(), &why, &store);
+        const ModelInstance* inst = world.get<ModelInstance>(e);
+        CHECK(inst != nullptr && inst->model != nullptr);
+        if (inst == nullptr || inst->model == nullptr) continue;
+        Vec3 lo(1e9, 1e9, 1e9), hi(-1e9, -1e9, -1e9);
+        for (const Vertex& v : flattenModel(*inst->model).vertices) {
+            lo = Vec3(std::min(lo.x, v.position.x), std::min(lo.y, v.position.y), std::min(lo.z, v.position.z));
+            hi = Vec3(std::max(hi.x, v.position.x), std::max(hi.y, v.position.y), std::max(hi.z, v.position.z));
+        }
+        const Vec3 kit = furniturePiece(piece, 0).size;
+        const Vec3 got = hi - lo;
+        std::printf("    %-16s %.2f x %.2f x %.2f   %-24s %.2f x %.2f x %.2f\n", it.key().c_str(), kit.x, kit.y, kit.z, name.c_str(), got.x, got.y, got.z);
+        CHECK(got.x <= kit.x + 0.12);
+        if (kit.z > 0.3) CHECK(got.z <= kit.z + 0.15);   // (a desk lamp leans out over its desk)
+        CHECK(got.x >= kit.x * 0.7);
+    }
+    CHECK(readScriptList("building_doors.lua", std::string(), doors, &why));
+    std::function<void(const nlohmann::json&)> look = [&](const nlohmann::json& v) {   // every door named is a prefab
+        if (v.is_string()) {
+            Prefab p;
+            CHECK(findPrefab(v.get<std::string>(), p));
+        } else for (const nlohmann::json& c : v) look(c);
+    };
+    look(doors);
 }
 
 TEST_CASE(a_prefab_is_a_piece_the_floor_planner_can_place) {

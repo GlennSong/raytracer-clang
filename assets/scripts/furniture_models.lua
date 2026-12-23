@@ -424,16 +424,16 @@ M.sofa = function(v)
   -- back, on turned legs (#191: soft shapes from the cushion cage).
   local k, wood, fabric = maker(), woodOf(v), fabricOf(v)
   k.size = V(2.16, 0.86, 0.94)
-  k.cushion("fabric", V(0, 0.24, 0.48), V(2.0, 0.22, 0.86), fabric * 0.9, { r = 0.04, roll = 0.03, belly = 0.006 })
+  k.cushion("fabric", V(0, 0.21, 0.48), V(2.0, 0.17, 0.86), fabric * 0.9, { r = 0.04, roll = 0.03, belly = 0.006 })
   for _, x in ipairs({ -1.0, 1.0 }) do
     k.cushion("fabric", V(x, 0.37, 0.47), V(0.18, 0.48, 0.92), fabric * 0.95,
               { r = 0.06, roll = 0.07, crown = 0.015, piping = 1.5, segs = 2 })   -- the rolled arm
   end
   for i = 0, 2 do
     local x = -0.62 + i * 0.62
-    k.cushion("fabric", V(x, 0.42, 0.55), V(0.60, 0.15, 0.66), fabric,
+    k.cushion("fabric", V(x, 0.355, 0.55), V(0.60, 0.14, 0.66), fabric,
               { r = 0.05, crown = 0.03, belly = 0.01, piping = 2 })
-    k.cushion("fabric", V(x, 0.68, 0.19), V(0.60, 0.42, 0.18), fabric * 1.03,
+    k.cushion("fabric", V(x, 0.63, 0.19), V(0.60, 0.44, 0.18), fabric * 1.03,
               { face = "z", r = 0.06, crown = 0.035, belly = 0.01, piping = 2, tilt = -0.16 })
   end
   k.cushion("fabric", V(0, 0.56, 0.08), V(2.0, 0.42, 0.14), fabric * 0.9, { face = "z", r = 0.04, roll = 0.04, crown = 0.01 })
@@ -658,9 +658,9 @@ end
 M.lounge_chair = function(v)
   local k, wood, fabric = maker(), woodOf(v), fabricOf(v)
   k.size = V(0.84, 0.80, 0.84)
-  k.cushion("fabric", V(0, 0.30, 0.44), V(0.84, 0.24, 0.80), fabric, { r = 0.05, roll = 0.04, belly = 0.006 })
-  k.cushion("fabric", V(0, 0.46, 0.50), V(0.56, 0.12, 0.62), fabric * 1.04, { r = 0.05, crown = 0.03, belly = 0.01, piping = 2 })
-  k.cushion("fabric", V(0, 0.58, 0.12), V(0.84, 0.48, 0.16), fabric * 0.96,
+  k.cushion("fabric", V(0, 0.26, 0.44), V(0.84, 0.20, 0.80), fabric, { r = 0.05, roll = 0.04, belly = 0.006 })
+  k.cushion("fabric", V(0, 0.39, 0.50), V(0.56, 0.12, 0.62), fabric * 1.04, { r = 0.05, crown = 0.03, belly = 0.01, piping = 2 })
+  k.cushion("fabric", V(0, 0.55, 0.12), V(0.84, 0.50, 0.16), fabric * 0.96,
             { face = "z", r = 0.06, roll = 0.05, crown = 0.025, bow = 0.03, piping = 1.5, tilt = -0.12 })
   for _, x in ipairs({ -0.36, 0.36 }) do
     k.cushion("fabric", V(x, 0.50, 0.46), V(0.13, 0.24, 0.74), fabric * 0.96, { r = 0.05, roll = 0.05, crown = 0.012, piping = 1.5 })
@@ -1617,9 +1617,9 @@ M.booth = function(v)
   local hide = (styleOf(v) & 1) ~= 0 and V(0.40, 0.08, 0.08) or V(0.12, 0.10, 0.10)   -- oxblood or black hide
   for _, s in ipairs({ -1.0, 1.0 }) do
     local x = s * 0.70
-    k.box("wood", V(x, 0.22, 0.65), V(0.50, 0.44, 1.26), 0.006, wood * 0.7, 1)              -- the plinth
-    k.box("fabric", V(x - s * 0.02, 0.50, 0.65), V(0.46, 0.12, 1.22), 0.04, hide, 3)         -- the seat
-    k.box("fabric", V(s * 0.88, 0.80, 0.65), V(0.12, 0.70, 1.22), 0.04, hide * 0.92, 3)      -- the back
+    k.box("wood", V(x, 0.18, 0.65), V(0.50, 0.36, 1.26), 0.006, wood * 0.7, 1)              -- the plinth
+    k.box("fabric", V(x - s * 0.02, 0.41, 0.65), V(0.46, 0.12, 1.22), 0.04, hide, 3)         -- the seat
+    k.box("fabric", V(s * 0.88, 0.76, 0.65), V(0.12, 0.78, 1.22), 0.04, hide * 0.92, 3)      -- the back
   end
   k.box("wood", V(0, 0.74, 0.60), V(0.76, 0.04, 1.10), 0.01, wood, 1)                        -- the table
   k.rod("metal", V(0, 0.0, 0.60), V(0, 0.72, 0.60), 0.04, BLACK, 10)

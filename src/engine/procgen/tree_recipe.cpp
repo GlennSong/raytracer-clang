@@ -162,6 +162,8 @@ void layOver(TreeRecipe& out, const TreeAge& a) {
     if (a.sprig >= 0) out.branchCards.sprig = a.sprig;
     if (a.nearLeaves >= 0) out.branchCards.nearLeaves = static_cast<int>(a.nearLeaves);
     if (a.nearTwigTris >= 0) out.branchCards.nearTwigTris = static_cast<int>(a.nearTwigTris);
+    if (a.tufts >= 0) out.branchCards.tufts = static_cast<int>(a.tufts);
+    if (a.tuftSize > 0) out.branchCards.tuftSize = a.tuftSize;
     auto scale = [](std::vector<RecipeRange>& base, const std::vector<RecipeRange>& by) {
         for (const RecipeRange& g : by) {
             auto f = std::find_if(base.begin(), base.end(), [&](const RecipeRange& b) { return b.name == g.name; });

@@ -336,7 +336,7 @@ tree_recipes = {
     bark = "ringed",
     bark_color = { {0.20, 0.13, 0.12}, {0.26, 0.17, 0.15} },
     leaf_color = {1, 1, 1},
-    leaf_palette = { {1.0, 1.0, 1.0}, {1.0, 0.93, 0.96}, {0.96, 0.86, 0.90} },
+    leaf_palette = { {1.0, 0.64, 0.76}, {1.0, 0.56, 0.70}, {0.95, 0.48, 0.64} },
     leaves = { size = 0.05, shoots = 6, shoot_length = 0.22, per_shoot = 1, angle = 50, fold = 12, curl = 0.2, droop = 0.3,
                face = 0.5, budget = 8000,
                blossom = { size = 0.035, per_cluster = 5, clusters = 5, cup = 0.35, budget = 32000 } },
@@ -1074,3 +1074,27 @@ R.alder = derive(R.birch, {
   forms = { stand = { axiom_prefix = "F(2.0)", params = { pruneBelow = 0.4 } } },
 })
 
+-- STREET TREES (Glenn, 2026-12-22: "use younger trees built with the lsystem and ensure that they don't have a ton of
+-- geometry, but thick foliage would be good. We'd have to fake the foliage"): the age a city plants on a kerb -- a tree
+-- of ten or fifteen years, its trunk clear to head height, its crown small, full and of the species' own shape
+-- (colonize 3: the crown authored, filled with lobes). It wears clusters of leaf CARDS at every distance, never leaves
+-- one by one: a few thousand triangles close up, where the same kind grown as a hero has 60 to 100 thousand.
+--   r, from, top   the crown's radius, and the heights it runs between (m)
+local function street(name, r, from, top, over)
+  local a = {
+    axiom = string.format("F(%.2f)B(0.9)", from - 0.5), iterations = 5, sprig = 0.7, tufts = 2600, tuft_size = 0.42,
+    params = { colonize = 3, colonizePoints = 500, colonizeStep = 0.22, colonizeShell = 0.35, lobeOverlap = 0.0,
+               lobeSize = 0.36, crownRadius = r, crownBottom = from, crownTop = top, crownWiden = 1.0, crownHeighten = 1.0,
+               trunkZoneTris = 700, radiusScale = 1.0, rootCount = 3, rootSpread = 1.4, deadChance = 0, lean = {0, 2},
+               droop = {0.02, 0.06}, crookChance = {0.0, 0.08} },
+  }
+  R[name].ages = R[name].ages or {}
+  R[name].ages.street = over and derive(a, over) or a
+end
+street("oak", 1.75, 2.7, 5.9)
+street("beech", 1.5, 2.7, 6.3)
+street("maple", 1.75, 2.5, 5.0)
+street("birch", 1.2, 2.6, 6.6)
+street("river_birch", 1.4, 2.6, 6.2)
+street("sakura", 1.8, 2.5, 4.8)
+street("magnolia", 1.45, 2.4, 5.3)

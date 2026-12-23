@@ -83,6 +83,15 @@ enum class LensRole : int {
 };
 constexpr float kLensTagBase = -1000.0f;   // u = kLensTagBase - role
 constexpr inline float lensTag(LensRole r) { return kLensTagBase - static_cast<float>(static_cast<int>(r)); }
+// FINISHES IN THE BODY (ADR-0762): a car is one mesh in one paint, and its tyres, rims, chrome and black trim are not
+// paint. A part that is no lens carries its own finish in the same slot: u = kFinishTagBase (not metal) or one less
+// (metal), v its roughness; mesh.frag takes them in place of the material's. Written by vehicles.lua (FINISH).
+constexpr float kFinishTagBase = -1010.0f;
+// ...and A TYRE'S TREAD: u = kTreadTagBase less how far across the tread (0..1), v the pitches round the wheel. mesh.frag
+// cuts the grooves in its shading (treadHeight), so a tyre is a smooth band of triangles.
+constexpr float kTreadTagBase = -1020.0f;
+// Is this vertex's tag a lens's (and not a finish's)?
+constexpr inline bool isLensTag(float u) { return u <= kLensTagBase - 0.5f && u > kFinishTagBase + 0.5f; }
 // The lit mask's bits (mesh.vert reads the same numbers)
 constexpr uint32_t kLampMaskHead = 1u, kLampMaskBrake = 2u, kLampMaskLeft = 4u, kLampMaskRight = 8u;
 // The mask for this step: the indicator bits are its side signalling AND the blink lit now

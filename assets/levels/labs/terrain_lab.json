@@ -193,6 +193,7 @@
    }
   },
   "forest": {
+   "recipes": true,
    "seed": 8,
    "spacing": 7.5,
    "coverage": 0.42,

@@ -1,5 +1,6 @@
 #include "circulation.h"
 #include "core_plan.h"
+#include "room_plan.h"   // WallOpening
 #include "space_graph.h"
 #include <algorithm>
 #include <cmath>
@@ -343,7 +344,179 @@ CirculationPlan apartPreset(const Poly2& planIn, const std::vector<MassTier>& ti
     return none;
 }
 
-uint8_t stairPlaceOf(const std::string& word) { return word == "core" ? 1 : word == "ends" ? 2 : 0; }
+namespace {
+// The row's length along its wall: a stairwell, the hoistways, and the second stairwell of a taller building
+Real sideRowLength(int lifts, bool twoStairs) {
+    const Real hw = lifts * kHoistwayW + (lifts - 1) * kShaftWall;
+    return kStairShaftW + kShaftWall + hw + (twoStairs ? kShaftWall + kStairShaftW : 0.0);
+}
+}  // namespace
+
+bool wantsSideCore(const BuildingParams& params, const std::vector<MassTier>& tiers) {
+    if (params.stairPlace == 3) return true;
+    if (params.stairPlace != 0 || params.liftBanks != 0 || tiers.empty() || tiers.back().plan.size() < 3) return false;
+    if (params.civicRooms == 6) return false;   // (a hospital's wards ring its core: hospitalPlan)
+    // a building that steps in, tapers or turns keeps it in the middle: against the top floor's wall it would stand out
+    // in the floors below
+    if (params.envelope != BuildingParams::Envelope::None || params.skin != 0) return false;
+    const Real topArea = area(tiers.back().plan);
+    for (const MassTier& t : tiers) {
+        if (t.plan.size() < 3 || std::fabs(area(t.plan) - topArea) > 0.05 * topArea) return false;
+        const OBB2 a = orientedBoundingBox(t.plan), b = orientedBoundingBox(tiers.back().plan);
+        if ((a.center - b.center).length() > 0.5) return false;
+        for (const Vec2& q : tiers.back().plan)   // (turned: its corners stand off the others')
+            if (std::none_of(t.plan.begin(), t.plan.end(), [&](const Vec2& c) { return (c - q).length() < 0.5; })) return false;
+    }
+    const Real depth = 2 * kStairLanding + halfFlightRun(std::max(params.groundHeight, params.floorHeight));
+    const Real ring = (sideRowLength(hoistwaysFor(params.floors), true) + 2 * kCoreCorridor) * (depth + 2 * kCoreCorridor);
+    return ring > kCoreShareMax * area(tiers.back().plan);
+}
+
+CirculationPlan sidePreset(const Poly2& planIn, const std::vector<MassTier>& tiers, const BuildingParams& params,
+                           std::size_t entranceEdge, int lifts) {
+    CirculationPlan cp;
+    Poly2 base = planIn;
+    if (base.size() < 3 || tiers.empty()) return cp;
+    ensureCCW(base);
+    Poly2 top = tiers.back().plan;
+    if (top.size() < 3) return cp;
+    ensureCCW(top);
+    const std::size_t e = entranceEdge % base.size();
+    const Vec2 street = perp(normalize(base[(e + 1) % base.size()] - base[e])) * -1.0;   // out of the entrance wall
+    const Real D = 2 * kStairLanding + halfFlightRun(std::max(params.groundHeight, params.floorHeight));
+    const int topStorey = std::max(0, params.floors);
+    const bool twoStairs = params.floors > kOneStairFloors;
+    // its outer face on the wall's inner one (a centimetre in, so nothing shows between them)
+    const Real wall = interiorWallInset(params) + kShaftWall - 0.01;
+    auto inEvery = [&](const SiteFrame& f, Real u0, Real v0, Real u1, Real v1) {
+        const Vec2 c[4] = {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
+        for (int i = 0; i < 4; ++i) {
+            const Vec2 a = c[i], b = c[(i + 1) % 4];
+            const int n = std::max(1, static_cast<int>(std::ceil((b - a).length())));
+            for (int j = 0; j < n; ++j) {
+                const Vec2 q = f.toWorld(a + (b - a) * (static_cast<Real>(j) / n));
+                if (!pointInPolygon(base, q)) return false;
+                for (const MassTier& t : tiers)
+                    if (t.plan.size() < 3 || !pointInPolygon(t.plan, q)) return false;
+            }
+        }
+        return true;
+    };
+    // the ground's doors: no shaft in front of one, nor within a step of it
+    std::vector<WallOpening> doors;
+    // (asked as the building with nothing inside: with openDoorway the facade first asks where the stair is, which asks
+    // here; a building with a core has no such stair, so the answer is the same)
+    BuildingParams shell = params;
+    shell.openDoorway = false;
+    shell.groundRetail = false;   // (shops give way: coreAgainstWall)
+    for (const WallOpening& o : storeyOpenings(base, shell, 0, 0, params.groundHeight, e))
+        if (o.door) doors.push_back(o);
+    auto clearOfDoors = [&](const SiteFrame& f, Real L) {
+        for (const WallOpening& o : doors)
+            for (int i = 0; i <= 4; ++i) {
+                const Vec2 q = f.toFrame(o.a + (o.b - o.a) * (i / 4.0));
+                if (q.x > -1.4 && q.x < L + 1.4 && q.y > -kCoreCorridor && q.y < D + 1.4) return false;
+            }
+        return true;
+    };
+    // the walls it may back onto, the one farthest round from the street first
+    struct Wall { std::size_t edge; Real away; };
+    std::vector<Wall> walls;
+    for (std::size_t i = 0; i < top.size(); ++i) {
+        const Vec2 d = top[(i + 1) % top.size()] - top[i];
+        if (d.length() < 4.0) continue;
+        const Real away = -dot(perp(normalize(d)) * -1.0, street);
+        if (away > -0.5) walls.push_back({i, away + 0.001 * d.length()});
+    }
+    std::stable_sort(walls.begin(), walls.end(), [](const Wall& a, const Wall& b) { return a.away > b.away; });
+    for (int n = lifts > 0 ? lifts : hoistwaysFor(params.floors); n >= std::max(1, lifts); --n) {
+        const Real L = sideRowLength(n, twoStairs);
+        for (const Wall& w : walls) {
+            const Vec2 a = top[w.edge], b = top[(w.edge + 1) % top.size()];
+            const Vec2 d = normalize(b - a), out = perp(d) * -1.0;
+            const Real W = (b - a).length();
+            SiteFrame f;
+            f.v = out;                       // away from its doors: into the wall
+            f.u = Vec2(-f.v.y, f.v.x);       // the presets' handedness
+            const Vec2 start = dot(f.u, d) > 0 ? a : b;   // the wall's end the row's u starts from
+            const std::size_t m = top.size();
+            const std::size_t atStart = dot(f.u, d) > 0 ? (w.edge + m - 1) % m : (w.edge + 1) % m;
+            const std::size_t atEnd = dot(f.u, d) > 0 ? (w.edge + 1) % m : (w.edge + m - 1) % m;
+            const bool partyStart = partyEdge(top, params, atStart), partyEnd = partyEdge(top, params, atEnd);
+            const bool endFirst = partyEnd != partyStart ? partyEnd : (((params.seed ^ 0x9e3779b9u) * 2654435761u) >> 17 & 1u) != 0;
+            for (int pass = 0; pass < 2; ++pass) {
+                const bool atEndCorner = (pass == 0) == endFirst;
+                // from the corner along the wall, half a metre at a time as far as its middle
+                for (Real s = wall; s <= std::max(wall, (W - L) * 0.5) + 0.25; s += 0.5) {
+                    const Real u0 = atEndCorner ? W - s - L : s;
+                    f.origin = start + f.u * u0 - f.v * (wall + D);
+                    const bool corner = s < wall + 1e-6;
+                    const Real tight = kShaftWall + 0.05, free = kCoreCorridor;
+                    // in its corner one end stands on the wall; slid clear of it, both ends keep a way round
+                    const Real lo = corner && !atEndCorner ? tight : free, hi = corner && atEndCorner ? tight : free;
+                    if (!inEvery(f, -lo, -kCoreCorridor, L + hi, D + kShaftWall + 0.05) || !clearOfDoors(f, L)) continue;
+                    cp.valid = true;
+                    cp.frame = f;
+                    cp.length = L;
+                    cp.depth = D;
+                    auto shaft = [&](Shaft::Kind kind, Real u, Real v, Real sw, Real sd, Real doorW) {
+                        Shaft sh;
+                        sh.kind = kind;
+                        sh.frame.origin = f.toWorld({u, v});
+                        sh.frame.u = f.u;
+                        sh.frame.v = f.v;
+                        sh.w = sw;
+                        sh.d = sd;
+                        sh.k0 = 0;
+                        sh.k1 = topStorey;
+                        sh.doorU = sw * 0.5;
+                        sh.doorW = doorW;
+                        sh.doorH = human::DOOR_HEIGHT;
+                        return sh;
+                    };
+                    Bank bank;
+                    bank.lobbyEdge = e;
+                    cp.shafts.push_back(shaft(Shaft::Kind::Stair, 0, 0, kStairShaftW, D, 0.95));
+                    Real u = kStairShaftW + kShaftWall;
+                    const Real hw0 = u;
+                    for (int i = 0; i < n; ++i) {
+                        Shaft h = shaft(Shaft::Kind::Hoistway, u, 0, kHoistwayW, kHoistwayD, 1.1);
+                        h.bank = 0;
+                        bank.shafts.push_back(static_cast<int>(cp.shafts.size()));
+                        cp.shafts.push_back(h);
+                        u += kHoistwayW + kShaftWall;
+                    }
+                    if (twoStairs) cp.shafts.push_back(shaft(Shaft::Kind::Stair, u, 0, kStairShaftW, D, 0.95));
+                    const Real sv0 = kHoistwayD + kShaftWall;
+                    if (D - sv0 > 1.0) cp.shafts.push_back(shaft(Shaft::Kind::Service, hw0, sv0, u - kShaftWall - hw0, D - sv0, 0));
+                    cp.banks.push_back(bank);
+                    cp.zones.push_back(Zone{0, 0, topStorey});
+                    cp.blocks.push_back(Block{f, L, D});
+                    return cp;
+                }
+            }
+        }
+    }
+    return cp;
+}
+
+bool coreAgainstWall(const Poly2& plan, const BuildingParams& params, std::size_t edge, std::size_t entranceEdge) {
+    if (!wantsCore(params) || plan.size() < 3) return false;
+    const std::vector<MassTier> tiers = massStack(plan, params);
+    if (!wantsSideCore(params, tiers)) return false;
+    const CirculationPlan c = circulationOf(plan, tiers, params, entranceEdge);
+    if (!c.valid) return false;
+    const Vec2 a = plan[edge % plan.size()], b = plan[(edge + 1) % plan.size()];
+    const Vec2 d = normalize(b - a), n = perp(d);
+    int on = 0;
+    for (const Vec2& q : c.rect()) {
+        const Real along = dot(q - a, d);
+        if (std::fabs(dot(q - a, n)) < interiorWallInset(params) + kShaftWall + 0.3 && along > -0.5 && along < (b - a).length() + 0.5) ++on;
+    }
+    return on >= 2;
+}
+
+uint8_t stairPlaceOf(const std::string& word) { return word == "core" ? 1 : word == "ends" ? 2 : word == "side" ? 3 : 0; }
 uint8_t liftBanksOf(const std::string& word) { return word == "bank" ? 1 : word == "facing" ? 2 : 0; }
 
 std::vector<CirculationLayout> circulationLayouts(const BuildingParams& params, const std::vector<MassTier>& tiers) {
@@ -398,7 +571,12 @@ CirculationPlan circulationOf(const Poly2& plan, const std::vector<MassTier>& ti
     // every layout at the full count of lifts before any at one fewer: a tower that drew facing banks too wide for
     // its floor takes the classic core's three lifts, not facing banks of one
     const std::vector<CirculationLayout> layouts = circulationLayouts(params, tiers);
-    for (int n = hoistwaysFor(params.floors); n >= 1; --n)
+    const bool side = wantsSideCore(params, tiers);
+    for (int n = hoistwaysFor(params.floors); n >= 1; --n) {
+        if (side) {   // a small floor keeps its middle: the core against a wall
+            const CirculationPlan c = sidePreset(plan, tiers, params, entranceEdge, n);
+            if (c.valid) return c;
+        }
         for (const CirculationLayout& l : layouts) {
             // the classic core seated at the centre (byte-identical to the old layout), else slid clear of a notch
             CirculationPlan c = l.ends || l.facing ? apartPreset(plan, tiers, params, entranceEdge, l.ends, l.facing, n)
@@ -406,6 +584,7 @@ CirculationPlan circulationOf(const Poly2& plan, const std::vector<MassTier>& ti
             if (!c.valid && !l.ends && !l.facing) c = apartPreset(plan, tiers, params, entranceEdge, false, false, n);
             if (c.valid) return c;
         }
+    }
     return {};
 }
 

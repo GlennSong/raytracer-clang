@@ -1433,3 +1433,53 @@ TEST_CASE(every_hero_holds_its_bark_budget_whatever_its_seed) {
         CHECK(hi <= heroBarkBudget(*r));
     }
 }
+
+// A STREET TREE (ADR-0780): every species with the `street` age is small, clears a walker's head, and wears its leaves as
+// tufts of cards -- a few thousand triangles close up, fewer at every level out -- and its crown is full: seen from the
+// side, most of the crown's outline is covered.
+TEST_CASE(a_street_tree_is_small_full_and_cheap) {
+    const TreeRecipeBook book = shipped();
+    RecipeLodBands bands;
+    bands.hero0 = 18; bands.hero1 = 24; bands.mid0 = 50; bands.mid1 = 60; bands.light0 = 110; bands.light1 = 130;
+    int species = 0;
+    for (const char* name : {"oak", "beech", "maple", "birch", "river_birch", "sakura", "magnolia"}) {
+        const TreeRecipe* r = book.find(name);
+        CHECK(r && r->ages.count("street"));
+        if (!r || !r->ages.count("street")) continue;
+        ++species;
+        for (const uint32_t seed : {3u, 11u, 400u}) {
+            const std::vector<RecipeTreeLevel> levels = growRecipeLevels(agedRecipe(*r, "street"), seed, {}, bands, true);
+            CHECK(levels.size() == 4u);
+            std::size_t last = 11000;   // (close up; the same species as a hero tree: 60 to 100 thousand)
+            for (const RecipeTreeLevel& l : levels) {
+                const std::size_t tris = (l.tree.branches.indices.size() + l.tree.leaves.indices.size()) / 3;
+                CHECK(tris < last);
+                last = tris;
+            }
+            CHECK(last < 1500);
+            const RenderMesh& leaves = levels.front().tree.leaves;
+            double top = 0, reach = 0, sum = 0;
+            for (const Vertex& v : leaves.vertices) {
+                top = std::max(top, static_cast<double>(v.position.y));
+                reach = std::max(reach, static_cast<double>(std::hypot(v.position.x, v.position.z)));
+                sum += v.position.y;
+            }
+            CHECK(top > 4.0 && top < 8.5);
+            CHECK(reach > 1.2 && reach < 4.0);
+            const double middle = sum / static_cast<double>(leaves.vertices.size());
+            int low = 0;
+            for (const Vertex& v : leaves.vertices) low += v.position.y < 1.9;
+            CHECK(low * 50 < static_cast<int>(leaves.vertices.size()));   // (hardly a leaf below a walker's head)
+            // FULL: tufts stand in nearly every quarter-metre square of the crown's middle, seen from the side
+            const double half = 0.6 * reach;
+            std::set<std::pair<int, int>> covered;
+            for (std::size_t i = 0; i + 3 < leaves.vertices.size(); i += 4) {
+                const Vec3 c = (leaves.vertices[i].position + leaves.vertices[i + 3].position) * 0.5;
+                if (std::fabs(c.x) < 0.5 * half && std::fabs(c.y - middle) < 0.5 * half)
+                    covered.insert({static_cast<int>(std::floor(c.x / 0.25)), static_cast<int>(std::floor((c.y - middle) / 0.25))});
+            }
+            CHECK(covered.size() > 0.8 * (half / 0.25) * (half / 0.25));
+        }
+    }
+    CHECK(species == 7);
+}

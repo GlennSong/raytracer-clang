@@ -33723,6 +33723,442 @@ the file passes 4/4 for the first time since ADR-0671.
 **Not changed (owed).** The drawing: at such a drop each lane's car still steps sideways about 1.9 m in no distance
 where 804/805 end and 811 begins. A real lane drop tapers; drawing one is a road-build change of its own.
 
+## ADR-0761 — A building's front, frame and roof can be modelled pieces: the facade kit, and a brick loft built with it
+
+**Why.** Glenn asked for one building, outside and in, that looks real, grown by the building grammar and not by a second
+system. The grammar already decides where every bay, window, door, floor and stair goes. What it draws there is mostly
+flat: a rectangle of wall, a rectangle of glass. So the shapes are what changed, not the plan.
+
+**What a facade kit is.** A kit (`assets/scripts/facade_kits.lua`) names the Lua recipes that draw a building's parts: a bay
+(window, shop, door or blank), the crown, the timber posts and the beams. The grammar says where a part goes and how big
+it is, as it always did (`facadeLayout`); the recipe draws it (`facade_kit.h`, `appendKitPiece`). A building use picks its
+kit, so a second kit is a data edit. With no kit a building takes the same code path as before.
+
+**The brick loft** (`brick_loft`, about 1900). Outside: brick piers with recessed bays, segmental arches with stone
+keystones and sills, three-sash windows with roller blinds, a cast-iron shopfront, an iron cornice, a brick bulkhead and a
+water tower. Inside: timber posts with iron shoes and caps, beams and joists under a plank ceiling, bare brick, a plank
+floor, and one open loft a storey (`lofts` in floor_programs.lua) with sitting, dining, kitchen, studio, two bedrooms and
+a bath. The sizes are estimates, not measured from a reference.
+
+**Fixes that reach other buildings.**
+- *Open floors share one grid of light probes.* Each zone of an open floor had its own, and the strips between zones, too
+  narrow for a probe, read the light outdoors: bright lines across the floor. `Room::open` marks a zone without walls, and
+  the storey's open-space grid lights it (`room_grids.cpp`). That grid also keeps probes nearer to walls.
+- *A zone's own `finish` is honoured on floors cut into lots* (`floor_zones.cpp`); it was dropped.
+- *Two pictures no longer hang on one stretch of wall* (`furniture.cpp`).
+- *A pendant over an open floor lights past its own zone,* up to 9 m; it used to stop in mid-floor at a hard edge.
+
+**Not done.** The loft is a debug building: no district rolls it, and the lots tag is unchanged. Rolling it into a city needs
+a tag bump and a re-bake, and its cost at city scale has not been measured.
+
+**Try it.** `assets/levels/labs/brick_loft_lab.json`: the loft, with today's `loft_block` across the avenue. Tests:
+`test_facade_kit.cpp`.
+
+## ADR-0762 — The sedan redrawn, and every car's wheels, cabin and finishes made of real parts
+
+**Why.** Glenn asked for one car with a better body, windshield, doors, tyres and interior. The kit sedan was a smooth
+lump: painted cylinders for wheels when driven, box seats, no mirrors or handles, one shiny paint over everything.
+
+**What a car is made of now.**
+- *Pieces* (`assets/scripts/vehicle_parts.lua`): wheel, seats, bench, dash, steering wheel, console, door card, mirror, handle,
+  engine. Each comes in two grades: `fine` for the car the player drives, `street` for traffic. All kit cars get the wheels
+  and the cabin.
+- *Fittings* (`kit.fit`): a spec's `fit` table asks for mirrors, handles, wipers, plates, arches, shut lines and so on. Each is
+  cast onto the skin and rides the panel it landed on. Only the sedan (and the taxi, made from it) asks today.
+- *One table of finishes* (`kit.FINISH`): colour, roughness, metal or not, cabin or not. It replaced three copies. A car is one
+  mesh with one material, so a part carries its finish in the slot lamp lenses use (`kFinishTagBase`, read by mesh.frag).
+- *A driven car wears its own wheel* (`wheel.mesh`, `Vehicle::wheelLook`), and so does one taken from traffic. Without one it
+  is the plain cylinder as before.
+
+**Bugs found on the way, fixed for every car.**
+- Driven cars were shaded in flat facets: the kit's smooth normals were recomputed on a mesh whose faces share no corners.
+- `raycast` on a poly mesh let a ray slip between two faces when it ran exactly down their seam. Lamps and grilles are cast
+  that way, and points fell inside the body.
+- Jolt handed wheels back turned half round. It never showed on a cylinder.
+
+**Cost** (triangles). The driven sedan went from 27,000 to 105,700: body 45,500, cabin 26,800, wheels 33,400. In traffic: 26,400
+near (was 16,100), 11,000 more for the cabin of the few cars near enough to see into, 4,900 from 50 m. Measured on the RTX
+3080: car_lab, six driven cars, 7.5 ms a frame against 7.1; traffic_lab with 2,500 cars, 12.7 against 12.5.
+
+**Not done.** The other bodies keep their old shape and have no fittings. The Metal shaders do not read the finish tags. The sizes
+are typical ones, not measured from a car.
+
+**Try it.** `assets/levels/labs/car_lab.json`. Tests: `test_vehicle_body.cpp`, `test_polymesh.cpp`.
+
+## ADR-0763 — A car at half the triangles: the tread is shaded, not modelled
+
+**Why.** The new sedan (ADR-0762) was 105,700 triangles when driven. Glenn: "I feel like tire treads could be done as normal
+maps... we need to cut down the number of tris."
+
+**The tread is a pattern in the shader.** The tyre is one smooth band. Its uv says how far across the tread a point is and how
+many pitches round (`kTreadTagBase`), and `treadHeight` in mesh.frag gives the grooves: they tilt the normal and darken the
+floor. It is worked out, not a picture, so it is sharp close up, needs no texture slot in the car's one material, and fades to
+its average colour before it can shimmer. The groove edges are not in the outline, which 8 mm never showed. Traffic's tyres
+get the same tread; they had two plain rings.
+
+**Waste removed.**
+- `mesh.cylinder` ignored its third argument, so every bolt and knob had 32 sides. It is now the number of sides.
+- Wheel parts were turned from closed outlines, which adds a second, hidden face joining the ends. They are open now.
+- Edges rounded by under 7 mm are sharp: 12 triangles, not 108.
+- The cabin's lining was as fine as the paint outside. `mesh.simplify` thins it, within 4 mm.
+- `arch_step`: the sedan's body has a ring every 30 degrees of wheel arch, not 15. Each ring also ran over the hood.
+
+The paint itself is never simplified: its reflections break up (tried before; the note is in `car_rig_lab.lua`).
+
+**Result** (triangles). Driven sedan 105,700 to 49,300: body 29,500, cabin 10,100, wheels 9,800 (from 33,400). Traffic sedan
+near 26,400 to 21,200, its cabin 11,000 to 6,000. car_lab on the RTX 3080: 4.3 to 4.1 ms a frame close up, so
+triangles were never most of the cost here.
+
+**Not done.** The Metal shaders have no tread.
+
+## ADR-0764 — The brick loft in a town: a level's own building mix, not the architect's
+
+**Why.** Glenn asked to see the brick loft (ADR-0761) in the city, and how `ci_town` fares with it.
+
+**How.** `assets/levels/labs/ci_town_lofts/` is a copy of `ci_town` with an `archetype_book.lua` beside it: the
+architect's commercial table with 8 lots in 100 a brick loft, taken from the brick shops (15 to 10) and the plain loft
+blocks (6 to 3). A level's book is in its bake key already, so only this town baked (4 s). The lots tag is unchanged and
+`ci_town` itself, the CI's level, is as it was. The player starts by a loft and a sedan (ADR-0762),
+and is 1.8 m tall as in most levels: `ci_town`'s is 2.2 m, whose head came through the sedan's roof.
+
+**What it costs.** Four lofts grew among 229 lots. On the RTX 3080 at five cameras, plain against lofts: 8.4 to 12.1 ms a frame
+in both; the differences run from 0.9 ms slower to 0.9 ms faster, which is the noise between two runs. Meshes 654 to 671 MB.
+
+**Not done.** Every loft has the same brick and the same green iron, which would show if there were many. Rolling it in every
+city means the architect's own table, a lots tag bump and a re-bake of every level: Glenn's call.
+
+## ADR-0765 — The player is a kit person
+
+**Why.** Everyone in the city has been a person of the low-poly kit since ADR-0685 and ADR-0711. The player was still ten
+blocks. Glenn asked for the kit model, a plain one for now, with choosing a look to come later.
+
+**How.** The player's moves (climb, swim, glide, swing, drive, go limp) all end as one thing: where ten body blocks are
+(`BodyPose`, `block_body.h`). `anim::KitBody` (`engine/anim/kit_body.h`) puts the kit's skeleton there and skins its mesh, so
+no move was rewritten.
+
+- A free arm or leg takes the blocks' directions. A hand on a hold or a wheel, and a foot on a pedal, is solved again with
+  the kit's own bones so it lands on the very point: the kit's shoulders are 14 cm lower and its arms 6 cm shorter. Where the
+  arm still falls short, the body moves toward the hold.
+- `PlayerBodySystem` keeps the last two steps' blocks and skins the mesh between them each frame, on the CPU, into a new
+  small mesh. A pose that has not changed is not made again. This works in every level and on both renderers; the crowd's GPU
+  skinning belongs to the city sim.
+- The first-person arms are the same person's, 0.7 as thick because they are seen from 30 cm.
+- Who the player is: `player` in `assets/characters/lowpoly/character.lua` (body, top, bottom, hair, shoes, a colour each).
+
+**What the blocks had hidden.** The scooter's hands were aimed 23 cm over the bar, with left and right swapped. The swing's
+rider sat 30 cm over the seat. A kit person's head came through the roof of a low car, the traffic's drivers too, and the
+kit cars' steering wheel was 22 cm past where the seat said the hands go. A car now reports its wheel and its headroom from
+its cabin as built (`seat` in the handling table), and people in it are drawn to fit (`seatFit`).
+
+**Not done.** The walk is still the blocks' stride, not the kit's walk, run and idle clips. A knocked-down walker's ragdoll is
+still blocks, so `BodyMeshes` and `skinnedLimb` stay until it moves over. Traffic drivers' hands stop about 12 cm short of the
+wheel: their one `drive` clip is posed for a nearer one. A level whose player is over 1.8 m tall still scales the person up.
+
+## ADR-0766 — The player plays the crowd's clips
+
+**Why.** ADR-0765 gave the player the kit's skeleton, but the ten-block pose still moved it, walking included: a formula
+swinging straight legs. The crowd plays Blender clips. Glenn asked for the player on the skeletal animation system.
+
+**How.** One system, three things that can say where the skeleton is, and a blend between them:
+
+- **On the feet, clips.** What the crowd plays and when (the strides measured off the clips, the idles, the fades) moved out
+  of the city sim into `engine/anim/kit_play.{h,cpp}`, and both use it. The crowd is still posed on the GPU, the player on the
+  CPU (`KitBody::played`).
+- **Touching the world, the block pose.** Climbing, swimming, seats, boards, the canopy: hands must land where the world is.
+- **Limp, the ragdoll's bodies.**
+- Going from one to another, the pose left behind fades out over 0.08 to 0.5 s, joint by joint in its parent's frame, so
+  the bones keep their lengths (`KitBody::blend`). Getting up off the ground is that blend. Frames between two steps too.
+
+The player goes much faster than the crowd: 6 m/s, and 11 with Shift. The run clip covers 1.9 m a cycle, so its feet would go
+round six times a second. Steps come at a runner's rate instead, with the legs swung up to 1.4 times wider (`strided`). At
+those speeds a planted foot still slides some; a sprint clip would fix it.
+
+**With it.**
+
+- Crouching bends the knees over planted feet, and so does a landing. It used to draw a smaller person.
+- The grapple's rope and the canopy's lines hang from the hands as drawn (`PlayerPose::drawnHand`), and the right arm goes
+  out along the rope. In third person the rope started at a fixed point over the body's middle.
+- A person knocked limp while standing still balanced upright. They now tip the way they face.
+
+**Not done.** No clips yet for a jump, a crouched walk, swimming or a sprint. Feet do not follow stairs or slopes. A knocked-down
+walker of the crowd is still blocks.
+
+## ADR-0767 — Sprint, jump, leap and fall clips; knocked-down walkers on the skeleton
+
+**Why.** ADR-0766 left the player sprinting on a jogger's clip, jumping in a fixed pose, and a townsperson hit by a car
+turning into blocks.
+
+**How.**
+
+- **Clips**, made in Blender beside the others (`~/Claude/characters/lowpoly-person`: the sprint in `anim_walk.py`, the rest
+  in `anim_air.py`), for all three body types. The old clips and meshes came out number for number as they were.
+- **Sprint.** 2.75 m a stride against the run's 1.89. From 4 to 10 m/s the run turns into it (`KitAnim::hard`): both
+  loops start on the same foot, so any mix of the two is a stride.
+- **Jump and leap** are not run by the clock. How fast the body rises or falls says how far through the clip it is
+  (`kitJumpShare`), so a short hop, a full jump and a jump onto a roof all reach for the ground when the ground comes. A
+  jump from over 4 m/s is a leap. Falling faster than 7 m/s goes over to the `fall` loop.
+- Off the ground for under 0.1 s without jumping is a kerb or a stair, and the stride goes on.
+- **Knocked-down walkers** (`walker_ragdolls`) are the same kit person, size and clothes included, over physics' blocks, and
+  get up through a crouch in 0.8 s. A child knocked down used to be drawn adult size. `body_draw` (`BodyMeshes`) is gone;
+  the ten blocks remain as what physics throws, as the pose the player's holds are worked out in, and as the stand-in
+  person when the kit is missing.
+
+**Not done.** Crouched walking is the walk with bent knees. Swimming is still worked out in code. Feet do not follow stairs.
+A walker knocked into deep water gets up on the river bed.
+
+## ADR-0768 — Nothing in a building is seen from behind; roofs that fit
+
+**Why.** Glenn found stairwell walls you could see through, a water tower with no bottom and roofs that covered their
+buildings oddly. Triangles here are drawn from one side only, so a wall with nothing on its other face is a hole.
+
+**How.**
+
+- **A test that looks** (`tests/test_see_through.cpp`): it stands where a player can stand (on stairs, landings, both sides of
+  doorways, roofs, under the tank, the street) in every recipe, looks 220 ways, and fails on faces seen from behind. It
+  found 1,889 in 3.5 million looks. About 190 are left, a ray here and there along a joint, most on the twisted towers and
+  the parking garage.
+- **Closed:** the stairs' undersides and sides, floor edges poking through glass, the walls behind garage-door fronts.
+- **Pitched roofs fit the plan** (`pitchPlanOf`): each wall is an eave or a gable, and a wall shared with a neighbour is always
+  a gable. The old roof was one rectangle round the whole plan, and ran into the house next door.
+- **Flat roofs** have a covering with grain in it, in one of three colours by the building's seed, and small things on them:
+  vents, flues, split units, rooflights. Those and the water tower are `roof_things.lua` in a light form (`baked`), since
+  a city bakes thousands.
+
+## ADR-0769 — Fire escapes you can climb
+
+**Why.** Glenn: "The fire escapes aren't real and you can't climb them." They were never solid in the game. The code that
+made them so was under `#ifdef RT_ENABLE_PHYSICS` in a library that does not define it, so every build left it out without a
+word. The test passed because it built the solid shape itself.
+
+**How.** `FireEscapeSystem`, compiled with the other physics systems; the test climbs what that system makes. The escape was
+rebuilt as well: the old flight began beside the walkway with its steps already rising, so there was nowhere to step on.
+Now each floor has a balcony, with a landing at each end, and stairs of about 42 degrees between them. On a flat roof a ladder
+goes on from the top balcony.
+
+**Rule.** No `#ifdef RT_ENABLE_PHYSICS` in a file of `engine_core`: it is always off there.
+
+## ADR-0770 — A small building keeps its lifts at the side
+
+**Why.** Glenn: "elevators are always placed in the middle of the floor and that means the entire floor is unusable if the
+building isn't large."
+
+**How.** When the lifts, stairs and the corridor round them would take over 28% of the floor, they go against the wall away
+from the street (`sidePreset`), in a corner when it fits, by a party wall first. Up to six floors that is one stair and one
+lift. On a 20 x 20 m floor the widest clear square goes from 6 m to 13.5 m. The walls behind the shafts keep their windows
+and lose their shops: a shop door there would open onto a shaft. The main entrance and the back door still come first.
+
+Large floors keep the core in the middle. So does any building that steps in, tapers or twists, where a core against the top
+floor's wall would stand out in the floors below; and hospitals, whose wards ring it.
+
+A city already baked keeps its old shop fronts until its lots are baked again.
+
+## ADR-0771 — A plaza is paving, out to the sidewalk
+
+**Why.** Glenn: plazas "are weirdly triangular. They should not be. Plazas should also extend out to the sidewalk and be at
+the same height as them." A plaza was a deck of its own, 35 cm up, with steps and little walks out to the street.
+
+**How.** A plaza is now a paved lot, like the ones downtown buildings stand on, with the fountain, benches and trees on it. A
+lot that is a wedge (a corner under 55 degrees, or much emptier than the rectangle round it) becomes a green.
+
+**The strip to the sidewalk, on every paved lot** (`pavingAprons`): paving stopped a metre short, with grass between. A strip
+now runs from the paving to just under the sidewalk's edge, and can be walked on. Where the two are over 0.6 m apart there
+is none, and the paving's side is a wall.
+
+**Heights.** Paving stood 15 cm too high in cities where the streets set the ground, because its rise was still counted from
+the older, lower ground. The strip reads the sidewalk's height off the drawn sidewalk (`lanesSidewalkTop`): a rule from the
+street's height was 5 cm out near corners.
+
+Baked cities show this once their lots are baked again.
+
+## ADR-0772 — Every city uses the furniture prefabs
+
+**Why.** Glenn: "we should probably make sure we're using all of our prefabs for furniture." Only three test levels did: a level
+had to ask for them, and no city asked.
+
+**How.** `prefab_swaps.lua` and `building_doors.lua` are what every city uses unless its level names another list, or `""` for
+none. A swapped piece is solid as its prefab and nothing else; before, the old piece's box stayed round it
+(`appendPieceCollision` now adds only what is still the kit's). In an office with 375 of them the frame rate is the same.
+
+New: a kitchen sink unit, and worktops on the kitchen units (`cupboard.lua` `top`, `sink`). The wardrobe and the filing
+cabinet are now the size of what they replace, and a test measures every swap against its place.
+
+Counters that people work behind are still the old pieces: where the staff stand is part of them.
+
+## ADR-0773 — Rooms laid out at the distances people use
+
+**Why.** Glenn asked for "the correct dimensions and distancing for things ... inside the buildings." A sofa stood 21 cm from
+its table, a dining chair and the chairs of a meeting table hard against the wall, and sofa seats were 52 cm high.
+
+**How.** The groups several rooms share are written once in `furniture_rooms.lua` (`sofa_group`, `table_for_two`, `front_desk`),
+each with a tighter one a small room falls back to. Sofa to table 41 cm; 35 cm behind a dining chair before it is pushed
+back; 80 cm more behind a meeting table; sofa, armchair and booth seats at about 45 cm, and the people on them moved down
+with them. Slots too small for their piece had left some rooms without it: the couch in an exam room, the bookshop's
+reading table, the workbench in garages and fire stations, the bench by the fitting rooms.
+
+## ADR-0774 — Ordinary town buildings wear a facade kit, and walls are at their real scale
+
+**Why.** Glenn asked for "materials, textures, the building grammar, the correct dimensions". Render had lumps 4 cm across
+and centimetres deep, a brick course was 10 cm, and windows were 1.25 m holes with more than two metres of blank wall between
+them and frames drawn as flat strips.
+
+**How.** The bump of a surface was a share of its tile, so a wide tile's grain stood out by centimetres: `reliefOf`
+(surface_maps.cpp) gives render and concrete a shallow one, the render's grain is 1.5 cm, brick courses are 8 cm. Windows
+everywhere are up to 1.45 m wide (1.2 m arched), 0.8 to 2.5 m over the floor. Six recipes (brick shop, corner shop,
+commercial block, mixed use, walk-ups, apartments) wear the kit `town_masonry`: `town_bay.lua` and `town_crown.lua`, four
+styles by five paints, one per building (`look`), in the wall material the recipe picked (`wall`). Real sashes, sills, heads,
+door cases, timber shopfronts, awnings, cornices.
+
+**Cost.** Up to about 2.8 times the wall triangles close up; no change in frame rate at five street views, 32 MB more in
+ci_town_lofts. A kit may say `by_storey = false`, so its upper storeys share their pieces and a town builds far fewer.
+Houses, old town, offices, civic buildings and towers still use the grammar's own bays: a kit of theirs is a data edit.
+
+## ADR-0775 — The old town gets fronts of its own; a kit has looks
+
+**Why.** The old town was the largest group still in the grammar's plain bays: beige walls, slate-grey corners and arched
+holes on every house. Part of Glenn's "materials, textures, the building grammar" for all the buildings.
+
+**How.** A facade kit can list `looks`, a building wearing one of them by its seed. A look names a style for the pieces and
+dresses the building itself: its windows' heads, wall and stone colours, roof tiles, whether it has the moulded band over the
+street storey (`KitLook`, `dressInKit`). It is worked out where the kit is assigned, so the outside, the rooms behind and a
+loaded bake agree. The kit `old_town` (house, cafe, grand) has five: French with louvred shutters and iron balconies,
+plaster with board shutters and flower boxes (square or round windows), stone with pediments, and half-timbered.
+
+A kit may also name `eaves`, laid under a pitched roof wall by wall: rafter feet, or a cornice on blocks. A piece is told
+whether its wall faces the street (`front`): balconies and pediments go only there.
+
+What two kits both need is written once: `facade_openings.lua` (the hole in the wall, sashes, casements, shutters, corner
+stones, balcony) and `facade_shopfront.lua`. The town kit now uses them and its meshes did not change.
+
+## ADR-0776 — Houses get fronts of their own, the right height, and a kitchen in every one
+
+**Why.** Houses were the next group in the grammar's plain bays. Looking at them closely showed older faults too: painted
+siding came out brown, bungalows had two storeys and villas three, a wall with a stair behind it had no windows at all, the
+front steps stood beside the door, and no house of 11 x 9 m or less had anything in its kitchen.
+
+**The kits** (facade_kits.lua, all data). `house` (yard house, cottage, duplex, ranch), `porch_house` (bungalow, craftsman)
+and `villa`; row houses joined `town_masonry`. New pieces: `house_bay.lua`, `house_eaves.lua` (gutters and downpipes),
+`house_gable.lua` (rake boards, attic window), `house_porch.lua`. A kit may now name a `gable` and a `porch`. Siding is its
+own near-white surface, `PaintedBoards`, so the paint's colour shows; `WoodSiding` stays the bare timber.
+
+**Height.** `floors` counts the storeys above the ground one, and the house recipes had read it as all of them. They have one
+or two storeys now. A one-storey house grows its interior: living room, bedroom, kitchen and bath on the ground floor.
+
+**The stair's wall.** A face carries the stretch its stair climbs behind (`Face::blind0/1`, set by `groundFace` and
+`upperFace`), and `facadeLayout` leaves only those bays blank. The outside, the inside, the furniture and the far view all
+read it. Shops keep that wall blank for their shelves, and a curtain wall keeps a blank one.
+
+**The front door** has one answer, `entranceDoorAt`: the steps, the porch and the garden path start there.
+
+**Furniture.** A kitchen takes the longest counter that fits; it used to ask for one length and place nothing if that did not
+clear the door. A small bedroom takes a bed without nightstands, or a single. A test grows 192 houses and checks each for a
+bed, a cooker and a toilet.
+
+**Known gap.** The one-storey rule is for houses: other one-storey buildings still plan a stair they never build.
+
+## ADR-0777 — Offices and flats get fronts of their own, and balconies you could step out onto
+
+**Why.** Offices were grey concrete boxes with holes in them, and a condo's balconies were hung under ordinary windows with a
+sill at 0.9 m: nobody could have walked out onto one.
+
+**How.** Two more facade kits, all data (facade_kits.lua). `office` (mid-rise, slab, works offices, business park) has four
+looks: prewar stone piers with bronze panels, deep splayed concrete frames, long strips of window, and brick with steel
+windows. `flats` (garden, terrace and tower condos) has three: render with glass balconies, timber with flat bars, brick with
+thin uprights. They share a street storey, `facade_modernfront.lua` (glass in metal frames, a lit canopy over the door), and a
+roof edge, `modern_crown.lua`. Hotels, loft blocks and courtyard blocks joined `town_masonry`.
+
+A kit may give a `balcony_sill`: where the building has balconies, its windows toward the street come down to it and are glass
+doors. The layout says so once, so the rooms behind keep their furniture off them. A look's `wall` may also be concrete or
+brick. A building whose walls are all glass wears no kit.
+
+**Ledges.** The roof slab of a setback stops behind the wall's face, as the main roof's does since ADR-0776; its rim showed
+through as a ragged dark strip. A kit building's ledge is of its own wall.
+
+**Cost.** At most 6300 triangles a storey close up for offices and flats. **Owed:** nobody can walk on the balconies yet: they
+have no collision, and the glass doors do not open.
+
+## ADR-0778 — Every building with balconies opens, and you can walk out onto them
+
+**Why.** Glenn, 2026-12-22: "There are some buildings with balconies that you can't enter for some reason. Why is that? And can
+you fix them so you can enter them and go to the rooms and out onto the balcony." A building got a real front door only if it
+had three upper storeys or fewer, a lift core that fits, or a shop on the ground floor. A tall narrow condo has none of these,
+so its door was painted on. Its balconies had no floor or railing you could touch (owed since ADR-0777).
+
+**Which buildings open.** Also any whose plain stair climbs to the top storey (`stairReachesTop`). In ci_town 200 of 205
+buildings open, up from 185.
+
+**A balcony is a doorway.** `balcony` in facade_kits.lua (its depth; it replaces `balcony_sill`) makes the wide street windows
+of the upper storeys openings down to the floor. `balconyDoors` is the one list of them. The room walls, the outside collider,
+the furniture and the doors all read it, and `balconyCollider` gives the floor and railings. A window onto a setback's roof is
+a door too, with no balcony.
+
+**Doors seen from outside.** A building's rooms exist only while the player is near. Until then its doorways were holes you
+could see through, street doors included. `BuildingInteriorSystem::shutDoors` draws a plain closed door in each, for every
+building within 320 m of the camera, as four instanced groups. When the rooms arrive the real doors take over.
+
+**The kit is found once.** The baked lots do not hold a building's facade kit, so the loader now works it out once
+(`applyFloorUse`) for the collider, the record and everything after. Without it a real town had no balcony doors at all,
+though every unit test passed.
+
+**The rooms.** A narrow condo was planned as the bedroom floors of a house: beds and a bath, no living room, and the bath at
+the street end behind the balcony. Now each storey of a small block of flats is a whole flat. The living room looks onto
+the street, the bath is furthest from it, and the front door opens into the hall or the living room (houses too). **Owed:** in wide condos about 2 balconies in 100 still
+open off a bathroom (#443).
+
+## ADR-0779 — City trees fit their street: fewer, smaller, and never through a wall
+
+**Why.** #442: street trees grew through building walls into the rooms, which shows now that nearly every building can be
+entered. Glenn, 2026-12-22: "not all of the streets need to be heavily lined with trees ... Maybe wider streets could have
+trees. For residentials and close buildings we could have narrower or smaller trees ... some streets can also have their trees
+removed." The planner kept trees off roads, signs and driveways, but never looked at a wall, nor at how wide the street was: a
+rain tree 22 m across stood on the kerb of a 12 m street.
+
+**By the street's width** (`street_trees` in street_props.lua, all numbers). A street's character still picks its planting. Then
+the width rule thins it: `bare` (the share of streets with no trees), `spacing`, `crown` (the furthest a tree may reach from its
+trunk; a wider one is planted younger) and `kinds` (one that cannot stay small becomes another). Gardens and parks have limits
+of their own.
+
+**Fitted beside the buildings** (`tree_room.h`). Each model's reach is measured from its mesh, 16 ways round and metre by metre
+of height, against the free distance to each storey's walls. A tree that does not fit is turned, then made smaller, then
+swapped for a narrower kind, and only then left out. Leaves may go 0.25 m into a wall, less than its thickness.
+
+**Result.** ci_town has 442 street trees where it had 944. 171 of those reached into a building; none do now.
+
+**Not done.** Masking (a stencil, or cutting trees at the wall in the shader) was considered: nothing is left for it to hide.
+Balconies and other pieces standing out from a wall are not counted as wall, so a leaf may still brush one.
+
+## ADR-0780 — The old trees leave the city: young recipe trees with faked foliage
+
+**Why.** Glenn, 2026-12-22: "I mean the 3d trees that were generated before the lsystem and don't use it. Those trees have weird
+spinally branches. They're not of any actual tree variety. We should remove them and use younger trees built with the lsystem
+and ensure that they don't have a ton of geometry, but thick foliage would be good. We'd have to fake the foilage."
+
+**What was old.** Three sources: the script trees (`flora.scatter_tree`, an "oak" and a "pine" the level's scatter stood in every
+park and field, 6 to 12 thousand triangles each at any distance); four street kinds of `real_tree.cpp` (monkeypod,
+poinciana, jacaranda, plumeria: 200 of ci_town's 442); and fallbacks nothing reached. All are deleted, with the old
+generator's two palms, which no level had drawn since the palm recipes. The impostors stay.
+
+**The street age.** Seven species in tree_recipes.lua (oak, beech, maple, birch, river birch, sakura, magnolia) have a `street`
+age: a tree of ten or fifteen years, 5 to 7 m tall, its trunk clear to above head height. A city plants them by data: `models`,
+`yard.trees` and `park.trees` in street_props.lua name a recipe and an age. A level's scatter takes the same
+(`"kind": "recipe"`), so its trees have levels of detail too. Mountain levels get pines and young spruces.
+
+**The leaves are faked: LEAF TUFTS** (`bakeLeafTufts`, `wearLeafTufts` in branch_cards.h). The first try wore the big trees'
+twig cards. Glenn: "those leaf cards don't look good." Packed leaves fused into solid paddles, and each card was lit as its own
+flat plane. A tuft is a small card with a loose handful of leaves at their own size, with gaps between. About 2600 of them are
+scattered through the crown at every angle and lit by the crown's roundness, not the card's. Further out there are fewer and
+larger ones. A tree is about 9 thousand triangles close up and about 850 far away; the same species as a hero tree is 60 to
+100 thousand close up.
+
+**Without Lua** a build has no city trees: the recipes are Lua.
+
+**The forests too** (Glenn, 2026-12-22: "the forests should be using the new trees"). Forest blocks grew half their near
+trees with `real_tree.cpp` (`"recipes": 0.5`, a mix chosen on 2026-10-20); every one now says `"recipes": true`. Every
+kind the forests use has a recipe, so none falls back. On island_8_nature the old near-black conifers and bare shrubs are
+gone. Graphics card time per frame, one run each: inside the pinewood 60 -> 72 ms, above it 69 -> 73 and 65 -> 67. The
+first load grows 66 tree variants (207 s for the forest that once, then they come from the tree cache).
+
+**Left alone.** Parks keep their few grown oaks, and two stylized labs are untouched.
+
 ## ADR-0790 — What a renderer cannot draw, the engine does not ask of it (Metal, step 0 of the parity work)
 
 **Why.** The Mac audit (docs/metal-parity-audit.md) found the default settings asking Metal for things it does not have:
