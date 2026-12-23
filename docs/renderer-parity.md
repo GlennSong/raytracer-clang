@@ -359,6 +359,8 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
 - **2026-12-23, later still (Linux, no Mac):** the ground's textures written blind for Metal. This is the cause of the
   dark maroon ground seen on the 22nd: the ground's vertex colour says how much grass, dirt and sand lies there, and
   its four textures are those layers, but Metal painted the ground with the first and read the sand as a normal map.
+  It compiles on GitHub's Mac, renderer and shaders both (run 51340796782). Not drawn: no Mac was free for
+  `metal-frames.yml`, which now draws `ci_town` too, for its ground.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray
