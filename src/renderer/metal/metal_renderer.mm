@@ -1086,15 +1086,17 @@ struct MetalRenderer::Impl {
     TextureHandle terrainNormalTex, terrainCoverTex, terrainMacroTex;
     GroundUniforms ground = {};
     void bindGroundMaps(id<MTLRenderCommandEncoder> encoder) {
-        const auto orWhite = [&](TextureHandle h) {
-            id<MTLTexture>* t = h.valid() ? textures.get(h) : nullptr;
-            return t ? *t : defaultWhiteTexture;
-        };
         ground.detail = terrainDetail() ? 1.0f : 0.0f;
         [encoder setFragmentBytes:&ground length:sizeof(ground) atIndex:10];
-        [encoder setFragmentTexture:orWhite(terrainNormalTex) atIndex:12];
-        [encoder setFragmentTexture:orWhite(terrainCoverTex) atIndex:13];
-        [encoder setFragmentTexture:orWhite(terrainMacroTex) atIndex:14];
+        [encoder setFragmentTexture:textureOrWhite(terrainNormalTex) atIndex:12];
+        [encoder setFragmentTexture:textureOrWhite(terrainCoverTex) atIndex:13];
+        [encoder setFragmentTexture:textureOrWhite(terrainMacroTex) atIndex:14];
+    }
+    // The texture, or plain white where there is none: a slot a shader names is never left empty.
+    id<MTLTexture> textureOrWhite(TextureHandle h) {
+        if (!h.valid()) return defaultWhiteTexture;
+        auto* t = textures.get(h);
+        return t ? *t : defaultWhiteTexture;
     }
 
     Vec3 currentCameraPos;
@@ -3770,8 +3772,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                     [enc setFragmentBuffer:impl->lightBufferCurrent() offset:0 atIndex:4];
                     // (a probe bakes the paint alone, but the layered ground's colour IS its four textures)
                     const auto layerOr = [&](TextureHandle h) {
-                        id<MTLTexture>* t = layeredGround(dc.material) && h.valid() ? impl->textures.get(h) : nullptr;
-                        return t ? *t : impl->defaultWhiteTexture;
+                        return impl->textureOrWhite(layeredGround(dc.material) ? h : TextureHandle{});
                     };
                     [enc setFragmentTexture:layerOr(dc.material.albedoMap) atIndex:3];
                     [enc setFragmentTexture:layerOr(dc.material.metallicRoughnessMap) atIndex:4];
@@ -4275,16 +4276,11 @@ void MetalRenderer::endFrame() {
     };
 
     auto bindMaterialTextures = [&](const RenderMaterial& mat, uint32_t) {
-        auto resolve = [&](TextureHandle h) -> id<MTLTexture> {
-            if (!h.valid()) return impl->defaultWhiteTexture;
-            auto* t = impl->textures.get(h);
-            return t ? *t : impl->defaultWhiteTexture;
-        };
-        [impl->currentEncoder setFragmentTexture:resolve(mat.albedoMap) atIndex:3];
-        [impl->currentEncoder setFragmentTexture:resolve(mat.metallicRoughnessMap) atIndex:4];
-        [impl->currentEncoder setFragmentTexture:resolve(mat.normalMap) atIndex:5];
-        [impl->currentEncoder setFragmentTexture:resolve(mat.aoMap) atIndex:6];
-        [impl->currentEncoder setFragmentTexture:resolve(mat.emissiveMap) atIndex:7];
+        [impl->currentEncoder setFragmentTexture:impl->textureOrWhite(mat.albedoMap) atIndex:3];
+        [impl->currentEncoder setFragmentTexture:impl->textureOrWhite(mat.metallicRoughnessMap) atIndex:4];
+        [impl->currentEncoder setFragmentTexture:impl->textureOrWhite(mat.normalMap) atIndex:5];
+        [impl->currentEncoder setFragmentTexture:impl->textureOrWhite(mat.aoMap) atIndex:6];
+        [impl->currentEncoder setFragmentTexture:impl->textureOrWhite(mat.emissiveMap) atIndex:7];
         [impl->currentEncoder setFragmentSamplerState:impl->linearWrapSampler atIndex:2];
     };
 
