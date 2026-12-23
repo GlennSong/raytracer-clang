@@ -25,6 +25,7 @@
 #include "../../engine/asset_root.h"
 #include "../../engine/xr/xr_backend.h"
 #include "../cube_faces.h"
+#include "../glass_look.h"    // glassLook: the panes' mode, the facades' reflectance, the viewer's box
 #include "../cloud_noise.h"   // Perlin-Worley 3D noise bake (volumetric clouds)
 
 #include <atomic>
@@ -736,6 +737,7 @@ static_assert(MaterialFlag_Foliage == RenderMaterial::FLAG_FOLIAGE);
 static_assert(MaterialFlag_Clutter == RenderMaterial::FLAG_CLUTTER);
 static_assert(MaterialFlag_LampState == RenderMaterial::FLAG_LAMP_STATE);
 static_assert(MaterialFlag_UvBlend == RenderMaterial::FLAG_UV_BLEND);
+static_assert(MaterialFlag_ImpostorViews == RenderMaterial::FLAG_IMPOSTOR_VIEWS);
 static_assert(MaterialFlag_Terrain == RenderMaterial::FLAG_TERRAIN);
 static_assert(RT_SURFACE_WATER == static_cast<uint32_t>(RenderMaterial::Surface::Water));
 static_assert(RT_SURFACE_TERRAIN_LAYERS == static_cast<uint32_t>(RenderMaterial::Surface::TerrainLayers));
@@ -743,7 +745,7 @@ static_assert(RT_SURFACE_RIVER == static_cast<uint32_t>(RenderMaterial::Surface:
 // ...and what only the instanced vertex stage does: a lone draw with one of these takes that path too, one instance
 static constexpr uint32_t kInstancedOnlyFlags = RenderMaterial::FLAG_WIND | RenderMaterial::FLAG_LAMP_STATE |
                                                 RenderMaterial::FLAG_SIGNAL_STATE | RenderMaterial::FLAG_GRASS |
-                                                RenderMaterial::FLAG_UV_BLEND;
+                                                RenderMaterial::FLAG_UV_BLEND | RenderMaterial::FLAG_IMPOSTOR_VIEWS;
 
 static DrawUniforms drawUniformsOf(const RenderMaterial& m) {
     DrawUniforms d = {};
@@ -1253,6 +1255,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/lighting_env.metal",     // IBL sampling + reflection probes
         @"shaders/metal/lighting_brdf.metal",    // GGX terms + evaluateLighting
         @"shaders/metal/material_features.metal",// triplanar, variation, top layer, bark blend
+        @"shaders/metal/impostor_views.metal",   // far trees from their baked views
+        @"shaders/metal/glass.metal",            // panes (after lighting_brdf: distanceAttenuation)
         @"shaders/metal/lighting_surface.metal", // shadeSurface (needs surfaces.metal)
         @"shaders/metal/lighting_entry.metal",   // vertex/fragment entry points
 
@@ -1378,10 +1382,13 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     pipelineDesc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
     pipelineDesc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 
+    // (a pane writes no normal, as it writes no depth: the occlusion and the reflections are the surface's behind it)
+    pipelineDesc.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
     impl->transparentPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc
                                                                              error:&error];
 
-    // Water: the same blend through its own vertex stage
+    // Water: the same blend through its own vertex stage, and its normal with its depth
+    pipelineDesc.colorAttachments[1].writeMask = MTLColorWriteMaskAll;
     pipelineDesc.vertexFunction = [library newFunctionWithName:@"vertexWater"];
     impl->waterPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc error:&error];
     if (!impl->waterPipeline) {
@@ -1390,6 +1397,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     }
 
     // Transparent instanced pipeline
+    pipelineDesc.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
     pipelineDesc.vertexFunction = vertexInstancedFunc;
     pipelineDesc.fragmentFunction = fragmentInstancedFunc;
     impl->transparentInstancedPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc
@@ -3496,6 +3504,10 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
     lu.skyCloudTime = sky.cloudTime;
     lu.ambientTint = toSimd3(lighting.ambientTint);
     lu._grad0 = 0;
+    const GlassLook glass = glassLook(lighting);
+    lu.viewerBoxA = simd_make_float4(glass.boxA[0], glass.boxA[1], glass.boxA[2], glass.boxA[3]);
+    lu.viewerBoxB = simd_make_float4(glass.boxB[0], glass.boxB[1], glass.boxB[2], glass.boxB[3]);
+    lu.glass = simd_make_float4(glass.mode, glass.ceilingY, glass.facadeReflect, 0.0f);
 
     // Aerial-perspective fog (mirrors the offline tracer): the lit pass fades
     // distant geometry toward fogColor. density 0 / disabled = off.
@@ -3775,7 +3787,8 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                 // Draw opaque scene geometry
                 [enc setDepthStencilState:impl->depthStateOpaqueForwardZ];
                 for (auto& dc : impl->opaqueDrawCalls) {
-                    if (dc.material.flags & RenderMaterial::FLAG_SHADOW_ONLY) continue;
+                    // (nor a far tree's card: without its own vertex stage and pictures it is a slab of data)
+                    if (dc.material.flags & (RenderMaterial::FLAG_SHADOW_ONLY | RenderMaterial::FLAG_IMPOSTOR_VIEWS)) continue;
                     const GPUMesh* mesh = impl->meshes.get(dc.meshHandle);
                     if (!mesh) continue;
 
@@ -4714,7 +4727,8 @@ void MetalRenderer::endFrame() {
         [impl->currentEncoder setDepthStencilState:impl->depthStateWireOverlay];
         [impl->currentEncoder setTriangleFillMode:MTLTriangleFillModeLines];
         for (auto& dc : impl->opaqueDrawCalls)
-            issueSingleDraw(dc);
+            if (!(dc.material.flags & RenderMaterial::FLAG_IMPOSTOR_VIEWS))   // (only the instanced stage can place one)
+                issueSingleDraw(dc);
         [impl->currentEncoder setTriangleFillMode:MTLTriangleFillModeFill];
         impl->cameraUniforms.wireColor.w = 0.0f;
     }

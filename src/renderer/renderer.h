@@ -119,8 +119,8 @@ struct RenderMaterial {
     // rooms in a 2x2 grid, each a 2x2 of faces (back wall, ceiling, floor,
     // side wall). The room's light multiplies the material emission (so it
     // rides NightGlow's dusk ramp and the pane's vertex tint) and the albedo
-    // is left the glass colour, so the day look is untouched. Vulkan; Metal
-    // owed. Bit 16: bits 8-15 are the surface id (SURFACE_MASK below).
+    // is left the glass colour, so the day look is untouched. Vulkan + Metal.
+    // Bit 16: bits 8-15 are the surface id (SURFACE_MASK below).
     static constexpr uint32_t FLAG_INTERIOR_MAP = 1u << 16;
     // GROUND COVER (the grass field, GrassSystem): each instance shrinks to nothing as the
     // camera distance to its origin crosses [fadeStart, fadeEnd] below, so the field thins
@@ -157,7 +157,7 @@ struct RenderMaterial {
     // FLAG_IMPOSTOR_VIEWS (bit 24; Glenn, 2026-10-18: "So can we make multi angle imposter cards"): a forest's far
     // trees as MANY-VIEW impostors (forest.h appendImpostorViews): mesh.vert turns each tree's one card to the
     // camera, mesh.frag picks and blends the baked views nearest the camera's direction round the tree and lights
-    // them by their normals. Casts no shadow (FLAG_SHADOW_ONLY crossed cards do). Vulkan.
+    // them by their normals. Casts no shadow (FLAG_SHADOW_ONLY crossed cards do). Vulkan + Metal.
     static constexpr uint32_t FLAG_IMPOSTOR_VIEWS = 1u << 24;
     // FLAG_TERRAIN (bit 25): the CDLOD ground, set by the backends' drawTerrain (never by a material) -- the lit pass
     // reads the terrain normal map for it (setTerrainNormalMap). Vulkan + Metal.
@@ -752,7 +752,7 @@ struct SceneLighting {
     // THE VIEWER'S ENCLOSURE (AudioSystem, every frame; the same box the walls and cabins muffle sound by): the
     // cabin they ride in, else the building they stand in, as a box -- centre, its horizontal axis u, half
     // extents (along u, across it, up). Glass inside it is the viewer's own window and reflects the room, not
-    // the sky (mesh.frag). viewerBoxValid false: out in the open.
+    // the sky (mesh.frag, glass.metal; by glass_look.h). viewerBoxValid false: out in the open.
     bool viewerBoxValid = false;
     Vec3 viewerBoxCentre;
     Vec3 viewerBoxAxisU{1, 0, 0};

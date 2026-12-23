@@ -221,6 +221,30 @@ vertex FragmentData vertexMainInstanced(
         }
         if (gain > 0.0) { out.vertexColor = c * 0.12; out.emission = c * gain; }
     }
+    // FLAG_IMPOSTOR_VIEWS (forest.h appendImpostorViews): one card a tree, turned to the camera about the tree's centre --
+    // upright while the camera is near the horizon, tipping back as it climbs. Its vertex carries data in every slot:
+    // the corner in the uv, the window and yaw in the tangent, its pictures' place in the normal and the colour's g.
+    // Follows shaders/vulkan/mesh.vert at cc84070.
+    if (inst.flags & MaterialFlag_ImpostorViews) {
+        const float2 corner = vertices[vid].texcoord;
+        const float3 window = float3(vertices[vid].tangent), place = float3(vertices[vid].normal);
+        const float3 shade = float3(vertices[vid].color);
+        const float3 reach = float3(corner.x * window.x, corner.y * window.y, corner.x * window.x);
+        const float3 centre = (inst.model * float4(local - reach, 1.0)).xyz;
+        const float3 toCam = normalize(camera.cameraPosition - centre);
+        float3 right = cross(float3(0.0, 1.0, 0.0), toCam);
+        right = dot(right, right) > 1e-6 ? normalize(right)
+                                         : float3(camera.view[0][0], camera.view[1][0], camera.view[2][0]);
+        const float3 up = cross(toCam, right);
+        out.worldPosition = centre + right * (corner.x * window.x) + up * (corner.y * window.y);
+        out.position = camera.viewProjection * float4(out.worldPosition, 1.0);
+        out.worldNormal = toCam;
+        out.worldTangent = window;
+        out.texcoord = place.xy;
+        out.groundXZ = float2(place.z, shade.y);
+        out.origin = centre;
+        out.vertexColor = float3(shade.x);
+    }
     return out;
 }
 
@@ -337,11 +361,17 @@ fragment void fragmentFoliageDepthInstanced(
     constant CameraUniforms& camera [[buffer(1)]],
     constant DrawUniforms& draw [[buffer(9)]],
     texture2d<float> albedoMap [[texture(3)]],
+    texture2d<float> normalMap [[texture(5)]],
     sampler texSampler [[sampler(2)]]
 ) {
     // (the same cuts as the lit pass, by the same functions: a pixel cut in one and not the other is a hole)
-    const float3 faceN = cross(dfdx(in.worldPosition), dfdy(in.worldPosition));
-    if ((in.textureFlags & 1u) && (in.flags & MaterialFlag_AlphaTest)) {
+    const float3 posDx = dfdx(in.worldPosition), posDy = dfdy(in.worldPosition);
+    const float3 faceN = cross(posDx, posDy);
+    if (in.flags & MaterialFlag_ImpostorViews) {
+        const ImpostorCard card = impostorCard(in.origin, in.worldTangent, in.texcoord, in.groundXZ);
+        if (impostorCut(impostorSample(card, albedoMap, normalMap, texSampler, in.worldPosition, posDx, posDy,
+                                       camera.cameraPosition, false)) < 0.5) discard_fragment();
+    } else if ((in.textureFlags & 1u) && (in.flags & MaterialFlag_AlphaTest)) {
         const float a = albedoMap.sample(texSampler, in.texcoord).a;
         const float mip = albedoMap.calculate_clamped_lod(texSampler, in.texcoord);
         if (leafCut(a, mip, in.flags, in.textureFlags, in.worldNormal, faceN,

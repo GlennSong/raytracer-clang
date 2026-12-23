@@ -243,7 +243,17 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         featureHeight = featureTriplanar(draw, albedoMap, normalMap, texSampler, geom.worldPosition, geom.origin,
                                          tf, albedo, normal);
     albedo = featureVariation(draw, geom.origin, albedo);
-    if ((tf & 1u) && !interiorMap) {
+    // A FAR TREE (impostor_views.metal): its colour, outline and normal from the baked views about it
+    const bool manyViews = (mat.flags & MaterialFlag_ImpostorViews) != 0u && (tf & 5u) == 5u;
+    ImpostorCard farTree = {};
+    ImpostorSample farSeen = {};
+    if (manyViews) {
+        farTree = impostorCard(geom.origin, geom.worldTangent, geom.texcoord, geom.groundXZ);
+        farSeen = impostorSample(farTree, albedoMap, normalMap, texSampler, geom.worldPosition, posDx, posDy,
+                                 camera.cameraPosition, true);
+        if (impostorCut(farSeen) < 0.5) discard_fragment();
+        albedo *= farSeen.colour.rgb;
+    } else if ((tf & 1u) && !interiorMap) {
         float4 base = albedoMap.sample(texSampler, geom.texcoord);
         // FLAG_UV_BLEND: where a trunk meets a limb or a root, each in its own bark mapping, the bark crossfades
         if (uvBlend) base = mix(base, albedoMap.sample(texSampler, uv2), blendWeight);
@@ -326,6 +336,8 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         const float3 ts2 = normalMap.sample(texSampler, uv2).xyz * 2.0 - 1.0;
         normal = normalize(mix(derivedNormal(normal, posDx, posDy, uvDx, uvDy, ts1),
                                derivedNormal(normal, posDx, posDy, uv2Dx, uv2Dy, ts2), blendWeight));
+    } else if (manyViews) {
+        normal = normalize(mix(farSeen.normal, float3(0.0, 1.0, 0.0), 0.2));   // (a little sky, as the near crowns get)
     } else if (tf & 4u) {
         float3 T = normalize(geom.worldTangent - normal * dot(normal, geom.worldTangent));
         float3 B = cross(normal, T);
@@ -390,6 +402,12 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             break;
         }
     }
+    for (int i = 0; manyViews && i < lightData.lightCount && i < RT_MAX_LIGHTS; i++) {
+        if (lightData.lights[i].type != LightType_Directional) continue;
+        sunV *= impostorSelfShadow(farTree, albedoMap, normalMap, texSampler, farSeen,
+                                   normalize(lightData.lights[i].direction));
+        break;
+    }
     float3 directShadow  = mix(float3(1.0), shadowData.shadowTint,
                                (1.0 - sunV) * shadowData.shadowStrength);
     float3 ambientShadow = mix(float3(1.0), shadowData.shadowTint,
@@ -397,6 +415,9 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
 
     float3 reflectDir = reflect(-viewDir, normal);
     float3 f0 = mix(float3(0.04), albedo, mtl);
+    // A FACADE'S GLASS reflects like coated curtain-wall glass: its tints are 3-12 %, real office glass 15-40 %. Only the
+    // facades' panes are this metallic and this smooth (shape_grammar materialFor); cars, trains and interiors are not.
+    if (mtl > 0.85 && rough < 0.1) f0 = clamp(f0 * lightData.glass.z, 0.0, 0.9);
 
     // Unified environment path (ADR-0017 Phase 3): irradiance for ambient,
     // GGX-prefiltered radiance weighted by the split-sum BRDF LUT for
@@ -478,10 +499,6 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             color += lightData.lights[i].color * (lightData.lights[i].intensity * glint * 4.0 * sunV * glintNear);
             break;
         }
-    } else if (alpha < 1.0) {
-        float fresnelTerm = fresnelSchlick(NdotV, 0.04);
-        alpha = mix(alpha, 1.0, fresnelTerm);
-        color += envReflection * fresnelTerm * 0.8;
     }
 
     // Aerial-perspective fog (mirrors the offline tracer's Scene::fog): lerp the
@@ -552,6 +569,25 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             f = 1.0 - exp(-lightData.fogDensity * dist);
         }
         color = mix(color, lightData.fogColor, saturate(f));
+    }
+
+    // GLASS (glass.metal). Not water, which has its own way above, nor a sprite (FLAG_ALPHA_FROM_MAP: a puff of steam, a
+    // beacon's glow), which is its own lit colour shaped by its map.
+    if (alpha < 0.999 && !isSea && !isRiver && !(mat.flags & MaterialFlag_AlphaFromMap)) {
+        const bool own = lightData.glass.x > 0.5 && inViewerBox(lightData, geom.worldPosition);
+        const float2 brdf = brdfLUT.sample(envSampler, float2(NdotV, rough)).rg;
+        const float3 reflectance = glassReflectance(own, f0, brdf);
+        const float3 ambient = lightData.ambientTint * lightData.ambientMultiplier;
+        float3 reflected = envSpecular * ambient * ambientShadow;
+        if (own) {
+            // the room behind the viewer: its walls in the day's light, its lamps, the ceiling's panels
+            const float3 mirrored = reflect(-viewDir, dot(normal, viewDir) < 0.0 ? -normal : normal);
+            reflected = reflectance * (ambient * 0.35 + roomRadiance(lightData, geom.worldPosition) +
+                                       ceilingPanels(lightData, geom.worldPosition, mirrored));
+        }
+        const float4 pane = glassPane(lightData.glass.x, color, alpha, reflected, reflectance);
+        color = pane.rgb;
+        alpha = pane.a;
     }
 
     // Exposure is applied once, uniformly, in the composite pass — sceneColor holds

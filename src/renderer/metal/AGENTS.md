@@ -112,6 +112,12 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 - **A bark mesh's tangent is not a tangent** (`FLAG_UV_BLEND`): it is a second UV and its
   weight. The instanced vertex stage passes it through as it is; `vertexMain`, which does
   not know the flags, would normalise it, so the flag is in `kInstancedOnlyFlags`.
+- **A far tree's card** (`FLAG_IMPOSTOR_VIEWS`) is data in every vertex slot, and only `vertexMainInstanced` can turn it
+  into a card. A pass that draws with plain `vertexMain` (reflection probes, the wireframe overlay) must skip it. The
+  depth pass and the lit pass cut its outline through the same `impostorSample` and `impostorCut`.
+- **Glass** is what is left in the transparent list once water and sprites (`FLAG_ALPHA_FROM_MAP`) are set aside. It
+  writes neither depth nor normal, so reflections and occlusion belong to what is behind the pane. Its settings and the
+  viewer's box come from `../glass_look.h`, which Vulkan reads too.
 - **`GroundUniforms`** and the level's ground maps: fragment buffer 10, textures 12 to
   14 (normal, cover, macro). Every lit fragment stage names them, so every encoder that
   draws with one calls `bindGroundMaps` once, ground in it or not.
@@ -155,6 +161,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `lighting_env.metal` | `envIrradiance`, `envPrefilteredRadiance`, `boxProjectReflection`, `sampleReflectionProbes` |
 | `lighting_brdf.metal` | `distributionGGX`, `visibilitySmithGGX`, `distanceAttenuation`, `evaluateLighting` (Cook-Torrance) |
 | `material_features.metal` | `featureTriplanar`, `featureVariation`, `featureTopLayer` (`DrawUniforms::feature*`), `derivedNormal` (bark blend). Before `lighting_surface` |
+| `impostor_views.metal` | A far tree from its baked views: `impostorCard`, `impostorSample`, `impostorCut`, `impostorSelfShadow`. Before `lighting_surface` |
+| `glass.metal` | `glassPane` (the filter), `glassReflectance`, and what the viewer's own windows mirror: `inViewerBox`, `roomRadiance`, `ceilingPanels`. After `lighting_brdf` |
 | `lighting_surface.metal` | `SurfaceMaterial`/`SurfaceGeometry`, `shadeSurface` — the shared body both fragment entry points call. Needs `surfaces.metal` |
 | `lighting_entry.metal` | `vertexMain`/`terrainVertexMain`/`vertexWater`/`vertexMainInstanced`; `fragmentMain`(+`Instanced`); foliage depth/lit variants |
 | `post_common.metal` | `ssrViewPos` (unproject), `linearizeReverseZ`, `bilateralDepthWeight`. Shared by SSR, AO **and** composite — must precede all three |

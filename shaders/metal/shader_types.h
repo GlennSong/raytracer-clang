@@ -68,6 +68,7 @@ enum MaterialFlag : uint32_t {
     MaterialFlag_EmissionFollowsPaint = 1u << 21,
     MaterialFlag_Foliage            = 1u << 22,
     MaterialFlag_UvBlend            = 1u << 23,
+    MaterialFlag_ImpostorViews      = 1u << 24,
     MaterialFlag_Terrain            = 1u << 25,
     MaterialFlag_Clutter            = 1u << 26,
     MaterialFlag_LampState          = 1u << 27,
@@ -220,6 +221,11 @@ struct LightUniforms {
     simd_float3 skyCelY;       float skyMilkyWay;
     simd_float3 skyCelZ;       float _skp4;
     simd_float4 skyCity;       // xy unit XZ toward the city, z light pollution (0..1)
+    // Glass (GlassLook, renderer/glass_look.h, which fills these)
+    simd_float4 viewerBoxA;    // the viewer's building or cabin: xyz its centre, w half along its axis u (0: none)
+    simd_float4 viewerBoxB;    // xy the axis u (x, z), z half across it, w half up
+    simd_float4 glass;         // x 1 a filter, 0 the old pane, 2 none; y the ceiling over the viewer (0: none);
+                               // z how many times its tint a facade's glass reflects
 };
 
 // Sky LUT bake (cinematic-sky phase): parameters for the transmittance +

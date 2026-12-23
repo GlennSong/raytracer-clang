@@ -138,8 +138,8 @@ How to read the columns:
 | Tree cards fade edge-on; alpha coverage kept down the mips | ✅ | 🟡 | ❌ | ADR-0190 (81a81ef9) + the Golus coverage fix for grass and banded tree cards (Metal: `leafCut`, one function for the prepass and the lit pass). On WebGPU edge-on cards show as slivers and far cards thin away. |
 | LOD band: dithered per-pixel crossfade (FLAG_LOD_BAND) | ✅ | 🟡 | ❌ | ADR-0129, 331d136f (complementary Bayer edges). Metal: `outsideLodBand`, and a solid thing casts its shadow whole or not at all by its origin, as on Vulkan. `supportsLodBand()` is false on WebGPU, but the forest still flags its near models and impostors with the band, so there **both draw at once** inside the band. |
 | City tier crossfade | ✅ | 🟡 | ❌ | ADR-0226 (6419faea): a city cell crossfades between its LOD tiers through FLAG_LOD_BAND. `render_system.cpp` checks `supportsLodBand()`, so WebGPU falls back to a hard swap (graceful). |
-| Many-view impostors (FLAG_IMPOSTOR_VIEWS) | ✅ | ❌ | ❌ | ADR-0193 (c8708759): one card per far tree, turned to the camera in `mesh.vert`; `mesh.frag` blends the 4 nearest of 8x3 baked views. On by default (`RT_IMPOSTOR_VIEWS=0` turns it off). Without `supportsImpostorViews()` (Metal, WebGPU) the forest draws the plain crossed cards instead (ADR-0790; seen on Metal 2026-12-22). |
-| Impostor self-shadow | ✅ | ❌ | ❌ | ADR-0202 (9966d6f3): a far crown shadows itself from its sun-side views' depth. `RT_IMPOSTOR_SELF_SHADOW=0` A/B. |
+| Many-view impostors (FLAG_IMPOSTOR_VIEWS) | ✅ | 🟡 | ❌ | ADR-0193 (c8708759): one card per far tree, turned to the camera in `mesh.vert`; `mesh.frag` blends the 4 nearest of 8x3 baked views. On by default (`RT_IMPOSTOR_VIEWS=0` turns it off). Metal: `impostor_views.metal`, 2026-12-23, unrun. Without `supportsImpostorViews()` (WebGPU) the forest draws the plain crossed cards instead (ADR-0790). |
+| Impostor self-shadow | ✅ | 🟡 | ❌ | ADR-0202 (9966d6f3): a far crown shadows itself from its sun-side views' depth. `RT_IMPOSTOR_SELF_SHADOW=0` A/B (Vulkan only). Metal: 2026-12-23, unrun. |
 | Alpha-cut shadow casters | ✅ | 🟡 | ❌ | ADR-0129 (0759b53f): `mesh_shadow_alpha.vert/.frag` discards under the leaf mask in the shadow pass; Metal's twin is `fragmentShadowCut`. WebGPU's shadow pipeline is depth-only (no fragment stage), so leaf cards cast solid quad shadows. |
 | Wind from the weather, gust fronts | ✅ | 🟡 | ⚠️ | ADR-0337 (34143f25): one weather wind for everything; travelling gust bands and a mean downwind lean in `mesh.vert` (Metal: `windSway`, with the same noise bit for bit). WebGPU has the basic FLAG_WIND sway only. `RT_WIND_TIME=<s>` pins the clock on Metal for comparing pictures. |
 
@@ -147,11 +147,11 @@ How to read the columns:
 | Feature | Vulkan | Metal | WebGPU | Notes |
 | --- | --- | --- | --- | --- |
 | Lit panes: per-window tint + glass colour packed in the vertex colour | ✅ | 🟡 | 🟡 | be24391d, 77121514 (FLAG_EMISSIVE_VERTEX_TINT + the packed glass/lit-index decode). Mirrored in `lighting_surface.metal` (b0ecc01c fixed its vertex colour plumbing) and `mesh.wgsl`. |
-| Interior-mapped rooms behind lit panes (FLAG_INTERIOR_MAP) | ✅ | 🟡 | ❌ | 71ae65b1, d17af92a: a virtual 3 m x storey x 4 m room per pane, 16 rooms in an atlas, blinds on 3 in 10. Metal has the port (d17af92a "the Metal pane shader"); `renderer.h`'s "Metal owed" comment is stale. WebGPU decodes the pane colour but shows no room. |
+| Interior-mapped rooms behind lit panes (FLAG_INTERIOR_MAP) | ✅ | 🟡 | ❌ | 71ae65b1, d17af92a: a virtual 3 m x storey x 4 m room per pane, 16 rooms in an atlas, blinds on 3 in 10. Metal has the port (d17af92a "the Metal pane shader"). WebGPU decodes the pane colour but shows no room. |
 | Front-only facade panes (FLAG_FRONT_ONLY) | ✅ | 🟡 | ❌ | 6b39d4b9: the exterior pane is gone from inside, so the interior's own pane shows the city. |
-| Facade glass reflects like coated glass (`RT_GLASS_REFLECT`, 3x) | ✅ | ❌ | ❌ | b8ec6b32: F0 of metallic-0.9/roughness-0.08 glass scaled by `ambient.w`. WebGPU uses `ambient.w` for wind time. |
-| Glass as a filter (`RT_GLASS`) | ✅ | ❌ | ❌ | 22b4dfad: clear glass passes the view (absorbing 0.4 of its opacity) and adds its reflection, instead of laying a grey veil. Metal uses the old alpha blend; WebGPU has no transparent pass. |
-| The viewer's own glass: room reflection, ceiling panels, double glazing | ✅ | ❌ | ❌ | 22b4dfad, 6d98e22f, e5faa0ed: inside `SceneLighting::viewerBox`, windows reflect the lit room (`roomRadiance`) and the office ceiling panels (`ceilingPanels`) at ~15 %. |
+| Facade glass reflects like coated glass (`RT_GLASS_REFLECT`, 2x) | ✅ | 🟡 | ❌ | b8ec6b32: F0 of metallic-0.9/roughness-0.08 glass scaled by `ambient.w`. Metal: `LightUniforms::glass`, 2026-12-23, unrun. WebGPU uses `ambient.w` for wind time. |
+| Glass as a filter (`RT_GLASS`) | ✅ | 🟡 | ❌ | 22b4dfad: clear glass passes the view (absorbing 0.4 of its opacity) and adds its reflection, instead of laying a grey veil. Metal: `glass.metal`, 2026-12-23, unrun; both backends take the settings from `glass_look.h`. WebGPU has no transparent pass. |
+| The viewer's own glass: room reflection, ceiling panels, double glazing | ✅ | 🟡 | ❌ | 22b4dfad, 6d98e22f, e5faa0ed: inside `SceneLighting::viewerBox`, windows reflect the lit room (`roomRadiance`) and the office ceiling panels (`ceilingPanels`) at ~15 %. Metal: 2026-12-23, unrun, without the traced room in the nearest panes. |
 | Emission follows paint (FLAG_EMISSION_FOLLOWS_PAINT) | ✅ | 🟡 | 🟡 | 2a3f4499: a room's faint self-light scales with its paint (a dark bar stays dark). |
 | Traffic signal state (FLAG_SIGNAL_STATE) | ✅ | 🟡 | ❌ | fe9726d4: one static signal model; the state in the instance's bottom row lights the green/amber/red lens in `mesh.vert` (Metal: `vertexMainInstanced`). On WebGPU all three lenses stay dark. |
 | Vehicle lamps lit by a mask (FLAG_LAMP_STATE) | ✅ | 🟡 | ❌ | ADR-0342 (ecc43987, 2026-11-06): lenses tagged by role in their u; head/brake/indicator/marker mask in the bottom row. Metal carries that row as `GPUInstanceData::rowData`. WebGPU zeroes the bottom row, so no lamps light. |
@@ -221,14 +221,14 @@ The gaps, by backend, roughly most visible first. Strike an item when its row
 goes ✅/🟡.
 
 ### Metal
-1. Many-view forest impostors: the crossed cards stand in (FLAG_IMPOSTOR_VIEWS).
+1. ~~Many-view forest impostors (FLAG_IMPOSTOR_VIEWS), and their self-shadow~~ (written 2026-12-23, unrun).
 2. ~~LOD band crossfade~~ (written 2026-12-23, unrun).
 3. ~~Terrain layers, terrain normal/cover/macro maps, surface relief, crags, stains~~ (written 2026-12-23, unrun).
 4. ~~Rivers/lakes flow-map water (id 20) and the water composite (depth opacity, Fresnel, sparkle, foam), surf, the sea's rings and waves~~ (written 2026-12-23, unrun).
 5. ~~Grass: fade/thinning, far camera-facing cards, transmission, ground-normal shading~~ (written 2026-12-23, unrun).
 6. ~~Foliage card lighting, leaf transmission, edge-on card fade, alpha-cut shadow casters~~ (written 2026-12-23, unrun).
 7. ~~Traffic signal state~~ (written 2026-12-23, unrun).
-8. Glass: filter model, 3x facade reflectance, the viewer's own glass room/ceiling panels.
+8. ~~Glass: filter model, 2x facade reflectance, the viewer's own glass room/ceiling panels~~ (written 2026-12-23, unrun).
 9. Clouds: history reprojection, per-pixel march offsets/sun cone, cloud types.
 10. Terrain horizon shadows (mountains at sunset).
 11. Sky horizon by direction (ADR-0339).
@@ -370,6 +370,14 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   random points: no difference. The laying of water over its bed, the rings' movement and the renderer's own code are
   not covered by that. Neither this nor bark and rock has been compiled on a Mac yet: no machine was free (run
   51406937890, cancelled).
+- **2026-12-23, far trees and glass (Linux, no Mac):** the last two pieces of the lit surface written blind for Metal.
+  A far tree is one card showing the baked views nearest the camera, in place of the crossed cards, and shadows itself.
+  A pane lets the view through and adds its reflection, where it used to lay its own grey over the view; the viewer's
+  own windows mirror the room; a facade's glass reflects twice its tint. Panes also stop writing their normal, as on
+  Vulkan. Checked as the water was: the Metal and the Vulkan text of both, built as C++, agree at 300,000 random cards
+  and rooms. The turning of the card, the blending of the pane and the renderer's own code are not covered by that.
+  Still different from Vulkan: the traced room in near panes, the sun through tinted glass, and
+  `RT_IMPOSTOR_SELF_SHADOW=0`, which Metal ignores.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

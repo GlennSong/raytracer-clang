@@ -21,6 +21,7 @@
 #include "../temporal_aa.h"      // the jitter, the reprojection, a camera cut (ADR-0661)
 #include "../probe_grid.h"       // buildProbeGrid (ADR-0374)
 #include "../cascade_fit.h"      // computeCascadeFits, sphereInCascade (ADR-0580)
+#include "../glass_look.h"       // glassLook: the panes' mode, the facades' reflectance, the viewer's box
 #include "rt_measure.h"           // RT_RT_MEASURE: what ray tracing would cost (phase 3c)
 #include "rt_scene.h"             // the near scene for rays (ADR-0376)
 
@@ -13727,11 +13728,8 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
     impl->cpuGlobals.ambient[0] = static_cast<float>(lighting.ambientTint.x) * amb;
     impl->cpuGlobals.ambient[1] = static_cast<float>(lighting.ambientTint.y) * amb;
     impl->cpuGlobals.ambient[2] = static_cast<float>(lighting.ambientTint.z) * amb;
-    // facade glass reflectance scale (mesh.frag): 2 by default, RT_GLASS_REFLECT=1 for the old glass. (3 was chosen
-    // when the reflections were the sky's alone; with the probes' and the rays' sharp street in it, Glenn, 2026-11-08:
-    // "a bit overpowering on the buildings that reflect/raytrace them")
-    static const float glassReflect = [] { const char* e = std::getenv("RT_GLASS_REFLECT"); const float v = e ? static_cast<float>(std::atof(e)) : 2.0f; return v > 0.0f ? v : 2.0f; }();
-    impl->cpuGlobals.ambient[3] = glassReflect;
+    const GlassLook glass = glassLook(lighting);
+    impl->cpuGlobals.ambient[3] = glass.facadeReflect;
     // the far trees' self-shadow (mesh.frag impostorSelfShadow): RT_IMPOSTOR_SELF_SHADOW=0 for the A/B (z = 1: off)
     static const bool impSelfOff = [] { const char* e = std::getenv("RT_IMPOSTOR_SELF_SHADOW"); return e && std::string(e) == "0"; }();
     impl->cpuGlobals.terrainHorizon2[2] = impSelfOff ? 1.0f : 0.0f;
@@ -13741,29 +13739,11 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
     // the ground's surface relief (mesh.frag, ADR-0207): RT_TERRAIN_DETAIL=0 for the smooth ground (z = 1: off)
     static const bool terrainDetailOff = [] { const char* e = std::getenv("RT_TERRAIN_DETAIL"); return e && std::string(e) == "0"; }();
     impl->cpuGlobals.terrainNormal2[2] = terrainDetailOff ? 1.0f : 0.0f;
-    {
-        // RT_GLASS=old: the old glass; RT_GLASS=none: panes drawn as nothing (the reference a pane is measured against)
-        static const float glassMode = [] {
-            const char* e = std::getenv("RT_GLASS");
-            return !e ? 1.0f : std::string(e) == "old" ? 0.0f : std::string(e) == "none" ? 2.0f : 1.0f;
-        }();
-        float* A = impl->cpuGlobals.viewerBoxA;
-        float* B = impl->cpuGlobals.viewerBoxB;
-        const Vec3 u = lighting.viewerBoxAxisU;
-        const Real ul = std::sqrt(u.x * u.x + u.z * u.z);
-        const bool box = lighting.viewerBoxValid && ul > 1e-6;
-        A[0] = static_cast<float>(lighting.viewerBoxCentre.x);
-        A[1] = static_cast<float>(lighting.viewerBoxCentre.y);
-        A[2] = static_cast<float>(lighting.viewerBoxCentre.z);
-        A[3] = box ? static_cast<float>(lighting.viewerBoxHalf.x) : 0.0f;
-        B[0] = box ? static_cast<float>(u.x / ul) : 1.0f;
-        B[1] = box ? static_cast<float>(u.z / ul) : 0.0f;
-        B[2] = static_cast<float>(lighting.viewerBoxHalf.z);
-        B[3] = static_cast<float>(lighting.viewerBoxHalf.y);
-        impl->cpuGlobals.glassMode[0] = glassMode;
-        impl->cpuGlobals.glassMode[1] = lighting.viewerCeilingY;   // (0: none)
-        impl->cpuGlobals.glassMode[2] = impl->cpuGlobals.glassMode[3] = 0.0f;
-    }
+    std::copy(std::begin(glass.boxA), std::end(glass.boxA), impl->cpuGlobals.viewerBoxA);
+    std::copy(std::begin(glass.boxB), std::end(glass.boxB), impl->cpuGlobals.viewerBoxB);
+    impl->cpuGlobals.glassMode[0] = glass.mode;
+    impl->cpuGlobals.glassMode[1] = glass.ceilingY;
+    impl->cpuGlobals.glassMode[2] = impl->cpuGlobals.glassMode[3] = 0.0f;
 
     // Procedural sky (ADR-0016) → skybox + analytic IBL. HDR equirect mode is a
     // later refinement, so envMode is always procedural (0) for now.
