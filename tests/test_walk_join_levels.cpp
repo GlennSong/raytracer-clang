@@ -91,8 +91,8 @@ TEST_CASE(level_every_lanes_level_hands_the_sim_its_road_model) {
     const std::set<std::string> roadFileStatesNoLaneLevel = {"light_rail_lab.json"};
     std::set<std::string> notHandedNames;
     for (const std::string& n : notHanded) notHandedNames.insert(n.substr(0, n.find(' ')));
-    CHECK(lanesLevels == 5);
-    CHECK(handed == 4 && withWalks == handed);
+    CHECK(lanesLevels == 6);   // (5 -> 6, 2026-12-22: ci_town_hot, ci_town in a hot climate)
+    CHECK(handed == 5 && withWalks == handed);
     CHECK(notHandedNames == roadFileStatesNoLaneLevel);
     CHECK(walksOf.count("ci_town.json") == 1u && walksOf["ci_town.json"] > 0u);   // (the test city: 730 walks at ADR-0671)
 }
