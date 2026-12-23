@@ -34,6 +34,31 @@ TEST_CASE(script_vm_reports_errors) {
     CHECK(err != "unset");
 }
 
+// A script is parsed once a process and its compiled form run after that (lua_state.h loadScriptChunk): the second run
+// makes the same thing and fails with the same words, the line named.
+TEST_CASE(script_run_again_from_its_compiled_form_is_the_same) {
+    const std::string good = "local n = 0\nfor i = 1, 5 do n = n + i end\nreturn mesh.box({ n, 2, 1 })";
+    const std::string bad = "local t = nil\n\nreturn t.missing";
+    std::size_t vertices[2] = {0, 1};
+    std::string error[2];
+    double wide[2] = {0, 1};
+    for (int run = 0; run < 2; ++run) {
+        ScriptVM vm;
+        openProcgenLibrary(vm);
+        std::shared_ptr<RenderMesh> made;
+        CHECK(runProcgenMesh(vm, good, made, &error[run]));
+        if (made) {
+            vertices[run] = made->vertices.size();
+            for (const Vertex& v : made->vertices) wide[run] = std::max(wide[run], static_cast<double>(v.position.x));
+        }
+        CHECK(!runProcgenMesh(vm, bad, made, &error[run]));
+    }
+    CHECK(vertices[0] == vertices[1]);
+    CHECK_APPROX(wide[0], wide[1], 1e-12);
+    CHECK(error[0] == error[1]);
+    CHECK(error[0].find(":3:") != std::string::npos);
+}
+
 TEST_CASE(script_vm_sandbox_blocks_io_os_require) {
     ScriptVM vm;
     // The procgen sandbox opens no io/os/package, so those globals are nil and a

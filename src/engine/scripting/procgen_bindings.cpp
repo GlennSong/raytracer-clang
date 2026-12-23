@@ -6138,7 +6138,7 @@ void openProcgenLibrary(ScriptVM& vm) {
 // false. The shared preamble of every runProcgen* entry point below.
 static bool runProcgenChunk(lua_State* L, const std::string& code,
                             std::string* error) {
-    if (luaL_loadstring(L, code.c_str()) != LUA_OK ||
+    if (loadScriptChunk(L, code, code) != LUA_OK ||   // (named by its own text, as luaL_loadstring names it)
         lua_pcall(L, 0, 1, 0) != LUA_OK) {
         if (error != nullptr) {
             const char* msg = lua_tostring(L, -1);

@@ -12,7 +12,9 @@
 #include "script_vm.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <map>
 #include <mutex>
 
@@ -20,9 +22,30 @@ namespace engine {
 
 namespace {
 
+// (read again only when the file's size or time has changed: every piece of every wall asks for the same few)
 uint64_t hashOfFile(const std::string& path) {
+    struct Seen { std::filesystem::file_time_type time; std::uintmax_t size = 0; uint64_t hash = 0; };
+    static std::mutex mutex;
+    static std::map<std::string, Seen> seen;
+    std::error_code noTime, noSize;
+    Seen now;
+    now.time = std::filesystem::last_write_time(path, noTime);
+    now.size = std::filesystem::file_size(path, noSize);
+    const bool known = !noTime && !noSize;
+    if (known) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        const std::map<std::string, Seen>::const_iterator it = seen.find(path);
+        if (it != seen.end() && it->second.time == now.time && it->second.size == now.size) return it->second.hash;
+    }
     uint64_t key = bundle::fnv1aStr("model-input");
-    return bundle::fnv1aFile(path, key) ? key : 0;
+    if (!bundle::fnv1aFile(path, key)) return 0;
+    now.hash = key;
+    // (one written in the last moments may be written again within the clock's step: not remembered yet)
+    if (known && std::filesystem::file_time_type::clock::now() - now.time > std::chrono::seconds(2)) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        seen[path] = now;
+    }
+    return key;
 }
 
 // What is being built right now on this thread, outermost first: a model that asks for another adds it to its own

@@ -7477,8 +7477,36 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
         };
         std::vector<std::vector<PartRun>> drop(outParts ? outParts->size() : 0), dropFlat(outFlatParts ? outFlatParts->size() : 0);
         int topped = 0;
+        // The buildings to grow again: a batch of them on the shared pool, then laid in one by one in their own order
+        struct Again { std::size_t ai; BuildingParams np; BuildingMesh full, flat; };
+        constexpr std::size_t kAtOnce = 64;   // (their meshes wait in memory until the batch is laid in)
+        std::vector<Again> again;
+        auto growAgain = [&]() {
+            parallelRows(static_cast<int>(again.size()), [&](int row) {
+                Again& g = again[static_cast<std::size_t>(row)];
+                const Attached& A = attached[g.ai];
+                g.full = growPlanBuilding(A.plan, g.np, A.baseY);
+                if (outFlatParts && !g.full.parts.empty()) g.flat = growPlanBuilding(A.plan, g.np, A.baseY, FacadeDetail::Flat);
+            }, 1);
+            for (const Again& g : again) {
+                if (g.full.parts.empty()) continue;
+                Attached& A = attached[g.ai];
+                LotBuilding fresh;
+                collectUnit(fresh, A.plan, g.np, A.baseY, g.full);
+                out[A.outAt].units[A.unitAt] = std::move(fresh.units.front());
+                for (const PartRun& r : A.runs) drop[r.mi].push_back(r);
+                mergeParts(outParts, g.full);
+                if (outFlatParts) {
+                    for (const PartRun& r : A.flatRuns) dropFlat[r.mi].push_back(r);
+                    mergeParts(outFlatParts, g.flat);
+                }
+                A.bp = g.np;
+                ++topped;
+            }
+            again.clear();
+        };
         for (std::size_t ai = 0; ai < attached.size(); ++ai) {
-            Attached& A = attached[ai];
+            const Attached& A = attached[ai];
             const std::vector<StoreyPlan>& stA = storeysOf(ai);
             BuildingParams np = A.bp;
             bool changed = false;
@@ -7524,21 +7552,10 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 changed = true;
             }
             if (!changed) continue;
-            const BuildingMesh bm = growPlanBuilding(A.plan, np, A.baseY);
-            if (bm.parts.empty()) continue;
-            LotBuilding& b = out[A.outAt];
-            LotBuilding fresh;
-            collectUnit(fresh, A.plan, np, A.baseY, bm);
-            b.units[A.unitAt] = std::move(fresh.units.front());
-            for (const PartRun& r : A.runs) drop[r.mi].push_back(r);
-            mergeParts(outParts, bm);
-            if (outFlatParts) {
-                for (const PartRun& r : A.flatRuns) dropFlat[r.mi].push_back(r);
-                mergeParts(outFlatParts, growPlanBuilding(A.plan, np, A.baseY, FacadeDetail::Flat));
-            }
-            A.bp = np;
-            ++topped;
+            again.push_back({ai, np, {}, {}});
+            if (again.size() >= kAtOnce) growAgain();
         }
+        growAgain();
         // cut the first growths out: the runs are whole appends, so an index outside a run moves down by the
         // vertices cut below it. IN PLACE (#317): what is kept only ever moves down, so the mesh is compacted where it
         // lies -- a new copy beside the old held the island's biggest part mesh (6.6 GiB) twice at the lots peak.
