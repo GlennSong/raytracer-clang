@@ -113,6 +113,12 @@ void splitByLine(const Poly2& poly, const Vec2& p, const Vec2& dir,
 // collapses or self-intersects (a sliver block, dropped by the caller).
 Poly2 inset(const Poly2& poly, Real d);
 
+// THE LARGEST PART OF `box` THAT LIES INSIDE `poly`, `margin` clear of its edge: a box on the same axes (to a
+// twenty-fourth of the box each way). The box itself when all of it does. The bounding box of a ring with a slanted or
+// cut corner reaches past the ring there; this is the box to use when something is going to stand in it. Half extents
+// of zero when no part fits.
+OBB2 boxInside(const Poly2& poly, const OBB2& box, Real margin);
+
 }  // namespace engine
 
 #endif

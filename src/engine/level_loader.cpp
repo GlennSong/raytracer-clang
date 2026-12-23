@@ -7325,8 +7325,25 @@ bool LevelLoader::load(const std::string& path,
                     // (its paths are the road model's walkways now, stated when the lots were read: ADR-0476)
                     for (const engine::LotBuilding::SitSpot& sp : lb.sitSpots)
                         cfg.sitSpots.push_back({sp.at.x, sp.at.y, sp.face.x, sp.face.y, sp.hip, true, {}});
-                    for (const engine::LotBuilding::Area& ar : lb.areas)
-                        cfg.activityAreas.push_back({ar.kind, ar.center.x, ar.center.y, ar.axis.x, ar.axis.y, ar.halfL, ar.halfW});
+                    // (on an open lot, the part of each inside the lot's own outline: a park's lawn is its bounding box, and
+                    // where the lot has a slanted corner that box reaches out over the street -- ci_town's chats stood
+                    // in the road there, and a bus waited behind one for good)
+                    constexpr double kInsideLotLine = 1.0;
+                    for (const engine::LotBuilding::Area& ar : lb.areas) {
+                        engine::OBB2 box;
+                        box.center = ar.center;
+                        box.axis[0] = ar.axis;
+                        box.axis[1] = engine::Vec2(-ar.axis.y, ar.axis.x);
+                        box.half[0] = ar.halfL;
+                        box.half[1] = ar.halfW;
+                        if (lb.pad.size() >= 3) box = engine::boxInside(lb.pad, box, kInsideLotLine);
+                        if (std::getenv("RT_AREAS_DEBUG") && (box.half[0] != ar.halfL || box.half[1] != ar.halfW))
+                            LOG_INFO << "[areas] " << ar.kind << " of " << lb.recipe << " at " << ar.center.x << ' ' << ar.center.y << ", axis "
+                                     << ar.axis.x << ' ' << ar.axis.y << ": half " << ar.halfL << " x " << ar.halfW << " -> " << box.half[0]
+                                     << " x " << box.half[1] << " at " << box.center.x << ' ' << box.center.y;
+                        if (box.half[0] <= 0 || box.half[1] <= 0) continue;
+                        cfg.activityAreas.push_back({ar.kind, box.center.x, box.center.y, ar.axis.x, ar.axis.y, box.half[0], box.half[1]});
+                    }
                     // A PLAYGROUND (an open lot's, the swings and the frames): where the children play (activities.lua
                     // `play`; Glenn, 2026-11-02: "play at parks and playgrounds") -- its box, a metre in off the fence
                     if (lb.recipe == "playground" && lb.plan.size() >= 3) {
