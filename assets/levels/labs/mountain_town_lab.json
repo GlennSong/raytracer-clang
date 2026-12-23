@@ -369,7 +369,7 @@
   "erodeRes": 1024,
   "erodeThermal": 16,
   "forest": {
-   "recipes": 0.5,
+   "recipes": true,
    "cell": 256,
    "coverage": 0.42,
    "far": 7000,

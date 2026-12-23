@@ -638,7 +638,7 @@
     "tiltX": -0.007,
     "warp": 0.2,
     "forest": {
-      "recipes": 0.5,
+      "recipes": true,
       "cell": 256,
       "coverage": 0.42,
       "far": 2500,

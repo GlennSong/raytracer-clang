@@ -34151,8 +34151,13 @@ larger ones. A tree is about 9 thousand triangles close up and about 850 far awa
 
 **Without Lua** a build has no city trees: the recipes are Lua.
 
-**Left alone.** Forest blocks still grow half their near trees with `real_tree.cpp` (`"recipes": 0.5`, Glenn's choice of
-2026-10-20), and parks keep their few grown oaks. Two stylized labs are untouched.
+**The forests too** (Glenn, 2026-12-22: "the forests should be using the new trees"). Forest blocks grew half their near
+trees with `real_tree.cpp` (`"recipes": 0.5`, a mix chosen on 2026-10-20); every one now says `"recipes": true`. Every
+kind the forests use has a recipe, so none falls back. On island_8_nature the old near-black conifers and bare shrubs are
+gone. Graphics card time per frame, one run each: inside the pinewood 60 -> 72 ms, above it 69 -> 73 and 65 -> 67. The
+first load grows 66 tree variants (207 s for the forest that once, then they come from the tree cache).
+
+**Left alone.** Parks keep their few grown oaks, and two stylized labs are untouched.
 
 ## ADR-0790 — What a renderer cannot draw, the engine does not ask of it (Metal, step 0 of the parity work)
 
