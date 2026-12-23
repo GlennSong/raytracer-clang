@@ -1,0 +1,51 @@
+name: Metal frames
+
+# Draws with the Metal backend on a Mac when the Metal code changes, and keeps the pictures (docs/metal-parity-audit.md,
+# Gates). build.yml compiles the same code but never draws with it. The shaders are compiled first: a shader error shows
+# in a minute, not after the build. GitHub's Macs are virtual, with a virtual GPU: a picture here is a check for crashes
+# and blank frames and something to look at, never the device check docs/renderer-parity.md asks for before a tick.
+
+on:
+  push:
+    branches-ignore: [gh-pages]
+    paths:
+      - "shaders/metal/**"
+      - "src/renderer/metal/**"
+      - "tools/metal-frames.sh"
+      - "tools/flat_frame.py"
+      - "tools/check-metal-shaders.sh"
+      - ".github/workflows/metal-frames.yml"
+  workflow_dispatch: {}
+
+jobs:
+  frames:
+    name: macOS — draw prefab_street by day and by night
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Offline-compile the Metal shader library
+        run: bash tools/check-metal-shaders.sh
+
+      - name: Install dependencies
+        run: brew install glfw ninja
+
+      - name: Configure
+        run: cmake -S . -B build-viewer -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build the viewer
+        run: cmake --build build-viewer --target viewer
+
+      - name: Draw
+        run: tools/metal-frames.sh build-viewer/viewer frames assets/levels/tests/prefab_street.json 12 22
+
+      - name: Keep the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: metal-frames
+          path: frames
+          if-no-files-found: ignore
