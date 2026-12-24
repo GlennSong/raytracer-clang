@@ -21,6 +21,7 @@ struct SurfaceGeometry {
     float2 pixel;         // the fragment's place on the screen, for the dithered cuts
     float2 groundXZ;      // FLAG_GRASS: its ground's normal, x and z
     float3 origin;        // where its model stands
+    float wet;            // how wet a person is
 };
 
 // The cuts and the foliage lighting below follow shaders/vulkan/mesh.frag at cc84070.
@@ -90,6 +91,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          constant CameraUniforms& camera,
                          device const LightUniforms& lightData,
                          LampLists lamps,
+                         Rain rain,
                          constant ShadowUniforms& shadowData,
                          constant ProbeUniforms& probeParams,
                          device const GPUReflectionProbe* probes,
@@ -124,6 +126,8 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     const bool uvBlend = (mat.flags & MaterialFlag_UvBlend) != 0u;
     const float blendWeight = clamp(geom.worldTangent.z, 0.0, 1.0);
     const float3 toEye = camera.cameraPosition - geom.worldPosition;
+    if (((mat.flags >> 8) & 0xFFu) == RT_SURFACE_RAIN_SHEET)
+        return rain.sheet(geom.worldPosition, geom.origin, geom.pixel, mat.albedo, mat.opacity);
     if (outsideLodBand(mat.flags, draw.lodBand, length(toEye), geom.pixel)) discard_fragment();
     // Shadow debug view: the sun's shadow factor as grayscale (white = lit,
     // black = shadowed), to inspect the shadow path in isolation.
@@ -265,6 +269,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         tf = 0u;
     }
     float3 normal = normalize(geom.worldNormal);
+    float3 meshNormal = normal;   // (before any relief; the ground's is its normal map's)
     // MATERIAL FEATURES (material_features.metal); the top layer comes after the normal
     float featureHeight = 0.5;
     if (!layered)
@@ -311,7 +316,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
 
     const bool terrain = (mat.flags & MaterialFlag_Terrain) != 0u;
     if (terrain)
-        normal = terrainMapNormal(groundNormalMap, texSampler, ground, geom.worldPosition, length(toEye), normal);
+        meshNormal = normal = terrainMapNormal(groundNormalMap, texSampler, ground, geom.worldPosition, length(toEye), normal);
     if (layered) {
         // THE COVER MAP (ADR-0208): far off, where a triangle is tens of metres wide, the layers' weights per texel
         // instead of per vertex; and the macro map, which shades the ground everywhere it reaches.
@@ -380,9 +385,17 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     featureTopLayer(draw, geom.worldPosition, normal, featureHeight, albedo, rough);
     // Procedural relief for surfaces with no baked normal/roughness map (road,
     // water, terrain). Lives with each material in surface_*.metal.
+    const float3 plainNormal = normal;
     applySurfaceRelief(surfId, geom.worldPosition, meshUV, camera.windTime, sea, normal, rough);
     if (isSea) rough = mix(rough, 0.6, sea.foam);
     if (isRiver) normal = riverNormal(river, geom.worldPosition.xz, normal);
+    // THE RAIN on it (rain.metal): rings on open water, a person's wet clothes, the wet ground and its puddles
+    Rain::Water rainWater = {0.0, 0.0};
+    if (isSea || isRiver) rain.onOpenWater(geom.worldPosition, isSea ? sea.foam : river.foam, normal);
+    rain.onPerson(geom.wet, albedo, rough);
+    if (rain.g.wet.x > 0.0 && !(mat.flags & MaterialFlag_Indoor) && !isSea && !isRiver)
+        rainWater = rain.onGround({surfId, mat.flags, mtl, geom.worldPosition, posDx, posDy, meshNormal, plainNormal, meshUV,
+                                   uvPixel.x}, albedo, rough, normal);
     float3 viewDir = normalize(camera.cameraPosition - geom.worldPosition);
     // FLAG_FRONT_ONLY (128): the back of this surface does not exist.
     if ((mat.flags & MaterialFlag_FrontOnly) && dot(normal, viewDir) < 0.0) discard_fragment();
@@ -393,6 +406,16 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     if (shadowData.debugShadow == 6) {
         GBufferOut dbg;
         dbg.color = float4(albedo, 1.0);
+        dbg.viewNormal = float4(0.5, 0.5, 1.0, 1.0);
+        return dbg;
+    }
+
+    // The rain map: blue where the rain reaches, orange under cover, grey while there is none
+    if (shadowData.debugShadow == 11) {
+        GBufferOut dbg;
+        dbg.color = float4(rain.g.rainMap.x < 0.5 ? float3(0.5)
+                                                  : mix(float3(1.0, 0.45, 0.05), float3(0.1, 0.35, 1.0),
+                                                        rain.rainOpen(geom.worldPosition, meshNormal)), 1.0);
         dbg.viewNormal = float4(0.5, 0.5, 1.0, 1.0);
         return dbg;
     }
@@ -452,6 +475,9 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
 
     float3 reflectDir = reflect(-viewDir, normal);
     float3 f0 = mix(float3(0.04), albedo, mtl);
+    // a film of water reflects 2 % head-on, not a dielectric's 4 %; a puddle, its floor's own sheen under it (ADR-0614)
+    f0 = mix(f0, float3(0.02), rainWater.film * (1.0 - mtl));
+    f0 = mix(f0, float3(rain.g.puddles2.w), rainWater.puddle * (1.0 - mtl));
     // A FACADE'S GLASS reflects like coated curtain-wall glass: its tints are 3-12 %, real office glass 15-40 %. Only the
     // facades' panes are this metallic and this smooth (shape_grammar materialFor); cars, trains and interiors are not.
     if (mtl > 0.85 && rough < 0.1) f0 = clamp(f0 * lightData.glass.z, 0.0, 0.9);
@@ -548,6 +574,12 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             color += lightData.lights[i].color * (lightData.lights[i].intensity * glint * 4.0 * sunV * glintNear);
             break;
         }
+    }
+
+    // A RAINDROP or a splash is lit as a drop is, by what stands behind it, and falls under the open sky only (ADR-0668)
+    if (surfId == RT_SURFACE_RAIN_DROP) {
+        color = rain.rainLight(geom.worldPosition, viewDir, albedo);
+        alpha *= rain.rainOpen(geom.worldPosition, float3(0.0, 1.0, 0.0));
     }
 
     // Aerial-perspective fog (mirrors the offline tracer's Scene::fog): lerp the

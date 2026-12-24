@@ -51,7 +51,7 @@ Vulkan-only work the ledger had no row for, or only touched in passing:
 | Clouds | Weather map places the clouds; cloud shadows on the ground | 0386, 0387 |
 | Ray tracing | Near-scene acceleration structures; reflections; light probes round the camera (GI); room probes; hit shading | 0376, 0627, 0640, 0649 |
 | Glass and rooms | Sun through glass (the glass map); ~~room lights kept inside their room's box and ceiling~~ (2026-12-24) | 0365, 0657, 0658 |
-| Rain | Rain map, wet ground and materials, puddles, drops and sheets, rings and spray, storms, lightning | 0612 to 0619, 0633 to 0635 |
+| Rain | ~~Rain map, wet ground and materials, puddles, drops and sheets, rings and spray~~ (2026-12-24); storms and lightning not looked at on Metal | 0612 to 0619, 0633 to 0635 |
 | Sea | Camera rings and sea map, wind and fetch, colour from the sky, seabed fill, wave height | 0620, 0621, 0630 to 0632 |
 | Crowd | ~~Far walkers on routes; near walkers posed, then skinned, on the GPU~~ (2026-12-24) | 0495, 0528, 0691 |
 | Shadows | Per-cascade instance lists; far-form tree casters | 0580 to 0584 |
@@ -119,10 +119,10 @@ Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's save
    the anti-aliasing and FSR 2: it smooths the picture at full size, and at the three `upscale` presets it builds the
    window's picture from a smaller one. A Mac without it draws at full size with no smoothing. Still to measure: what
    all this does to the 14 ms.
-5. **Compute.** ~~Clustered lights~~ (2026-12-24: 4,096, as on Vulkan), ~~GPU crowd~~ (2026-12-24), ~~occlusion culling~~ (2026-12-23), rain map.
+5. **Compute.** ~~Clustered lights~~ (2026-12-24: 4,096, as on Vulkan), ~~GPU crowd~~ (2026-12-24), ~~occlusion culling~~ (2026-12-23), ~~rain map~~ (2026-12-24).
 6. **Ray tracing.** Metal's acceleration structures, then reflections, lamp shadows, light and room probes. Must be
    optional: M1 and M2 have no ray-tracing hardware.
-7. **The rest.** Rain and storm look, underwater, game UI layer, `mem?`.
+7. **The rest.** ~~Rain~~ (2026-12-24), underwater, game UI layer, `mem?`.
 
 The game UI layer (map tool, in-game text, watch) is small and can go earlier if the Mac is used for play.
 

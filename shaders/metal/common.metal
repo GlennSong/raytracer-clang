@@ -40,6 +40,7 @@ struct FragmentData {
     float3 emission;
     uint textureFlags [[flat]];
     float2 groundXZ [[flat]];   // FLAG_GRASS: the normal of the ground it grows on, x and z
+    float wet [[flat]];         // how wet a person is, 0..1 (ADR-0616)
     // FLAG_IMPOSTOR_VIEWS: the same at every corner, for impostorCard() -- origin the tree's centre, worldTangent its
     // window's half width and half height and its yaw, texcoord its block in the atlas, groundXZ one view's size there
 };

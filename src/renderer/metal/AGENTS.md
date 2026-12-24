@@ -45,7 +45,9 @@ the whole graph in one command buffer:
 2. **Shadow pass** — per cascade (`activeCascadeCount`, ≤ `RT_MAX_CASCADES`),
    depth-only into `shadowMap` (Depth32Float 2D array, 2048²×4). Conservative
    sphere cull per cascade; `shadowInstancedPipeline` + `terrainShadowPipeline`,
-   and `shadowCutPipeline` (the only one with a fragment stage) for leaf cards.
+   and `shadowCutPipeline` (the only one with a fragment stage) for leaf cards. Then, while it rains or the ground is
+   wet, the **rain map** (`rainMap`, 2048² of its own): what stands round the camera seen straight down, by the same two
+   caster loops. Drawn only when due (`rainHere`, from `setLights`); `askRainCover` and `lightTheFarRain` read it.
 3. **Depth prepass** (`drawPrepass`) — the opaque batches and terrain nodes within 350 m: depth, `viewNormalTexture` and
    `motionTexture` (RG16Float, how far each pixel moved since last frame). Then **ambient occlusion**
    (`drawAmbientOcclusion`: GTAO → blur → temporal), which the lit pass reads at texture 18.
@@ -203,6 +205,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `lighting_env.metal` | `envIrradiance`, `envPrefilteredRadiance`, `boxProjectReflection`, `sampleReflectionProbes` |
 | `lighting_brdf.metal` | `distributionGGX`, `visibilitySmithGGX`, `distanceAttenuation`; the lamps that reach a point: `LampLists`, `clusterCellAt`, `shadeLamp`, `roomLightInside`, `roomBounce`; `evaluateLighting` (Cook-Torrance) |
 | `cluster_bin.metal` | Compute: `clusterBin`, which lamps reach which froxel of the view. After `lighting_brdf` (`clusterSliceOf`) |
+| `rain_open.metal` | `rainMapOpen`, and opens `struct Rain`, whose functions `shaders/vulkan/rain.glsl` (loaded next, as it is) and `rain.metal` are |
+| `rain.metal` | The rest of `struct Rain`: `rainOpen` (does the rain reach here), `rainNearLight`, `sheet` (the far rain), `onGround` (wet surfaces and puddles), `onPerson`, `onOpenWater`. Closes it. Then compute: `rainLightKernel`, `rainCover`. After `lighting_brdf` (`clusterCellAt`), before `lighting_surface` |
 | `material_features.metal` | `featureTriplanar`, `featureVariation`, `featureTopLayer` (`DrawUniforms::feature*`), `derivedNormal` (bark blend). Before `lighting_surface` |
 | `impostor_views.metal` | A far tree from its baked views: `impostorCard`, `impostorSample`, `impostorCut`, `impostorSelfShadow`. Before `lighting_surface` |
 | `glass.metal` | `glassPane` (the filter), `glassReflectance`, and what the viewer's own windows mirror: `inViewerBox`, `roomRadiance`, `ceilingPanels`. After `lighting_brdf` |

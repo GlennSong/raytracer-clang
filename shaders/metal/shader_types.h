@@ -92,10 +92,13 @@ enum MaterialFlag : uint32_t {
     MaterialFlag_LampState          = 1u << 27,
     MaterialFlag_Indoor             = 1u << 28,
 };
-// RenderMaterial::Surface: the sea, the layered ground, the rivers and lakes (asserted likewise)
+// RenderMaterial::Surface: the road, the sea, the layered ground, the rivers and lakes, the rain (asserted likewise)
+#define RT_SURFACE_ROAD_MARKINGS 11
 #define RT_SURFACE_WATER 12
 #define RT_SURFACE_TERRAIN_LAYERS 19
 #define RT_SURFACE_RIVER 20
+#define RT_SURFACE_RAIN_DROP 23
+#define RT_SURFACE_RAIN_SHEET 24
 
 struct ModelUniforms {
     simd_float4x4 model;
@@ -352,6 +355,27 @@ struct CloudUniforms {
     simd_float4   typeRange, windOffset;
     simd_float4   typeHeights[4];
     simd_float4   mapRect, shape, flash;
+};
+
+// THE RAIN (rain_open.metal, rain.metal): the rain map's camera, how wet the ground is, and the falling rain's look. The
+// names are Vulkan's globals' (shaders/vulkan/globals_block.glsl, which says what each part means), because rain.glsl
+// reads them by name.
+struct RainUniforms {
+    simd_float4x4 rainVP;
+    simd_float4 rainMap;        // x 1: there is a map (it rains, or the ground is still wet), y mm an hour, z the depth bias
+    simd_float4 wet, wetLook, wetClass;
+    simd_float4 porosity[6], film[6];
+    simd_float4 wetFilm, puddles, puddles2;
+    simd_float4 puddle[6];
+    simd_float4 puddles3, people;
+    simd_float4 rainDrops, rainWind, rainParts;
+    simd_float4 rainLit;        // x 1: the far rain's near light was made this frame (rainLightKernel)
+    simd_float4 rainRings;
+    // ...and what rain.glsl reads of the frame's
+    simd_float4 cameraPosition; // w the exposure already in what the scene passes draw
+    simd_float4 wind1;          // w the wind's clock (s)
+    simd_float4 aoApply;        // yz the picture's size
+    simd_float4 skySunDir, skySunColor;
 };
 
 // Per-frame shadow sampling parameters. The rasterization depth bias is NOT

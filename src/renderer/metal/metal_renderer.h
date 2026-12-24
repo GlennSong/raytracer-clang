@@ -59,6 +59,10 @@ public:
     bool setPresentSync(bool enabled) override;
     bool requestFrameDump(const std::string& path) override;
 
+    bool rainReach(CascadeFit& out) const override;
+    void queryRainCover(const std::vector<RainQuery>& nearestFirst) override;
+    std::vector<RainAnswer> rainCoverAnswers() override;
+
     void beginFrame() override;
     void setCamera(const CameraState& camera) override;
     XrBackend* xrBackend() override;   // visionOS: CompositorServices adapter

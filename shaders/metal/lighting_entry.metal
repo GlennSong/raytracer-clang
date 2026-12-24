@@ -183,6 +183,7 @@ FragmentData instancedVertex(Vertex v, constant CameraUniforms& camera, GPUInsta
     out.emission = inst.emission.xyz;
     out.textureFlags = inst.textureFlags;
     out.groundXZ = groundXZ;
+    out.wet = grass ? 0.0 : saturate(inst.rowData[2]);
     // FLAG_SIGNAL_STATE: a traffic signal's state rides the bottom row (0 none, 1 green, 2 amber, 3 red). The lens of
     // that colour glows; the others are dark glass. The colours are street_kit::emitTrafficSignal's.
     if (inst.flags & MaterialFlag_SignalState) {
@@ -287,6 +288,7 @@ vertex FragmentData vertexCrowd(
     device const GPUClusterLight* lamps [[buffer(12)]],   \
     device const uint* lampCells [[buffer(13)]],          \
     device const uint* lampIndices [[buffer(14)]],        \
+    constant RainUniforms& rainState [[buffer(15)]],      \
     depth2d_array<float> shadowMap [[texture(0)]],        \
     texturecube_array<float> cubemapArray [[texture(1)]], \
     texture2d<float> brdfLUT [[texture(2)]],              \
@@ -304,11 +306,15 @@ vertex FragmentData vertexCrowd(
     texture3d<float> airThrough [[texture(16)]],          \
     texture2d<float> cloudMap [[texture(17)]],            \
     texture2d<float> occlusionMap [[texture(18)]],        \
+    depth2d<float> rainMap [[texture(19)]],               \
+    texture2d<float> rainLight [[texture(20)]],           \
     sampler shadowSampler [[sampler(0)]],                 \
     sampler envSampler [[sampler(1)]],                    \
     sampler texSampler [[sampler(2)]]
 #define LIT_ARGUMENTS                                                                                            \
-    draw, camera, lightData, LampLists{&clusters, lamps, lampCells, lampIndices}, shadowData, probeParams,       \
+    draw, camera, lightData, LampLists{&clusters, lamps, lampCells, lampIndices},                                \
+    Rain{rainState, rainMap, shadowSampler, sampler2D{rainLight}, lightData,                                     \
+         LampLists{&clusters, lamps, lampCells, lampIndices}}, shadowData, probeParams,                          \
     probes, env, ground, groundNormalMap, groundCoverMap, groundMacroMap,                                        \
     shadowMap, cubemapArray, brdfLUT, albedoMap, metalRoughMap, normalMap, aoMap, emissiveMap,   \
     prefilteredEnv, irradianceEnv, airLight, airThrough, cloudMap, occlusionMap, shadowSampler, envSampler, texSampler
@@ -323,7 +329,7 @@ GBufferOut wireLine(constant CameraUniforms& camera) {
 
 SurfaceGeometry geometryOf(VertexOut in) {
     return SurfaceGeometry{in.worldPosition, in.worldNormal, in.worldTangent, in.texcoord, in.vertexColor,
-                           in.position.xy, float2(0.0), in.origin};
+                           in.position.xy, float2(0.0), in.origin, 0.0};
 }
 SurfaceMaterial materialOf(VertexOut in, constant MaterialUniforms& material) {
     // Per-vertex tint (default white) modulates the material albedo — this is
@@ -337,7 +343,7 @@ SurfaceMaterial materialOf(VertexOut in, constant MaterialUniforms& material) {
 }
 SurfaceGeometry geometryOf(FragmentData in) {
     return SurfaceGeometry{in.worldPosition, in.worldNormal, in.worldTangent, in.texcoord, in.vertexColor,
-                           in.position.xy, in.groundXZ, in.origin};
+                           in.position.xy, in.groundXZ, in.origin, in.wet};
 }
 SurfaceMaterial materialOf(FragmentData in) {
     const bool untinted = (in.flags & MaterialFlag_EmissiveVertexTint) != 0u;

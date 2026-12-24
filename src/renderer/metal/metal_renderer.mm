@@ -25,6 +25,7 @@
 #include "../../slot_map.h"
 #include "../../engine/asset_root.h"
 #include "../../engine/xr/xr_backend.h"
+#include "../../engine/components.h"   // DrawClass: what the rain map leaves out
 #include "../cube_faces.h"
 #include "../cloud_march_params.h"    // what the clouds' passes are given: the march, its history, their shadow
 #include "../glass_look.h"    // glassLook: the panes' mode, the facades' reflectance, the viewer's box
@@ -36,6 +37,7 @@
 #include "../temporal_aa.h"   // the jitter, the reprojection, a camera cut, the upscaling presets (ADR-0661, 0664)
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -742,6 +744,9 @@ static_assert(MaterialFlag_Indoor == RenderMaterial::FLAG_INDOOR);
 static_assert(MaterialFlag_UvBlend == RenderMaterial::FLAG_UV_BLEND);
 static_assert(MaterialFlag_ImpostorViews == RenderMaterial::FLAG_IMPOSTOR_VIEWS);
 static_assert(MaterialFlag_Terrain == RenderMaterial::FLAG_TERRAIN);
+static_assert(RT_SURFACE_ROAD_MARKINGS == static_cast<uint32_t>(RenderMaterial::Surface::RoadMarkings));
+static_assert(RT_SURFACE_RAIN_DROP == static_cast<uint32_t>(RenderMaterial::Surface::RainDrop));
+static_assert(RT_SURFACE_RAIN_SHEET == static_cast<uint32_t>(RenderMaterial::Surface::RainSheet));
 static_assert(RT_SURFACE_WATER == static_cast<uint32_t>(RenderMaterial::Surface::Water));
 static_assert(RT_SURFACE_TERRAIN_LAYERS == static_cast<uint32_t>(RenderMaterial::Surface::TerrainLayers));
 static_assert(RT_SURFACE_RIVER == static_cast<uint32_t>(RenderMaterial::Surface::River));
@@ -993,6 +998,38 @@ struct MetalRenderer::Impl {
         [encoder setFragmentBuffer:made ? clusterLightRing[lightRingIndex] : lightBufferCurrent() offset:0 atIndex:12];
         [encoder setFragmentBuffer:made ? clusterCells[frameIndex] : lightBufferCurrent() offset:0 atIndex:13];
         [encoder setFragmentBuffer:made ? clusterIndices[frameIndex] : lightBufferCurrent() offset:0 atIndex:14];
+    }
+
+    // THE RAIN (shaders/metal/rain.metal; ADR-0612 to 0619, 0633, 0634, 0668). The rain map is the depth of what stands
+    // round the camera seen straight down, kept while it rains there or the ground is still wet.
+    static constexpr int RAIN_MAP_SIZE = 2048;
+    id<MTLTexture> rainMap;                 // (one texel until it first rains)
+    id<MTLTexture> rainLightTexture;        // the far rain's near light: an eighth of the picture each way, a ring each
+    id<MTLComputePipelineState> rainLightPipeline, rainCoverPipeline;
+    RainUniforms rain = {};
+    CascadeFit rainFit;
+    Vec3 rainCentre;
+    bool rainRedraw = false;                // the map is due this frame
+    std::chrono::steady_clock::time_point rainDrawnAt;
+    std::vector<Renderer::RainQuery> rainAsked;
+    struct RainAnswers {                    // (filled as each frame's GPU work ends, on Metal's own thread)
+        std::mutex lock;
+        std::vector<Renderer::RainAnswer> ready;
+    };
+    std::shared_ptr<RainAnswers> rainAnswers = std::make_shared<RainAnswers>();
+    bool raining() const { return rain.rainMap.x > 0.5f; }
+    void createRain(id<MTLLibrary> library);
+    id<MTLTexture> depthPicture(int size);
+    void rainHere(const Renderer& weather);
+    void lightTheFarRain();
+    void askRainCover();
+    RainUniforms rainAsSeen() const;
+    // Every lit encoder binds it, wet or dry: the lit fragment stages name its slots.
+    void bindRain(id<MTLRenderCommandEncoder> encoder, bool use) {
+        const RainUniforms u = use ? rainAsSeen() : RainUniforms{};
+        [encoder setFragmentBytes:&u length:sizeof(u) atIndex:15];
+        [encoder setFragmentTexture:rainMap atIndex:19];
+        [encoder setFragmentTexture:(rainLightTexture ?: defaultWhiteTexture) atIndex:20];
     }
 
     // Skybox
@@ -1307,6 +1344,12 @@ struct MetalRenderer::Impl {
         float rowData[3];         // an instance's own data (toSimdModel, above)
         uint32_t lastModel = 0;   // 1 + where it stood last frame, in lastModels; 0: it has not moved
         bool inPrepass = false;
+        uint8_t drawClass = 0;    // what it is (engine/components.h DrawClass): the rain map's choice
+
+        bool movesOrIsPaint() const {
+            return drawClass == static_cast<uint8_t>(DrawClass::GroundPaint) ||
+                   drawClass == static_cast<uint8_t>(DrawClass::SimBody) || drawClass == static_cast<uint8_t>(DrawClass::Effect);
+        }
 
         GPUInstanceData instance() const {
             GPUInstanceData inst = {};
@@ -1337,7 +1380,8 @@ struct MetalRenderer::Impl {
         }
     };
 
-    void queue(MeshHandle handle, const Mat4& transform, const Mat4* lastTransform, const RenderMaterial& material);
+    void queue(MeshHandle handle, const Mat4& transform, const Mat4* lastTransform, const RenderMaterial& material,
+               uint8_t drawClass);
 
     // THE FRAME'S OPAQUE BATCHES, made once (layOutOpaque) and drawn by each pass that wants them: their instances stand
     // in the instance ring from its start, and every pass reads the same ones.
@@ -1544,6 +1588,9 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/lighting_env.metal",     // IBL sampling + reflection probes
         @"shaders/metal/lighting_brdf.metal",    // GGX terms, the lamps' lists + evaluateLighting
         @"shaders/metal/cluster_bin.metal",      // ...and the lists made (needs its clusterSliceOf)
+        @"shaders/metal/rain_open.metal",        // the rain: opens a struct whose functions rain.glsl's become
+        @"shaders/vulkan/rain.glsl",             // ...streaks, veil, rings, the light on a drop
+        @"shaders/metal/rain.metal",             // ...the rain map read, wet ground, puddles; closes it
         @"shaders/metal/material_features.metal",// triplanar, variation, top layer, bark blend
         @"shaders/metal/impostor_views.metal",   // far trees from their baked views
         @"shaders/metal/glass.metal",            // panes (after lighting_brdf: distanceAttenuation)
@@ -1857,6 +1904,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     impl->createOcclusion(library);
     impl->createClusters(library);
     impl->createCrowd(library);
+    impl->createRain(library);
 
     // Volumetric cloud pipelines (cinematic-sky phase): the half-res march and
     // its full-res composite onto the HDR scene. The composite blends
@@ -3636,6 +3684,169 @@ bool MetalRenderer::measuredSceneHighlight(float& log2Units) const {
     return impl->metered->valid;
 }
 
+// --- The rain (shaders/metal/rain.metal) ---
+
+void MetalRenderer::Impl::createRain(id<MTLLibrary> library) {
+    const auto kernel = [&](NSString* name) -> id<MTLComputePipelineState> {
+        NSError* why = nil;
+        id<MTLFunction> f = [library newFunctionWithName:name];
+        id<MTLComputePipelineState> made = f ? [device newComputePipelineStateWithFunction:f error:&why] : nil;
+        if (!made) NSLog(@"Rain pipeline error (%@): %@", name, why);
+        return made;
+    };
+    rainLightPipeline = kernel(@"rainLightKernel");
+    rainCoverPipeline = kernel(@"rainCover");
+    rainMap = depthPicture(1);
+}
+
+id<MTLTexture> MetalRenderer::Impl::depthPicture(int size) {
+    MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                                width:static_cast<NSUInteger>(size)
+                                                                               height:static_cast<NSUInteger>(size)
+                                                                            mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    d.storageMode = MTLStorageModePrivate;
+    return [device newTextureWithDescriptor:d];
+}
+
+// The weather where the camera is, and whether the rain map is due. As VulkanRenderer::setLights has it.
+void MetalRenderer::Impl::rainHere(const Renderer& w) {
+    const bool was = raining();
+    const bool on = w.rainAtCamera > 0.0f || w.wetAtCamera > 0.0f;   // (kept while the ground dries)
+    const Renderer::WetLook& look = w.wetLook;
+    const simd_float4x4 vp = rain.rainVP;
+    rain = {};
+    rain.rainVP = vp;
+    rainRedraw = false;
+    if (!on) return;
+    rain.rainMap = {1.0f, w.rainAtCamera, static_cast<float>(0.3 / (kRainMapAbove + kRainMapBelow)), 0.0f};
+    rain.wet = {std::clamp(w.wetAtCamera, 0.0f, 1.0f), look.darken, look.soakedAt, look.filmFrom};
+    rain.wetLook = {look.filmRoughness, look.wallFilm, look.porousSmooth, look.grass};
+    rain.wetClass = {look.metal, look.glass, look.paint, look.foliage};
+    static_assert(sizeof(rain.porosity) == sizeof(look.porosity) && sizeof(rain.film) == sizeof(look.film) &&
+                  sizeof(rain.puddle) == sizeof(look.puddle));
+    std::memcpy(rain.porosity, look.porosity, sizeof(look.porosity));
+    std::memcpy(rain.film, look.film, sizeof(look.film));
+    std::memcpy(rain.puddle, look.puddle, sizeof(look.puddle));
+    rain.wetFilm = {look.filmGrass, look.filmFoliage, look.porousFilmRoughness, look.porousRelief};
+    rain.puddles = {look.puddleStart, look.puddleCover, 1.0f / std::max(0.1f, look.puddleDipM), look.puddleGutter};
+    rain.puddles2 = {look.puddleDarken, look.ripple, look.rippleM, look.puddleReflect};
+    rain.puddles3 = {look.puddleEdge, look.puddleRim, 0.0f, 0.0f};
+    rain.people = {look.clothes, look.clothesFilmRoughness, 0.0f, 0.0f};
+    std::memcpy(&rain.rainDrops, w.rainDrops, sizeof(rain.rainDrops));
+    std::memcpy(&rain.rainWind, w.rainWind, sizeof(rain.rainWind));
+    std::memcpy(&rain.rainParts, w.rainParts, sizeof(rain.rainParts));
+    std::memcpy(&rain.rainRings, w.rainRings, sizeof(rain.rainRings));
+    rain.rainParts.z = std::clamp(w.puddleAtCamera, 0.0f, 1.0f);
+
+    // Its box moves in steps, so nothing in it shimmers between; and it is drawn again every 2 s for what streams in or
+    // out round a still camera.
+    if (rainMap.width == 1) rainMap = depthPicture(RAIN_MAP_SIZE);
+    Vec3 centre;
+    const CascadeFit fit = computeRainFit(currentCameraPos, kRainMapRadius, kRainMapStep, kRainMapAbove, kRainMapBelow, &centre,
+                                          RAIN_MAP_SIZE);
+    const auto now = std::chrono::steady_clock::now();
+    if (was && now - rainDrawnAt <= std::chrono::seconds(2) && (centre - rainCentre).length() <= 1e-6) return;
+    rainDrawnAt = now;
+    rainFit = fit;
+    rainCentre = centre;
+    rain.rainVP = toSimd(fit.viewProj);
+    rainRedraw = true;
+}
+
+// ...and what the shaders read of this frame's camera and sun beside it
+RainUniforms MetalRenderer::Impl::rainAsSeen() const {
+    RainUniforms u = rain;
+    u.cameraPosition = simd_make_float4(cameraUniforms.cameraPosition, lightUniforms.preExposure);
+    u.wind1 = {0.0f, 0.0f, 0.0f, cameraUniforms.windTime};
+    u.aoApply = {0.0f, cameraUniforms.screenSize.x, cameraUniforms.screenSize.y, 0.0f};
+    u.skySunDir = simd_make_float4(lightUniforms.skySunDir, lightUniforms.skySunIntensity);
+    u.skySunColor = simd_make_float4(lightUniforms.skySunColor, 0.0f);
+    return u;
+}
+
+// The far rain's near light, a small picture a ring (rainLightKernel). Not for a headset: its two views would share it.
+void MetalRenderer::Impl::lightTheFarRain() {
+    static const bool off = [] { const char* v = std::getenv("RT_RAIN_LIGHT_PASS"); return v && std::string(v) == "0"; }();
+    if (off || !rainLightPipeline || !raining() || rain.rainMap.y <= 0.0f || rain.rainDrops.w <= 0.0f || clusterUniforms.on == 0)
+        return;
+    const NSUInteger across = 4 * std::max(1, (framebufferWidth + 7) / 8), down = std::max(1, (framebufferHeight + 7) / 8);
+    if (!rainLightTexture || rainLightTexture.width != across || rainLightTexture.height != down) {
+        MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                     width:across height:down mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        d.storageMode = MTLStorageModePrivate;
+        rainLightTexture = [device newTextureWithDescriptor:d];
+    }
+    rain.rainLit.x = 1.0f;
+    const RainUniforms u = rainAsSeen();
+    id<MTLComputeCommandEncoder> enc = computePass("rain light");
+    [enc setComputePipelineState:rainLightPipeline];
+    [enc setBytes:&u length:sizeof(u) atIndex:0];
+    [enc setBuffer:lightBufferCurrent() offset:0 atIndex:1];
+    [enc setBytes:&clusterUniforms length:sizeof(clusterUniforms) atIndex:2];
+    [enc setBuffer:clusterLightRing[lightRingIndex] offset:0 atIndex:3];
+    [enc setBuffer:clusterCells[frameIndex] offset:0 atIndex:4];
+    [enc setBuffer:clusterIndices[frameIndex] offset:0 atIndex:5];
+    [enc setBytes:&cameraUniforms.invViewProjection length:sizeof(simd_float4x4) atIndex:6];
+    [enc setTexture:rainMap atIndex:0];
+    [enc setTexture:defaultWhiteTexture atIndex:1];
+    [enc setTexture:rainLightTexture atIndex:2];
+    [enc setSamplerState:shadowSampler atIndex:0];
+    const MTLSize group = MTLSizeMake(8, 8, 1);
+    [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(across, down, 1), group) threadsPerThreadgroup:group];
+    [enc endEncoding];
+}
+
+// Ask the rain map who is under cover (queryRainCover); the answers come back when the GPU has done this frame.
+void MetalRenderer::Impl::askRainCover() {
+    std::vector<Renderer::RainQuery> asked;
+    asked.swap(rainAsked);
+    if (!raining() || asked.empty() || !rainCoverPipeline) return;
+    static_assert(sizeof(Renderer::RainQuery) == 16 && sizeof(Renderer::RainQuery) * Renderer::kRainQueriesMax <= 4096,
+                  "rain.metal's RainQueryPoint, few enough to go with the commands");
+    id<MTLBuffer> open = [device newBufferWithLength:asked.size() * sizeof(float) options:MTLResourceStorageModeShared];
+    id<MTLComputeCommandEncoder> enc = computePass("rain cover");
+    [enc setComputePipelineState:rainCoverPipeline];
+    [enc setBytes:asked.data() length:asked.size() * sizeof(Renderer::RainQuery) atIndex:0];
+    [enc setBuffer:open offset:0 atIndex:1];
+    [enc setBytes:&rain length:sizeof(rain) atIndex:2];
+    [enc setTexture:rainMap atIndex:0];
+    [enc setSamplerState:shadowSampler atIndex:0];
+    [enc dispatchThreads:MTLSizeMake(asked.size(), 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    [enc endEncoding];
+    std::shared_ptr<RainAnswers> to = rainAnswers;
+    [currentCommandBuffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.status != MTLCommandBufferStatusCompleted) return;
+        const float* share = static_cast<const float*>([open contents]);
+        std::lock_guard<std::mutex> hold(to->lock);
+        std::vector<Renderer::RainAnswer>& ready = to->ready;
+        for (size_t k = 0; k < asked.size(); ++k)
+            ready.push_back(Renderer::RainAnswer{asked[k].x, asked[k].y, asked[k].z, asked[k].id, share[k]});
+        const size_t most = 4u * Renderer::kRainQueriesMax;   // (nobody reading: keep the newest)
+        if (ready.size() > most) ready.erase(ready.begin(), ready.end() - static_cast<std::ptrdiff_t>(most));
+    }];
+}
+
+bool MetalRenderer::rainReach(CascadeFit& out) const {
+    if (!impl->rainRedraw) return false;   // (only on a frame the map is drawn)
+    out = impl->rainFit;
+    out.own = true;
+    return true;
+}
+
+void MetalRenderer::queryRainCover(const std::vector<RainQuery>& nearestFirst) {
+    const size_t n = std::min(nearestFirst.size(), static_cast<size_t>(kRainQueriesMax));
+    impl->rainAsked.assign(nearestFirst.begin(), nearestFirst.begin() + static_cast<std::ptrdiff_t>(n));
+}
+
+std::vector<Renderer::RainAnswer> MetalRenderer::rainCoverAnswers() {
+    std::vector<RainAnswer> out;
+    std::lock_guard<std::mutex> hold(impl->rainAnswers->lock);
+    out.swap(impl->rainAnswers->ready);
+    return out;
+}
+
 // --- Clustered lights (shaders/metal/cluster_bin.metal) ---
 
 void MetalRenderer::Impl::createClusters(id<MTLLibrary> library) {
@@ -4768,6 +4979,7 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
     }
 
     lu.lightCount = idx;
+    impl->rainHere(*this);
     // The scene passes draw with the exposure already in, and the composite applies what is left of it: none (ADR-0366)
     lu.preExposure = preExposureOn() ? lighting.exposure : 1.0f;
     lu.exposure = preExposureOn() ? 1.0f : lighting.exposure;
@@ -5077,6 +5289,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                 [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:18];   // (nor any occlusion of the scene's)
                 impl->bindGroundMaps(enc);
                 impl->bindLampLists(enc, false);
+                impl->bindRain(enc, false);
 
                 // Draw skybox (HDR equirect or procedural — see ADR-0016). Baking
                 // it into the cube faces is what makes IBL track the environment.
@@ -5205,31 +5418,32 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
 }
 
 void MetalRenderer::drawMesh(MeshHandle handle, const Mat4& transform, const RenderMaterial& material) {
-    impl->queue(handle, transform, nullptr, material);
+    impl->queue(handle, transform, nullptr, material, drawClassHint);
 }
 
 // (each row with its data, which the default would drop: a blade's rank and its ground, a signal's state)
 void MetalRenderer::drawMeshInstanced(MeshHandle handle, const std::vector<Mat4>& transforms,
                                       const RenderMaterial& material) {
-    for (const Mat4& m : transforms) impl->queue(handle, m, nullptr, material);
+    for (const Mat4& m : transforms) impl->queue(handle, m, nullptr, material, drawClassHint);
 }
 
 // A MOVING DRAW (ADR-0662): where it stood last frame goes with it, for the prepass's motion.
 void MetalRenderer::drawMeshMoving(MeshHandle handle, const Mat4& transform, const Mat4& prevTransform,
                                    const RenderMaterial& material) {
-    impl->queue(handle, transform, &prevTransform, material);
+    impl->queue(handle, transform, &prevTransform, material, drawClassHint);
 }
 
 void MetalRenderer::drawMeshInstancedMoving(MeshHandle handle, const std::vector<Mat4>& transforms,
                                             const std::vector<Mat4>& prevTransforms, const RenderMaterial& material) {
     const bool paired = prevTransforms.size() == transforms.size();
     for (size_t i = 0; i < transforms.size(); ++i)
-        impl->queue(handle, transforms[i], paired ? &prevTransforms[i] : nullptr, material);
+        impl->queue(handle, transforms[i], paired ? &prevTransforms[i] : nullptr, material, drawClassHint);
 }
 
 void MetalRenderer::Impl::queue(MeshHandle handle, const Mat4& transform, const Mat4* lastTransform,
-                                const RenderMaterial& material) {
+                                const RenderMaterial& material, uint8_t drawClass) {
     DrawCall dc;
+    dc.drawClass = drawClass;
     dc.meshHandle = handle;
     dc.transform = transform;
     for (int k = 0; k < 3; ++k) {   // (an instance's data out of the matrix, which would take it for a perspective)
@@ -5545,21 +5759,188 @@ void MetalRenderer::endFrame() {
         static_cast<float>(wireframeColor.x), static_cast<float>(wireframeColor.y),
         static_cast<float>(wireframeColor.z), wireframe == 1 ? 1.0f : 0.0f);
 
-    // --- Shadow pass: one depth-array slice per cascade ---
-    if (impl->shadowEnabled && impl->shadowPipeline) {
-        // Batch identical-mesh casters into instanced shadow draws. The color
-        // pass already instances the forest; the shadow pass used to redraw each
-        // instance individually per cascade (the draw-call explosion). Sort once
-        // by batch so runs are contiguous — the color pass re-sorts by distance
-        // later, so this doesn't disturb it. Shadow casters use a dedicated
-        // instance buffer (the color pass's is filled afterward; sharing would
-        // alias, since both are read at GPU-execution time, after all CPU writes).
+    // --- What casts: into the shadow map, one depth-array slice per cascade, and into the rain map ---
+    const bool casting = impl->shadowEnabled && impl->shadowPipeline;
+    // Batch identical-mesh casters into instanced shadow draws. The color
+    // pass already instances the forest; the shadow pass used to redraw each
+    // instance individually per cascade (the draw-call explosion). Sort once
+    // by batch so runs are contiguous — the color pass re-sorts by distance
+    // later, so this doesn't disturb it. Shadow casters use a dedicated
+    // instance buffer (the color pass's is filled afterward; sharing would
+    // alias, since both are read at GPU-execution time, after all CPU writes).
+    if (casting || impl->rainRedraw)
         std::stable_sort(impl->opaqueDrawCalls.begin(), impl->opaqueDrawCalls.end(), Impl::DrawCall::byBatch);
-        id<MTLBuffer> shadowInstBuffer = impl->shadowInstanceBuffers[impl->frameIndex];
-        GPUInstanceData* shadowInstBuf =
-            static_cast<GPUInstanceData*>([shadowInstBuffer contents]);
-        uint32_t shadowInstOffset = 0;  // accumulates across all cascades
+    id<MTLBuffer> shadowInstBuffer = impl->shadowInstanceBuffers[impl->frameIndex];
+    GPUInstanceData* shadowInstBuf =
+        static_cast<GPUInstanceData*>([shadowInstBuffer contents]);
+    uint32_t shadowInstOffset = 0;  // accumulates across all cascades
 
+        // A/B gate. Changing caster selection can silently DELETE shadows,
+        // and "it looks fine" is not a check without the other image to
+        // compare against. RT_OLD_SHADOW_CULL=1 restores the sphere test so
+        // both can be captured from one build.
+        static const bool oldCull = std::getenv("RT_OLD_SHADOW_CULL") != nullptr;
+    // The solid things and leaf cards into a depth map seen through `cascadeVPm`: cascade `c`, or the rain map (RAIN_MAP)
+    constexpr int RAIN_MAP = -1;
+    auto drawCasters = [&](id<MTLRenderCommandEncoder> shadowEncoder, const CameraUniforms& cascadeCam,
+                           const Mat4& cascadeVPm, int c, const std::vector<Impl::DrawCall>& calls) {
+        const bool rainMap = c == RAIN_MAP;
+        // Caster cull: the cascade's own ortho box, extended toward the
+        // light (see aabbCastsIntoCascade). Was a sphere of twice the
+        // cascade radius — ~4x the footprint, three cascades over.
+
+        // One instanced draw per mesh: compact the run's casters that pass
+        // the cascade cull into a contiguous instance range, then draw them
+        // in a single call. Single-mesh casters (props, hero objects) go
+        // through the same path with instanceCount 1 — the instanced shadow
+        // shader reads instances[0].model, so no separate non-instanced path
+        // is needed. Falls back to nothing only if the instanced pipeline is
+        // absent (creation logged a failure at init).
+        if (impl->shadowInstancedPipeline) {
+            for (size_t bi = 0; bi < calls.size(); ) {
+                MeshHandle batchMesh = calls[bi].meshHandle;
+                size_t batchStart = bi;
+                while (bi < calls.size() &&
+                       calls[bi].batchesWith(calls[batchStart]))
+                    bi++;
+
+                const GPUMesh* mesh = impl->meshes.get(batchMesh);
+                if (!mesh) continue;
+                BoundingSphere b = getMeshBounds(batchMesh);
+
+                const Impl::DrawCall& batch = calls[batchStart];
+                const uint32_t batchFlags = batch.material.flags;
+                const id<MTLTexture>* leafMask = impl->textures.get(batch.material.albedoMap);
+                const bool leafCut = (batchFlags & RenderMaterial::FLAG_ALPHA_TEST) && leafMask &&
+                                     impl->shadowCutPipeline;
+                // The LOD band it casts in; a far form in the widest cascade stands for both, from the camera out.
+                simd_float4 band = batch.draw.lodBand;
+                if (!rainMap && !RenderMaterial::fadesInInCascade(batchFlags, c, impl->activeCascadeCount))
+                    band.x = band.y = 0.0f;
+
+                uint32_t runStart = shadowInstOffset;
+                uint32_t runCount = 0;
+                for (size_t j = batchStart; j < bi; j++) {
+                    if (shadowInstOffset >= impl->shadowMaxInstances) {
+                        stats.shadowOverflow++;  // caster DROPPED this frame
+                        continue;
+                    }
+                    // (the rain falls on what stands still: not a body moving through, ground paint or an effect)
+                    if (rainMap ? calls[j].movesOrIsPaint() : calls[j].material.noShadow) continue;
+                    // Debug gizmos, ground cover and sprites never cast, nor a far tree's camera-turned
+                    // card (its shadow-only crossed cards cast for it).
+                    const uint32_t flags = calls[j].material.flags;
+                    if (flags & (RenderMaterial::FLAG_OVERLAY | RenderMaterial::FLAG_GRASS |
+                                 RenderMaterial::FLAG_IMPOSTOR_VIEWS | RenderMaterial::FLAG_ALPHA_FROM_MAP)) continue;
+                    // A near tree leaves the widest cascade to its far form (ADR-0584).
+                    if (!rainMap && !RenderMaterial::castsInCascade(flags, c, impl->activeCascadeCount)) continue;
+                    const Mat4& m = calls[j].transform;
+                    // A solid thing casts whole or not at all, by its origin: a hard cut at the middle of each
+                    // band edge, so two tiers never both cast (mesh_shadow.vert). Leaf cards are cut per pixel.
+                    if (!leafCut) {
+                        const Vec3 origin(m.m[0][3], m.m[1][3], m.m[2][3]);
+                        const float d = static_cast<float>((origin - impl->currentCameraPos).length());
+                        if ((band.y > band.x && d < 0.5f * (band.x + band.y)) ||
+                            (band.w > band.z && d >= 0.5f * (band.z + band.w))) continue;
+                    }
+                    if (oldCull && !rainMap) {
+                        const Vec3 cc = impl->cascadeCenter[c];
+                        const Real cullR = impl->cascadeRadius[c] * 2.0;
+                        Vec3 wc = m.transformPoint(b.center);
+                        Real maxScale = std::max(
+                            {Vec3(m.m[0][0], m.m[1][0], m.m[2][0]).length(),
+                             Vec3(m.m[0][1], m.m[1][1], m.m[2][1]).length(),
+                             Vec3(m.m[0][2], m.m[1][2], m.m[2][2]).length()});
+                        if ((wc - cc).length() > cullR + b.radius * maxScale)
+                            continue;
+                    } else {
+                        Vec3 wMin, wMax;
+                        worldAABB(m, b.boxMin, b.boxMax, wMin, wMax);
+                        if (!aabbCastsIntoCascade(cascadeVPm, wMin, wMax))
+                            continue;
+                    }
+                    stats.shadowCasters++;
+                    shadowInstBuf[shadowInstOffset].model = toSimdModel(m);
+                    shadowInstOffset++;
+                    runCount++;
+                }
+                if (runCount == 0) continue;
+
+                if (leafCut) {
+                    ShadowCutUniforms cu = {};
+                    cu.cameraPosition = simd_make_float4(toSimd3(impl->currentCameraPos), 0.0f);
+                    cu.lodBand = band;
+                    [shadowEncoder setFragmentBytes:&cu length:sizeof(cu) atIndex:0];
+                    [shadowEncoder setFragmentTexture:*leafMask atIndex:3];
+                    [shadowEncoder setFragmentSamplerState:impl->linearWrapSampler atIndex:2];
+                }
+                // (a leaf card has no inside: either face shades)
+                [shadowEncoder setCullMode:(leafCut || rainMap ? MTLCullModeNone : MTLCullModeBack)];
+                [shadowEncoder setRenderPipelineState:(leafCut ? impl->shadowCutPipeline
+                                                               : impl->shadowInstancedPipeline)];
+                [shadowEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
+                [shadowEncoder setVertexBytes:&cascadeCam
+                                       length:sizeof(CameraUniforms) atIndex:1];
+                [shadowEncoder setVertexBuffer:shadowInstBuffer
+                                        offset:runStart * sizeof(GPUInstanceData)
+                                       atIndex:2];
+                [shadowEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                          indexCount:mesh->indexCount
+                                           indexType:MTLIndexTypeUInt32
+                                         indexBuffer:mesh->indexBuffer
+                                   indexBufferOffset:0
+                                       instanceCount:runCount];
+            }
+        }
+    };
+    auto drawTerrainCasters = [&](id<MTLRenderCommandEncoder> shadowEncoder, const CameraUniforms& cascadeCam,
+                                  const Mat4& cascadeVPm, int c) {
+        const bool rainMap = c == RAIN_MAP;
+        // CDLOD terrain casters (ADR-0036): render the selected nodes into the
+        // cascade so ridges shadow their own far slopes (and the map isn't empty
+        // in terrain-only scenes). The morphing caster pipeline applies the SAME
+        // vertex morph as the receiver (by the real camera distance, passed in
+        // cascadeCam.cameraPosition), so caster and surface line up — otherwise
+        // lit, sun-facing slopes self-shadow. Nodes are world-space. Same cull.
+        if (impl->terrainShadowPipeline) {
+            CameraUniforms terrainCascadeCam = cascadeCam;
+            terrainCascadeCam.cameraPosition = toSimd3(impl->currentCameraPos);
+            [shadowEncoder setCullMode:(rainMap ? MTLCullModeNone : MTLCullModeBack)];
+            [shadowEncoder setRenderPipelineState:impl->terrainShadowPipeline];
+            for (const auto& tdc : impl->terrainDrawCalls) {
+                const GPUMesh* mesh = impl->meshes.get(tdc.meshHandle);
+                if (!mesh) continue;
+                BoundingSphere b = getMeshBounds(tdc.meshHandle);
+                // A COARSE CDLOD NODE'S SPHERE RADIUS IS HUNDREDS TO
+                // THOUSANDS OF METRES, so the old `dist > cullR + b.radius`
+                // test could never be true for it: the entire visible
+                // terrain cut was redrawn into every cascade, one draw per
+                // node, every frame. The node's AABB against the cascade
+                // box actually discriminates (terrain nodes are world-space
+                // already, so there is no transform to apply).
+                if (oldCull && !rainMap) {
+                    if ((b.center - impl->cascadeCenter[c]).length() > impl->cascadeRadius[c] * 2.0 + b.radius) continue;
+                } else if (!aabbCastsIntoCascade(cascadeVPm, b.boxMin, b.boxMax)) {
+                    continue;
+                }
+                stats.shadowTerrainNodes++;
+
+                const TerrainUniforms tu = terrainUniformsOf(tdc.material, tdc.morphStart, tdc.morphEnd);
+                [shadowEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
+                [shadowEncoder setVertexBytes:&terrainCascadeCam
+                                       length:sizeof(CameraUniforms) atIndex:1];
+                [shadowEncoder setVertexBytes:&tu
+                                       length:sizeof(TerrainUniforms) atIndex:2];
+                [shadowEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                          indexCount:mesh->indexCount
+                                           indexType:MTLIndexTypeUInt32
+                                         indexBuffer:mesh->indexBuffer
+                                   indexBufferOffset:0];
+            }
+        }
+    };
+
+    if (casting) {
         for (int c = 0; c < impl->activeCascadeCount; c++) {
             MTLRenderPassDescriptor* shadowPassDesc = [MTLRenderPassDescriptor renderPassDescriptor];
             shadowPassDesc.depthAttachment.texture = impl->shadowMap;
@@ -5579,119 +5960,7 @@ void MetalRenderer::endFrame() {
             CameraUniforms cascadeCam = {};
             cascadeCam.viewProjection = impl->cascadeVP[c];
 
-            // Caster cull: the cascade's own ortho box, extended toward the
-            // light (see aabbCastsIntoCascade). Was a sphere of twice the
-            // cascade radius — ~4x the footprint, three cascades over.
-            const Mat4& cascadeVPm = impl->cascadeVPMat[c];
-            // A/B gate. Changing caster selection can silently DELETE shadows,
-            // and "it looks fine" is not a check without the other image to
-            // compare against. RT_OLD_SHADOW_CULL=1 restores the sphere test so
-            // both can be captured from one build.
-            static const bool oldCull = std::getenv("RT_OLD_SHADOW_CULL") != nullptr;
-            const Vec3 cc = impl->cascadeCenter[c];
-            const Real cullR = impl->cascadeRadius[c] * 2.0;
-
-            // One instanced draw per mesh: compact the run's casters that pass
-            // the cascade cull into a contiguous instance range, then draw them
-            // in a single call. Single-mesh casters (props, hero objects) go
-            // through the same path with instanceCount 1 — the instanced shadow
-            // shader reads instances[0].model, so no separate non-instanced path
-            // is needed. Falls back to nothing only if the instanced pipeline is
-            // absent (creation logged a failure at init).
-            if (impl->shadowInstancedPipeline) {
-                for (size_t bi = 0; bi < impl->opaqueDrawCalls.size(); ) {
-                    MeshHandle batchMesh = impl->opaqueDrawCalls[bi].meshHandle;
-                    size_t batchStart = bi;
-                    while (bi < impl->opaqueDrawCalls.size() &&
-                           impl->opaqueDrawCalls[bi].batchesWith(impl->opaqueDrawCalls[batchStart]))
-                        bi++;
-
-                    const GPUMesh* mesh = impl->meshes.get(batchMesh);
-                    if (!mesh) continue;
-                    BoundingSphere b = getMeshBounds(batchMesh);
-
-                    const Impl::DrawCall& batch = impl->opaqueDrawCalls[batchStart];
-                    const uint32_t batchFlags = batch.material.flags;
-                    const id<MTLTexture>* leafMask = impl->textures.get(batch.material.albedoMap);
-                    const bool leafCut = (batchFlags & RenderMaterial::FLAG_ALPHA_TEST) && leafMask &&
-                                         impl->shadowCutPipeline;
-                    // The LOD band it casts in; a far form in the widest cascade stands for both, from the camera out.
-                    simd_float4 band = batch.draw.lodBand;
-                    if (!RenderMaterial::fadesInInCascade(batchFlags, c, impl->activeCascadeCount))
-                        band.x = band.y = 0.0f;
-
-                    uint32_t runStart = shadowInstOffset;
-                    uint32_t runCount = 0;
-                    for (size_t j = batchStart; j < bi; j++) {
-                        if (shadowInstOffset >= impl->shadowMaxInstances) {
-                            stats.shadowOverflow++;  // caster DROPPED this frame
-                            continue;
-                        }
-                        if (impl->opaqueDrawCalls[j].material.noShadow) continue;
-                        // Debug gizmos, ground cover and sprites never cast, nor a far tree's camera-turned
-                        // card (its shadow-only crossed cards cast for it).
-                        const uint32_t flags = impl->opaqueDrawCalls[j].material.flags;
-                        if (flags & (RenderMaterial::FLAG_OVERLAY | RenderMaterial::FLAG_GRASS |
-                                     RenderMaterial::FLAG_IMPOSTOR_VIEWS | RenderMaterial::FLAG_ALPHA_FROM_MAP)) continue;
-                        // A near tree leaves the widest cascade to its far form (ADR-0584).
-                        if (!RenderMaterial::castsInCascade(flags, c, impl->activeCascadeCount)) continue;
-                        const Mat4& m = impl->opaqueDrawCalls[j].transform;
-                        // A solid thing casts whole or not at all, by its origin: a hard cut at the middle of each
-                        // band edge, so two tiers never both cast (mesh_shadow.vert). Leaf cards are cut per pixel.
-                        if (!leafCut) {
-                            const Vec3 origin(m.m[0][3], m.m[1][3], m.m[2][3]);
-                            const float d = static_cast<float>((origin - impl->currentCameraPos).length());
-                            if ((band.y > band.x && d < 0.5f * (band.x + band.y)) ||
-                                (band.w > band.z && d >= 0.5f * (band.z + band.w))) continue;
-                        }
-                        if (oldCull) {
-                            Vec3 wc = m.transformPoint(b.center);
-                            Real maxScale = std::max(
-                                {Vec3(m.m[0][0], m.m[1][0], m.m[2][0]).length(),
-                                 Vec3(m.m[0][1], m.m[1][1], m.m[2][1]).length(),
-                                 Vec3(m.m[0][2], m.m[1][2], m.m[2][2]).length()});
-                            if ((wc - cc).length() > cullR + b.radius * maxScale)
-                                continue;
-                        } else {
-                            Vec3 wMin, wMax;
-                            worldAABB(m, b.boxMin, b.boxMax, wMin, wMax);
-                            if (!aabbCastsIntoCascade(cascadeVPm, wMin, wMax))
-                                continue;
-                        }
-                        stats.shadowCasters++;
-                        shadowInstBuf[shadowInstOffset].model = toSimdModel(m);
-                        shadowInstOffset++;
-                        runCount++;
-                    }
-                    if (runCount == 0) continue;
-
-                    if (leafCut) {
-                        ShadowCutUniforms cu = {};
-                        cu.cameraPosition = simd_make_float4(toSimd3(impl->currentCameraPos), 0.0f);
-                        cu.lodBand = band;
-                        [shadowEncoder setFragmentBytes:&cu length:sizeof(cu) atIndex:0];
-                        [shadowEncoder setFragmentTexture:*leafMask atIndex:3];
-                        [shadowEncoder setFragmentSamplerState:impl->linearWrapSampler atIndex:2];
-                    }
-                    // (a leaf card has no inside: either face shades)
-                    [shadowEncoder setCullMode:(leafCut ? MTLCullModeNone : MTLCullModeBack)];
-                    [shadowEncoder setRenderPipelineState:(leafCut ? impl->shadowCutPipeline
-                                                                   : impl->shadowInstancedPipeline)];
-                    [shadowEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
-                    [shadowEncoder setVertexBytes:&cascadeCam
-                                           length:sizeof(CameraUniforms) atIndex:1];
-                    [shadowEncoder setVertexBuffer:shadowInstBuffer
-                                            offset:runStart * sizeof(GPUInstanceData)
-                                           atIndex:2];
-                    [shadowEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                                              indexCount:mesh->indexCount
-                                               indexType:MTLIndexTypeUInt32
-                                             indexBuffer:mesh->indexBuffer
-                                       indexBufferOffset:0
-                                           instanceCount:runCount];
-                }
-            }
-
+            drawCasters(shadowEncoder, cascadeCam, impl->cascadeVPMat[c], c, impl->opaqueDrawCalls);
             if (!impl->crowd.draws.empty()) {
                 [shadowEncoder setCullMode:MTLCullModeBack];
                 [shadowEncoder setRenderPipelineState:impl->crowd.shadow];
@@ -5699,51 +5968,33 @@ void MetalRenderer::endFrame() {
                 impl->drawCrowd(shadowEncoder, Impl::CrowdPass::SHADOW);
             }
 
-            // CDLOD terrain casters (ADR-0036): render the selected nodes into the
-            // cascade so ridges shadow their own far slopes (and the map isn't empty
-            // in terrain-only scenes). The morphing caster pipeline applies the SAME
-            // vertex morph as the receiver (by the real camera distance, passed in
-            // cascadeCam.cameraPosition), so caster and surface line up — otherwise
-            // lit, sun-facing slopes self-shadow. Nodes are world-space. Same cull.
-            if (impl->terrainShadowPipeline) {
-                CameraUniforms terrainCascadeCam = cascadeCam;
-                terrainCascadeCam.cameraPosition = toSimd3(impl->currentCameraPos);
-                [shadowEncoder setCullMode:MTLCullModeBack];
-                [shadowEncoder setRenderPipelineState:impl->terrainShadowPipeline];
-                for (const auto& tdc : impl->terrainDrawCalls) {
-                    const GPUMesh* mesh = impl->meshes.get(tdc.meshHandle);
-                    if (!mesh) continue;
-                    BoundingSphere b = getMeshBounds(tdc.meshHandle);
-                    // A COARSE CDLOD NODE'S SPHERE RADIUS IS HUNDREDS TO
-                    // THOUSANDS OF METRES, so the old `dist > cullR + b.radius`
-                    // test could never be true for it: the entire visible
-                    // terrain cut was redrawn into every cascade, one draw per
-                    // node, every frame. The node's AABB against the cascade
-                    // box actually discriminates (terrain nodes are world-space
-                    // already, so there is no transform to apply).
-                    if (oldCull) {
-                        if ((b.center - cc).length() > cullR + b.radius) continue;
-                    } else if (!aabbCastsIntoCascade(cascadeVPm, b.boxMin, b.boxMax)) {
-                        continue;
-                    }
-                    stats.shadowTerrainNodes++;
-
-                    const TerrainUniforms tu = terrainUniformsOf(tdc.material, tdc.morphStart, tdc.morphEnd);
-                    [shadowEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
-                    [shadowEncoder setVertexBytes:&terrainCascadeCam
-                                           length:sizeof(CameraUniforms) atIndex:1];
-                    [shadowEncoder setVertexBytes:&tu
-                                           length:sizeof(TerrainUniforms) atIndex:2];
-                    [shadowEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                                              indexCount:mesh->indexCount
-                                               indexType:MTLIndexTypeUInt32
-                                             indexBuffer:mesh->indexBuffer
-                                       indexBufferOffset:0];
-                }
-            }
+            drawTerrainCasters(shadowEncoder, cascadeCam, impl->cascadeVPMat[c], c);
             [shadowEncoder endEncoding];
         }
     }
+
+    // THE RAIN MAP (ADR-0612): what the rain, falling straight down, meets first -- panes and all. Drawn only when it is
+    // due (setLights: the camera moved a step, the rain began, or two seconds passed); no pass at all while it is dry.
+    if (impl->rainRedraw) {
+        impl->rainRedraw = false;
+        std::stable_sort(impl->transparentDrawCalls.begin(), impl->transparentDrawCalls.end(), Impl::DrawCall::byBatch);
+        MTLRenderPassDescriptor* down = [MTLRenderPassDescriptor renderPassDescriptor];
+        down.depthAttachment.texture = impl->rainMap;
+        down.depthAttachment.loadAction = MTLLoadActionClear;
+        down.depthAttachment.storeAction = MTLStoreActionStore;
+        down.depthAttachment.clearDepth = 1.0;
+        id<MTLRenderCommandEncoder> enc = impl->renderPass("rain map", down);
+        [enc setFrontFacingWinding:MTLWindingClockwise];
+        [enc setDepthStencilState:impl->shadowDepthState];
+        CameraUniforms sky = {};
+        sky.viewProjection = impl->rain.rainVP;
+        drawCasters(enc, sky, impl->rainFit.viewProj, RAIN_MAP, impl->opaqueDrawCalls);
+        drawCasters(enc, sky, impl->rainFit.viewProj, RAIN_MAP, impl->transparentDrawCalls);
+        drawTerrainCasters(enc, sky, impl->rainFit.viewProj, RAIN_MAP);
+        [enc endEncoding];
+    }
+    impl->askRainCover();
+    impl->lightTheFarRain();
 
     // SHADOW-ONLY DRAWS END HERE (FLAG_SHADOW_ONLY): the cascades above were their one use, and every pass below draws
     // what the camera sees.
@@ -5889,6 +6140,7 @@ void MetalRenderer::endFrame() {
     }
     impl->bindGroundMaps(impl->currentEncoder);
     impl->bindLampLists(impl->currentEncoder, true);
+    impl->bindRain(impl->currentEncoder, true);
 
     // Draw skybox first (behind everything, no depth write)
     if (impl->skyboxPipeline) {
