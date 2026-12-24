@@ -1020,6 +1020,14 @@ struct MetalRenderer::Impl {
     bool raining() const { return rain.rainMap.x > 0.5f; }
     void createRain(id<MTLLibrary> library);
     id<MTLTexture> depthPicture(int size);
+
+    // THE SUN THROUGH GLASS (ADR-0658; shadows.metal): the nearest pane's depth and what it lets through, a layer a cascade.
+    static constexpr int SUN_GLASS_MAP_SIZE = 1024;
+    id<MTLTexture> sunGlass, sunGlassDepth;
+    id<MTLRenderPipelineState> sunGlassPipeline;
+    bool sunGlassDrawn[RT_MAX_CASCADES] = {};   // a layer holds panes, so it wants clearing though none is left to draw
+    void createSunGlass(id<MTLLibrary> library);
+    MTLRenderPassDescriptor* sunGlassPass(int cascade);
     void rainHere(const Renderer& weather);
     void lightTheFarRain();
     void askRainCover();
@@ -1030,6 +1038,7 @@ struct MetalRenderer::Impl {
         [encoder setFragmentBytes:&u length:sizeof(u) atIndex:15];
         [encoder setFragmentTexture:rainMap atIndex:19];
         [encoder setFragmentTexture:(rainLightTexture ?: defaultWhiteTexture) atIndex:20];
+        [encoder setFragmentTexture:sunGlass atIndex:22];   // (the sun's, not the rain's, but as every lit encoder needs it)
     }
 
     // Skybox
@@ -1415,6 +1424,7 @@ struct MetalRenderer::Impl {
 
     std::vector<DrawCall> opaqueDrawCalls;
     std::vector<DrawCall> transparentDrawCalls;
+    std::vector<DrawCall> unseenPanes;   // glass out of the camera's view, for the sun through it alone
     std::vector<DrawCall> waterDrawCalls;     // the sea, pools, rivers and lakes: after the ground, before the glass
     std::vector<DrawCall> overlayDrawCalls;   // FLAG_OVERLAY gizmos, issued last
 
@@ -2009,6 +2019,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     }
 
     impl->createUi(library);
+    impl->createSunGlass(library);
 
     // Linear clamp sampler (for post-processing texture reads)
     {
@@ -3864,6 +3875,57 @@ std::vector<Renderer::RainAnswer> MetalRenderer::rainCoverAnswers() {
     return out;
 }
 
+// --- The sun through glass (shaders/metal/shadows.metal) ---
+
+void MetalRenderer::Impl::createSunGlass(id<MTLLibrary> library) {
+    MTLTextureDescriptor* t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG32Uint
+                                                                                width:SUN_GLASS_MAP_SIZE
+                                                                               height:SUN_GLASS_MAP_SIZE
+                                                                            mipmapped:NO];
+    t.textureType = MTLTextureType2DArray;
+    t.arrayLength = RT_MAX_CASCADES;
+    t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    t.storageMode = MTLStorageModePrivate;
+    sunGlass = [device newTextureWithDescriptor:t];
+    t.textureType = MTLTextureType2D;
+    t.arrayLength = 1;
+    t.pixelFormat = MTLPixelFormatDepth32Float;
+    t.usage = MTLTextureUsageRenderTarget;
+    // (only the pass itself wants its depth: on Apple's GPUs it never leaves the tile)
+    if ([device supportsFamily:MTLGPUFamilyApple1]) t.storageMode = MTLStorageModeMemoryless;
+    sunGlassDepth = [device newTextureWithDescriptor:t];
+
+    MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
+    d.vertexFunction = [library newFunctionWithName:@"vertexShadowGlass"];
+    d.fragmentFunction = [library newFunctionWithName:@"fragmentShadowGlass"];
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatRG32Uint;
+    d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    NSError* error = nil;
+    sunGlassPipeline = [device newRenderPipelineStateWithDescriptor:d error:&error];
+    if (!sunGlassPipeline) NSLog(@"Glass map pipeline error: %@", error);
+
+    // No pane anywhere, before anything can read it.
+    id<MTLCommandBuffer> clear = [commandQueue commandBuffer];
+    for (int c = 0; c < RT_MAX_CASCADES; ++c)
+        [[clear renderCommandEncoderWithDescriptor:sunGlassPass(c)] endEncoding];
+    [clear commit];
+}
+
+// A pass over one cascade's layer, which starts with no pane.
+MTLRenderPassDescriptor* MetalRenderer::Impl::sunGlassPass(int cascade) {
+    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = sunGlass;
+    pass.colorAttachments[0].slice = static_cast<NSUInteger>(cascade);
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0x3F800000u, 0x3F800000u, 0, 0);   // (1.0f: no pane, all the sun)
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.depthAttachment.texture = sunGlassDepth;
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.clearDepth = 1.0;
+    pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+    return pass;
+}
+
 // --- The game's UI (shaders/metal/ui.metal) ---
 
 void MetalRenderer::submitUi(const std::vector<UiQuad>& quads) {
@@ -4596,6 +4658,7 @@ void MetalRenderer::beginFrame() {
     impl->lastModels.clear();
     impl->opaqueDrawCalls.clear();
     impl->transparentDrawCalls.clear();
+    impl->unseenPanes.clear();
     impl->waterDrawCalls.clear();
     impl->overlayDrawCalls.clear();
     impl->terrainDrawCalls.clear();
@@ -5507,6 +5570,7 @@ void MetalRenderer::Impl::queue(MeshHandle handle, const Mat4& transform, const 
     } else if (material.flags & RenderMaterial::FLAG_SHADOW_ONLY) {
         // Kept with the opaque casters for the shadow pass; endFrame drops it before anything is drawn in colour.
         if (material.opacity >= 1.0f) opaqueDrawCalls.push_back(dc);
+        else if (RenderMaterial::castsGlassShadow(material.opacity, material.flags)) unseenPanes.push_back(dc);
     } else if (material.surface() == RenderMaterial::Surface::Water || material.surface() == RenderMaterial::Surface::River) {
         waterDrawCalls.push_back(dc);
     } else if (material.opacity < 1.0f) {
@@ -5982,6 +6046,55 @@ void MetalRenderer::endFrame() {
         }
     };
 
+    // The panes the sun may come through, one mesh after another, and a cascade's worth of them into its glass map.
+    std::vector<const Impl::DrawCall*> panes;
+    if (casting && impl->sunGlassPipeline) {
+        for (const std::vector<Impl::DrawCall>* list : {&impl->transparentDrawCalls, &impl->unseenPanes})
+            for (const Impl::DrawCall& dc : *list)
+                if (!dc.material.noShadow && RenderMaterial::castsGlassShadow(dc.material.opacity, dc.material.flags))
+                    panes.push_back(&dc);
+        std::stable_sort(panes.begin(), panes.end(),
+                         [](const Impl::DrawCall* a, const Impl::DrawCall* b) { return a->meshHandle < b->meshHandle; });
+    }
+    struct PaneRun { MeshHandle mesh; uint32_t first, count; };
+    std::vector<PaneRun> paneRuns;
+    auto drawPanes = [&](int c, const CameraUniforms& cascadeCam) {
+        paneRuns.clear();
+        for (const Impl::DrawCall* dc : panes) {
+            if (!impl->meshes.get(dc->meshHandle)) continue;
+            const BoundingSphere b = getMeshBounds(dc->meshHandle);
+            Vec3 lo, hi;
+            worldAABB(dc->transform, b.boxMin, b.boxMax, lo, hi);
+            if (!aabbCastsIntoCascade(impl->cascadeVPMat[c], lo, hi) ||
+                !sphereInCascade(impl->cascadeFits[c], (lo + hi) * 0.5, (hi - lo).length() * 0.5)) continue;
+            if (shadowInstOffset >= impl->shadowMaxInstances) {
+                stats.shadowOverflow++;
+                continue;
+            }
+            if (paneRuns.empty() || !(paneRuns.back().mesh == dc->meshHandle))
+                paneRuns.push_back({dc->meshHandle, shadowInstOffset, 0});
+            shadowInstBuf[shadowInstOffset].model = toSimdModel(dc->transform);
+            shadowInstBuf[shadowInstOffset].opacity = dc->material.opacity;
+            ++shadowInstOffset;
+            ++paneRuns.back().count;
+        }
+        if (paneRuns.empty() && !impl->sunGlassDrawn[c]) return;
+        impl->sunGlassDrawn[c] = !paneRuns.empty();
+        id<MTLRenderCommandEncoder> enc = impl->renderPass("sun glass", impl->sunGlassPass(c));
+        [enc setDepthClipMode:MTLDepthClipModeClamp];
+        [enc setDepthStencilState:impl->shadowDepthState];
+        [enc setRenderPipelineState:impl->sunGlassPipeline];
+        [enc setVertexBytes:&cascadeCam length:sizeof(CameraUniforms) atIndex:1];
+        for (const PaneRun& run : paneRuns) {
+            const GPUMesh* mesh = impl->meshes.get(run.mesh);
+            [enc setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
+            [enc setVertexBuffer:shadowInstBuffer offset:run.first * sizeof(GPUInstanceData) atIndex:2];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:mesh->indexCount indexType:MTLIndexTypeUInt32
+                           indexBuffer:mesh->indexBuffer indexBufferOffset:0 instanceCount:run.count];
+        }
+        [enc endEncoding];
+    };
+
     if (casting) {
         for (int c = 0; c < impl->activeCascadeCount; c++) {
             MTLRenderPassDescriptor* shadowPassDesc = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -5998,6 +6111,8 @@ void MetalRenderer::endFrame() {
             [shadowEncoder setCullMode:MTLCullModeBack];
             [shadowEncoder setDepthStencilState:impl->shadowDepthState];
             [shadowEncoder setDepthBias:impl->shadowDepthBias slopeScale:1.5 clamp:0.01];
+            // (what stands sunward of the box's near side still casts: a tall tower, far off)
+            [shadowEncoder setDepthClipMode:MTLDepthClipModeClamp];
 
             CameraUniforms cascadeCam = {};
             cascadeCam.viewProjection = impl->cascadeVP[c];
@@ -6012,6 +6127,7 @@ void MetalRenderer::endFrame() {
 
             drawTerrainCasters(shadowEncoder, cascadeCam, impl->cascadeVPMat[c], c);
             [shadowEncoder endEncoding];
+            if (impl->sunGlassPipeline) drawPanes(c, cascadeCam);
         }
     }
 

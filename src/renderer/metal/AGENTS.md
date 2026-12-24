@@ -158,6 +158,10 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 - **Glass** is what is left in the transparent list once water and sprites (`FLAG_ALPHA_FROM_MAP`) are set aside. It
   writes neither depth nor normal, so reflections and occlusion belong to what is behind the pane. Its settings and the
   viewer's box come from `../glass_look.h`, which Vulkan reads too.
+- **The sun through glass** (`drawPanes`, `glassSunShadow`; ADR-0658): each cascade has a second layer, `sunGlass`, with
+  the depth of the pane nearest the sun and what it lets through, both as a float's bits; fragment texture 22, bound in
+  `bindRain` because every lit encoder calls it. Do not write what `pack_float_to_unorm4x8` gives to an integer target:
+  on an M3 (macOS 26) that channel silently keeps its clear value.
 - **`GroundUniforms`** and the level's ground maps: fragment buffer 10, textures 12 to
   14 (normal, cover, macro). Every lit fragment stage names them, so every encoder that
   draws with one calls `bindGroundMaps` once, ground in it or not.

@@ -309,6 +309,7 @@ vertex FragmentData vertexCrowd(
     depth2d<float> rainMap [[texture(19)]],               \
     texture2d<float> rainLight [[texture(20)]],           \
     texture2d<float> groundHorizonMap [[texture(21)]],    \
+    texture2d_array<uint> glassMap [[texture(22)]],       \
     sampler shadowSampler [[sampler(0)]],                 \
     sampler envSampler [[sampler(1)]],                    \
     sampler texSampler [[sampler(2)]]
@@ -317,7 +318,7 @@ vertex FragmentData vertexCrowd(
     Rain{rainState, rainMap, shadowSampler, sampler2D{rainLight}, lightData,                                     \
          LampLists{&clusters, lamps, lampCells, lampIndices}}, shadowData, probeParams,                          \
     probes, env, ground, groundNormalMap, groundCoverMap, groundMacroMap, groundHorizonMap,                      \
-    shadowMap, cubemapArray, brdfLUT, albedoMap, metalRoughMap, normalMap, aoMap, emissiveMap,   \
+    shadowMap, glassMap, cubemapArray, brdfLUT, albedoMap, metalRoughMap, normalMap, aoMap, emissiveMap,   \
     prefilteredEnv, irradianceEnv, airLight, airThrough, cloudMap, occlusionMap, shadowSampler, envSampler, texSampler
 
 // Wireframe lines bypass shading and draw the flat override colour.

@@ -102,6 +102,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          texture2d<float> groundMacroMap,
                          texture2d<float> groundHorizonMap,
                          depth2d_array<float> shadowMap,
+                         texture2d_array<uint> glassMap,
                          texturecube_array<float> cubemapArray,
                          texture2d<float> brdfLUT,
                          texture2d<float> albedoMap,
@@ -461,11 +462,13 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // shadow darkens the environment terms — without that, an HDR sky fills
     // shadows right back in through the (otherwise unshadowed) ambient path.
     float sunV = 1.0;
+    float throughGlass = 1.0;
     float viewDepth = -(camera.view * float4(geom.worldPosition, 1.0)).z;
     for (int i = 0; i < lightData.lightCount && i < RT_MAX_LIGHTS; i++) {
         if (lightData.lights[i].shadowMapIndex >= 0) {
             sunV = computeShadow(shadowMap, shadowSampler,
                                  geom.worldPosition, normal, viewDepth, shadowData);
+            throughGlass = glassSunShadow(glassMap, geom.worldPosition, normal, viewDepth, shadowData);
             break;
         }
     }
@@ -479,10 +482,10 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         break;
     }
     // Under the physical sky (ADR-0367) neither is needed: a shadow is the sun's light missing, and the sky's own light
-    // fills it with its own blue.
+    // fills it with its own blue. All of the sun's (ADR-0653): the artistic strength let 5 % of it through walls.
     const bool physical = env.mode == 0 && skyIsPhysical(lightData);
     float3 directShadow  = mix(float3(1.0), physical ? float3(0.0) : shadowData.shadowTint,
-                               (1.0 - sunV) * shadowData.shadowStrength);
+                               (1.0 - sunV) * (physical ? 1.0 : shadowData.shadowStrength)) * throughGlass;
     // ...and the clouds take their share of the sun on the ground under them (ADR-0387: sky_common.glsl). Of the sun
     // alone: the sky's light still comes from the whole dome.
     if (lightData.lightCount > 0)

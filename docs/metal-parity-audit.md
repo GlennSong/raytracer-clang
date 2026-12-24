@@ -50,7 +50,7 @@ Vulkan-only work the ledger had no row for, or only touched in passing:
 | Sky | Aerial-perspective volume; sky cube and spherical-harmonic ambient; soft overcast light; no shadow tint; the moon's look | 0370, 0371, 0642, 0650, 0653 |
 | Clouds | Weather map places the clouds; cloud shadows on the ground | 0386, 0387 |
 | Ray tracing | Near-scene acceleration structures; reflections; light probes round the camera (GI); room probes; hit shading | 0376, 0627, 0640, 0649 |
-| Glass and rooms | Sun through glass (the glass map); ~~room lights kept inside their room's box and ceiling~~ (2026-12-24) | 0365, 0657, 0658 |
+| Glass and rooms | ~~Sun through glass (the glass map); room lights kept inside their room's box and ceiling~~ (2026-12-24) | 0365, 0657, 0658 |
 | Rain | ~~Rain map, wet ground and materials, puddles, drops and sheets, rings and spray~~ (2026-12-24); storms and lightning not looked at on Metal | 0612 to 0619, 0633 to 0635 |
 | Sea | Camera rings and sea map, wind and fetch, colour from the sky, seabed fill, wave height | 0620, 0621, 0630 to 0632 |
 | Crowd | ~~Far walkers on routes; near walkers posed, then skinned, on the GPU~~ (2026-12-24) | 0495, 0528, 0691 |
@@ -104,8 +104,8 @@ Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's save
    have been seen drawn).** Foliage, grass, LOD bands,
    leaf shadows, wind, signals, vehicle finishes, the ground's textures and relief, bark blending and
    the material features (rock), water (the sea, rivers and lakes, and the dark fill of the deep sea floor), far trees
-   seen from many sides, glass. Two parts of glass are left for later: the sun coming through a tinted pane
-   (Vulkan's glass map, not placed in a step yet) and the real room traced in the nearest panes (step 6).
+   seen from many sides, glass, and since 2026-12-24 the sun coming through a tinted pane. One part of glass is left
+   for later: the real room traced in the nearest panes (step 6).
 3. **Sky and exposure (written 2026-12-23, drawn on GitHub's virtual Mac 2026-12-24, not yet on a real one).** Done: the physical sky, its
    cubemap and ambient light, the aerial volume, auto exposure, the moon's look, the horizon by direction. Metal now
    says it has the physical sky, so the classic day is drawn only if one of the sky's passes fails to build, or with

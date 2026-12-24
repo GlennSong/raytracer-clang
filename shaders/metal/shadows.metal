@@ -149,6 +149,66 @@ float sampleCascade(depth2d_array<float> shadowMap, sampler smp, uint slice,
 // Cascaded shadow visibility. Selects the cascade by the fragment's view-space
 // depth, then cross-fades into the next cascade over a small band before the
 // split so the resolution change doesn't pop. 1 = lit, 0 = fully shadowed.
+// THE SUN THROUGH GLASS (ADR-0658). A pane casts no depth shadow: the glass map holds, for each texel of a cascade, the
+// depth of the pane nearest the sun and what of the sun it lets through. Follows shaders/vulkan/mesh_shadow_glass.frag
+// at 186e8b6f and lighting_common.glsl glassSunShadow at ea0bca24.
+struct GlassShadowOut {
+    float4 position [[position]];
+    float3 worldPosition;
+    float opacity [[flat]];
+    float3 toSun [[flat]];
+};
+
+vertex GlassShadowOut vertexShadowGlass(
+    const device Vertex* vertices [[buffer(0)]],
+    constant CameraUniforms& lightCamera [[buffer(1)]],
+    const device GPUInstanceData* instances [[buffer(2)]],
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]]
+) {
+    const float4 world = instances[iid].model * float4(vertices[vid].position, 1.0);
+    const float4x4 vp = lightCamera.viewProjection;
+    return GlassShadowOut{vp * world, world.xyz, instances[iid].opacity, normalize(float3(vp[0][2], vp[1][2], vp[2][2]))};
+}
+
+fragment uint2 fragmentShadowGlass(GlassShadowOut in [[stage_in]]) {
+    const float3 n = cross(dfdx(in.worldPosition), dfdy(in.worldPosition));
+    const float len = length(n);
+    const float facing = len > 1e-12 ? abs(dot(n / len, in.toSun)) : 1.0;
+    const float reflected = 0.04 + 0.96 * pow(1.0 - saturate(facing), 5.0);
+    const float through = saturate((1.0 - 0.4 * saturate(in.opacity)) * (1.0 - reflected));
+    // (pushed from the sun by the pane's own slope over a texel and the next, or a pane the sun skims stripes itself)
+    const float slope = abs(dfdx(in.position.z)) + abs(dfdy(in.position.z));
+    // (a float's bits, where Vulkan packs a colour: on an M3 what pack_float_to_unorm4x8 gives never reaches an integer
+    // target, and the channel keeps its clear value)
+    return uint2(as_type<uint>(in.position.z + 1.5 * slope), as_type<uint>(through));
+}
+
+// What of the sun the panes between here and the sun let through: 1 with none.
+float glassSunShadow(texture2d_array<uint> glassMap, float3 worldPos, float3 normal, float viewDepth,
+                      constant ShadowUniforms& shadowData) {
+    const int count = shadowData.cascadeCount;
+    if (count <= 0) return 1.0;
+    int c = count - 1;
+    for (int i = 0; i < count; ++i)
+        if (viewDepth < shadowData.cascadeSplit[i]) { c = i; break; }
+    const float4x4 vp = shadowData.cascadeViewProjection[c];
+    const float4 clip = vp * float4(shadowLookup(vp, worldPos, normal, shadowData), 1.0);
+    const float3 ndc = clip.xyz / clip.w;
+    const float2 uv = float2(ndc.x, -ndc.y) * 0.5 + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0) || ndc.z < 0.0 || ndc.z > 1.0) return 1.0;
+    const int2 size = int2(glassMap.get_width(), glassMap.get_height());
+    const float2 p = uv * float2(size) - 0.5;
+    const int2 corner = int2(floor(p));
+    const float2 f = p - float2(corner);
+    float t[4];
+    for (int k = 0; k < 4; ++k) {
+        const uint2 pane = glassMap.read(uint2(clamp(corner + int2(k & 1, k >> 1), int2(0), size - 1)), uint(c)).xy;
+        t[k] = ndc.z > as_type<float>(pane.x) + 3e-4 ? as_type<float>(pane.y) : 1.0;
+    }
+    return mix(mix(t[0], t[1], f.x), mix(t[2], t[3], f.x), f.y);
+}
+
 float computeShadow(depth2d_array<float> shadowMap, sampler smp,
                      float3 worldPos, float3 normal, float viewDepth,
                      constant ShadowUniforms& shadowData) {
