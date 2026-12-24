@@ -30,7 +30,7 @@ POSES = {
 }
 
 # ci_town's: (what to look at, the commands that set the view up, seconds to settle). The town's clock is stopped once it
-# has loaded, so both machines draw nearly the same moment; the office needs it running.
+# has loaded, so both machines draw nearly the same moment; the last two need it running.
 TOWN = {
     "noon_street": ("the asphalt, the walls, the sun's shadow", ["daynight 13", "camera 75 5 118 -12 20"], 14),   # (first: the grass is still growing)
     "noon_towers": ("glass by day, corners and contacts", ["daynight 13", "camera 60 4 200 4 0"], 6),
@@ -43,13 +43,26 @@ TOWN = {
     "night_lamp_shadows": ("the lamps' shadows alone", ["daynight 21", "camera 75 5 118 -12 20", "view 21"], 8),
     "night_windows": ("lit rooms, their bands of two or three", ["daynight 22", "camera 60 40 200 4 0"], 8),
     "night_sky": ("stars, the city's glow", ["daynight 22", "camera -480 12 -500 25 -90"], 8),
-    # (last: a building's rooms grow only round the player, with the clock running)
+    # (the last two run the clock: a building's rooms grow round the player, and the rain comes with the weather's steps)
+    "rain_noon": ("falling rain, the wet road, puddles", ["sim resume", "daynight 13", "camera 75 5 118 -12 20", "wet off", "rain 30"], 20),
     "office_night": ("the room in its own windows, soft shadows on the ceiling",
-                     ["daynight 21", "sim resume", "teleport 50 19 50 0 180"], 14),
+                     ["rain off", "daynight 21", "sim resume", "teleport 50 19 50 0 180"], 14),
 }
 
 
 def take_town(sock, out, want):
+    # the weather settles on a worker (3 to 45 s) as the level starts, in whatever that day has, and again when it is set
+    # by hand: until then the clouds are not the weather's, and no rain can fall
+    def settled(words):
+        for _ in range(360):
+            if words in open(os.path.join(out, "viewer.log"), "rb").read(): return
+            time.sleep(0.5)
+        print("the weather did not settle in 180 s: the clouds may differ, and it may not rain", flush=True)
+    settled(b"[weather] settled in")
+    send(sock, "weather fair now")
+    settled(b"[weather] settled afresh")
+    send(sock, "wet 0")   # (dry ground, whatever fell before)
+    time.sleep(3)
     send(sock, "sim pause")
     for name in want:
         _, steps, settle = TOWN[name]
