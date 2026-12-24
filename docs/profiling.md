@@ -181,6 +181,10 @@ frames. On Metal it prints two `[gpu]` lines:
   for different passes, so these overlap and do not add up. They say which kind of work a pass is made of: one heavy in
   vertices has too much geometry, and one heavy in pixels gets cheaper at a smaller size.
 
+**On a MacBook, plug it in first, and check with `pmset -g | grep lowpowermode` that it says 0.** Low Power Mode, which
+macOS can turn on by itself on battery, more than halves the GPU's speed: the same street took 51 ms on battery and 21 ms
+plugged in (2026-12-23). When comparing two versions, time the first again at the end; if it moved, neither number counts.
+
 MetalFX cannot be stamped, so its time is the gap between the passes on either side of it. Measure with nothing else
 drawing; a second viewer spoils the numbers. For what is inside one pass, use Xcode's GPU capture, where the passes
 carry the same names.

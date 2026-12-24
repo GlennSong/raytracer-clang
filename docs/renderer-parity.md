@@ -432,9 +432,13 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   at noon and at 22:00 draw with MetalFX on, and Metal's own checking reported nothing. Looked at, but with no Vulkan
   picture beside them, so the rows stay 🟡. To check against Vulkan: the road under headlights breaks into large black
   and white blotches, `ci_town` at 22:00 has a black sky with no stars, and a tower's sign there reads backwards (it may be
-  its back). Slow: with the new pass timing, 46 ms of GPU work a frame in `prefab_street` and 79 ms in `ci_town`. The
-  street's is in the pixels (scene 16 to 25 ms, MetalFX 7, occlusion 5, clouds 3 to 11); the town's scene pass is 23 ms of
-  vertices and 28 of pixels, for 3.6 million triangles, and its vertices cost the same at half the width and height.
+  its back). With the new pass timing, plugged in: 21 ms of GPU work a frame in `prefab_street` (scene 8.3, MetalFX 6.1,
+  occlusion 1.9, clouds 1.5) and 35 ms in `ci_town` (scene 16.5, MetalFX 8.5), or 24 ms there with `RT_UPSCALE=performance`.
+  The town draws 3.6 million triangles, and its scene pass is half vertices. (Commit `c6bd2635` says 46 and 79 ms: those
+  were taken on battery, in Low Power Mode, which more than halves the GPU's speed.)
+- **2026-12-23, what lighting the street costs (same Mac, plugged in, shaders with one part off at a time):** of the scene
+  pass's 8.3 ms the asphalt's pattern is 1.9 and the sun's shadow about 0.9; lamps beyond the first cost nothing at noon.
+  With no lighting at all the pass takes 0.9. No single part is broken; the rest is spread through the one large shader.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray
