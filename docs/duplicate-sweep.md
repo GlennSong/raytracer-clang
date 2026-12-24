@@ -84,6 +84,10 @@ Before the waves: the `ride` verb was handled twice; one handler (48518900).
 - The surface patterns (brick, asphalt, the road's paint, ...) are written three times: `shaders/vulkan/surfaces.glsl`,
   which Vulkan and, since 2026-12-24, Metal both load; `src/scene.cpp` for the offline tracer; and
   `shaders/webgpu/mesh.wgsl`. The last two still have the asphalt from before ADR-0378, about half as bright.
+- A road mesh's colour is held twice: on every vertex (`deck_mesh.cpp`, `vx.color`) and as the material's colour
+  (`RoadMesh::albedo`, set in `lanes_builder.cpp`). The renderers multiply the two, so every road colour is squared and
+  asphalt comes out near black. One of them should be white. Found 2026-12-24; it changes the look of every road on
+  every backend, so it waits for Glenn.
 
 ## Waiting on the batched re-bake
 

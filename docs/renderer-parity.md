@@ -411,13 +411,23 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   Metal's own copy of the asphalt was older than ADR-0378, which made Vulkan's a weathered grey, about twice as bright,
   with stone flecks, repairs and cracks. Metal now loads Vulkan's `surfaces.glsl` for ids 1 to 11 and its copy is
   deleted. The other ten were the same in both. The road's roughness floor (0.8) and the relief on plain asphalt follow
-  Vulkan too.
+  Vulkan too. (Corrected the same day: the old copy was real, but it was not why the road is black. See the last entry.)
 - **2026-12-24, depth first, motion and MetalFX (written on Linux, not run on a real Mac):** Metal draws the near scene's
   depth before lighting it, takes the ambient occlusion from the sky's light alone, and hands the picture to MetalFX to
   smooth or enlarge. The shared arithmetic (the jitter, the sizes, a still camera meaning no motion) has tests, and they
   pass. How it looks in motion (ghosts behind cars, shimmering leaves, the sea) can only be judged on a Mac. Found on the
   way: groups of instances never reached Metal with their own data, so a lawn's thinning and slope, and the lamps
   and signals drawn as groups, had been missing since the port. They arrive now.
+- **2026-12-24, depth first and the occlusion drawn (GitHub's Mac runner, run 51482978571, `c1cd9ad`):** they compile and
+  run, Metal's own checking reported nothing, and nothing is missing or broken in the three pictures. That Mac has no
+  MetalFX, so the smoothing, the upscaling and anything about motion are still unseen, and the rows stay 🟡.
+- **2026-12-24, why the road is black (worked out from the code and the picture, not from a Vulkan picture):** it is
+  not Metal. The roads' meshes carry their colour twice: `deck_mesh.cpp` paints it on every vertex, and
+  `lanes_builder.cpp` also gives it to the material. Every backend multiplies the two, so each road colour is squared.
+  Asphalt's 0.085 becomes 0.007, a tenth of what was meant, while the pavement's 0.6 only drops to 0.36. The noon
+  picture agrees: the road measures 29 of 255 beside a pavement at 148, about 36 times darker as light, and the squared
+  colours predict about 31 times (once each would be about 4.5). Vulkan has the same arithmetic, so it should look the same there. Left alone, because
+  putting it right brightens every road, pavement and parapet on every backend: Glenn's call.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

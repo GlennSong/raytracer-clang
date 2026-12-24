@@ -111,7 +111,8 @@ Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's save
    says it has the physical sky, so the classic day is drawn only if one of the sky's passes fails to build, or with
    `RT_SKY=classic`. The clouds, too: their history, the march, the kinds, where the weather map puts them, and their
    shadows on the ground. The march and the shadows are not ports: Metal loads Vulkan's own text.
-4. **Depth prepass, motion, MetalFX (written 2026-12-24, not yet seen on a real Mac).** Before the costly effects, given
+4. **Depth prepass, motion, MetalFX (written 2026-12-24; all but MetalFX drawn on GitHub's virtual Mac, which has none;
+   not yet seen on a real one).** Before the costly effects, given
    the frame time above. The near scene is drawn once for its depth alone, so each pixel is then lit only once; the same
    pass notes how far everything moved since the last frame, and gives the ambient occlusion (the soft darkening in
    corners) early enough to dim only the sky's light, not the sun's. MetalFX, Apple's own upscaler, stands in for both
