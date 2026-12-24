@@ -154,9 +154,9 @@ RtSurface rtSurfaceAt(int id, int prim, vec2 bc, mat4x3 o2w, vec3 dir) {
     // ITS PROCEDURAL SURFACE (ADR-0640): what mesh.frag paints by the surface id -- the road's markings by its road-local
     // coordinates, read off the triangle as mesh.frag's are; water and the terrain's grain stay the scene pass's
     const uint sid = (I.flags >> 8u) & 0xFFu;
-    if ((rtHitLook & 1u) != 0u && sid >= 1u && sid <= 11u) {
+    if ((rtHitLook & 1u) != 0u && SURF_IS_ANALYTIC(sid)) {
         vec2 uv = vec2(0.0);
-        if (sid == 11u) uv = rtVertexUV(vb, I.strideWords, I.packed, i0) * (1.0 - bc.x - bc.y) +
+        if (sid == 11u || sid == SURF_CARRIAGEWAY) uv = rtVertexUV(vb, I.strideWords, I.packed, i0) * (1.0 - bc.x - bc.y) +
                              rtVertexUV(vb, I.strideWords, I.packed, i1) * bc.x + rtVertexUV(vb, I.strideWords, I.packed, i2) * bc.y;
         s.albedo = surfaceAlbedo(sid, s.albedo, s.P, s.N, uv);
     }

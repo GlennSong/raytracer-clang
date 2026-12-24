@@ -518,7 +518,7 @@ fn applySurface(id : u32, base : vec3<f32>, worldPos : vec3<f32>, n : vec3<f32>,
   else if (id == 4u)  { c = surfRoofTile(base, uv.x, uv.y); }
   else if (id == 5u)  { c = surfShingle(base, uv.x, uv.y); }
   else if (id == 6u)  { c = surfCorrugated(base, uv.x, uv.y); }
-  else if (id == 7u)  { c = surfAsphalt(base, uv.x, uv.y); }
+  else if (id == 7u || id == 26u)  { c = surfAsphalt(base, uv.x, uv.y); }
   else if (id == 8u)  { c = surfPavement(base, uv.x, uv.y); }
   else if (id == 9u)  { c = surfCobble(base, uv.x, uv.y); }
   else if (id == 10u) { c = surfWood(base, uv.x, uv.y); }

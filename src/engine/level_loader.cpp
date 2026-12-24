@@ -703,7 +703,8 @@ static const engine::roads::lanes::LevelBuiltRoads& lanesLevelRoads() {
 // carriageway is vertex-coloured and asks for RoadMarkings itself.
 static RenderMaterial::Surface surfaceForRoadMaterial(const std::string& name) {
     using S = RenderMaterial::Surface;
-    if (name == "asphalt" || name == "shoulder") return S::Asphalt;      // carriageway and hard shoulder
+    if (name == "asphalt") return S::Carriageway;                        // worn by its lanes
+    if (name == "shoulder") return S::Asphalt;                           // the hard shoulder
     if (name == "concrete") return S::Concrete;                          // parapets, piers, girders, slab sides
     if (name == "sidewalk") return S::Pavement;                          // scored concrete flags
     if (name == "terrain") return S::TerrainGround;                      // the lab's ground: micro-relief over the baked grass colour

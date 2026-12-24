@@ -34198,3 +34198,33 @@ this is a deliberate exception to keeping one system for one job. WebGPU's shade
 - The look must match; the method need not. The Vulkan GLSL is the reference for the look.
 - A ported Metal shader names the GLSL file and commit it follows, so what has changed since can be listed.
 - `docs/renderer-parity.md` stays the ledger; a new Vulkan feature does not wait for Metal.
+
+## ADR-0792 — Asphalt that looks driven on: its colour once, stones for bumps, and the wear of its lanes (#450)
+
+**Status:** Accepted (2026-12-24). Glenn: "that road asphalt material needs a lot of improvement."
+
+**Before.** The noon road was nearly black, and at night low lamps and headlights broke it into black and white blotches.
+- Its colour was applied twice: on the mesh's vertices, and again by the material. 0.085 was drawn as 0.007.
+- Its bumps were waves of 3 to 40 cm. A low light skims the road, so a small lean decided whether a spot was lit or black.
+- Its light flecks were a noise cut off at a level, which up close reads as small worms.
+
+**Now.**
+- *The colour once.* `lanes_builder.cpp` hands over a white material; the vertices keep the colour, and the few the mesher
+  left unpainted take their part's. Pavements, shoulders, parapets and road paint brighten too. No re-bake.
+- *Stones* (`asphaltStone`, surfaces.glsl): one in most 1.8 cm cells. The same stone gives the colour and the bump. They
+  fade out before a pixel is as big as they are (gone by 1.6 cm a pixel), and there is no broader bump.
+- *Wear* (`Surface::Carriageway`, id 26, a lane-built road's asphalt): paler, smoother wheel tracks 0.82 m either side of a
+  lane's middle, a dark middle, dust toward the lane's edge, and square-cut repairs with a sealed joint. It is laid by the
+  mesh's own UV, which already held the metres from the lane's centre line and along it. Shoulders, ballast and roofs stay
+  plain asphalt (7).
+- *The wet* reads asphalt's place in wetness.lua's tables for the carriageway: they end at id 23, so its own would be past them.
+
+One text for Vulkan and Metal, the relief included (`roadRelief`). WebGPU draws the carriageway as its older plain asphalt.
+
+**Alternative, not taken.** A photographed asphalt texture (step 3 of #450). The noise now costs no more than before: on an
+M3, a view that is nearly all road took about 5.7 ms in the scene pass against 6.4, in three runs of each on a busy machine.
+
+**Not checked.** Vulkan: the shaders were not compiled or looked at there (written on the Mac). Wear where lanes cross in a
+junction follows whichever lane owns each triangle.
+
+**Revisit** if the road wants detail a noise cannot give, or a second thing needs the wet tables past id 23.

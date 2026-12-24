@@ -297,6 +297,9 @@ struct RenderMaterial {
         // PAINTED BOARDS: lapped house siding, near white -- the paint is the vertex colour. (WoodSiding is bare brown
         // timber: a tank's staves, a floor's planks. Paint over it came out brown whatever its colour.)
         PaintedBoards,
+        // A LANE-BUILT ROAD's asphalt (#450): Asphalt, with the wear of its traffic laid by its mesh UV -- u the metres
+        // from the lane's centre line, v along it (deck_mesh.cpp).
+        Carriageway,
     };
     static constexpr uint32_t SURFACE_SHIFT = 8;
     static constexpr uint32_t SURFACE_MASK = 0xFF00u;
@@ -346,6 +349,7 @@ inline RenderMaterial::Surface surfaceFromName(const std::string& s) {
     if (s == "utilitypanel") return S::UtilityPanel;
     if (s == "fantop") return S::FanTop;
     if (s == "asphalt") return S::Asphalt;
+    if (s == "carriageway") return S::Carriageway;
     if (s == "pavement" || s == "sidewalk") return S::Pavement;
     if (s == "cobblestone" || s == "cobble") return S::Cobblestone;
     if (s == "wood" || s == "woodsiding" || s == "siding") return S::WoodSiding;
@@ -377,6 +381,7 @@ inline const char* surfaceName(RenderMaterial::Surface s) {
         case S::UtilityPanel: return "utilitypanel";
         case S::FanTop: return "fantop";
         case S::Asphalt:         return "asphalt";
+        case S::Carriageway:     return "carriageway";
         case S::Pavement:        return "pavement";
         case S::Cobblestone:     return "cobblestone";
         case S::WoodSiding:      return "wood";

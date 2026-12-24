@@ -90,7 +90,7 @@ struct RayWorld {
         h.rough = clamp(s.albedoRough.w, 0.04, 1.0);
         h.indoor = (s.flags & MaterialFlag_Indoor) != 0u;
         const uint id = (s.flags >> 8u) & 0xFFu;
-        if (takes(1u) && id >= 1u && id <= 11u) h.albedo = hit_surfaces::surfaceAlbedo(id, h.albedo, h.P, h.N, uv);
+        if (takes(1u) && SURF_IS_ANALYTIC(id)) h.albedo = hit_surfaces::surfaceAlbedo(id, h.albedo, h.P, h.N, uv);
         // the wet darkens it, as on the screen (not the film nor the puddles)
         if (takes(2u) && rain.g.wet.x > 0.0 && !h.indoor && id != RT_SURFACE_WATER && id != RT_SURFACE_RIVER) {
             const float wet = rain.g.wet.x * rain.rainOpen(h.P, h.N);

@@ -85,6 +85,7 @@ void onPerson(float wet, thread float3& albedo, thread float& roughness) {
 // share of the film it keeps on top; by its surface id (wetness.lua's table), else what it is.
 // Follows shaders/vulkan/lighting_common.glsl wetPorosity at ea0bca24.
 float2 porosityOf(uint surface, uint flags, float metallic, float roughness) {
+    if (surface == SURF_CARRIAGEWAY) surface = 7u;   // (it takes the wet as the asphalt it is; the table ends at 23)
     if (surface != 0u && surface < 24u)
         return float2(g.porosity[surface >> 2u][surface & 3u], g.film[surface >> 2u][surface & 3u]);
     if (flags & MaterialFlag_Grass) return float2(g.wetLook.w, g.wetFilm.x);
@@ -165,8 +166,9 @@ Water onGround(Ground at, thread float3& albedo, thread float& roughness, thread
 
     // PUDDLES: standing water, once the ground is soaked past puddles.x, in a paving's dips (slow noise) and beside a
     // carriageway's kerbs, on the flat surfaces that hold it. They fill later and slower than the film (rainParts.z).
-    if (wet <= g.puddles.x || at.surface >= 24u || at.normal.y <= 0.96) return water;
-    const float share = g.puddle[at.surface >> 2u][at.surface & 3u];
+    const uint pools = at.surface == SURF_CARRIAGEWAY ? 7u : at.surface;   // (the carriageway's are asphalt's)
+    if (wet <= g.puddles.x || pools >= 24u || at.normal.y <= 0.96) return water;
+    const float share = g.puddle[pools >> 2u][pools & 3u];
     if (share <= 0.0) return water;
     const float level = g.rainParts.z * share, cover = level * g.puddles.y;
     const float from = cover > 0.0 ? 0.70 - 0.5 * cover : 2.0;   // (the dips past this: about `cover` of the ground)

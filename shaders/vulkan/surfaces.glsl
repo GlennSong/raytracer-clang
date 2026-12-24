@@ -14,6 +14,10 @@
 #endif
 #define SURF_FWIDTH(x) (fwidth(x) * DETAIL_FOOTPRINT)   // (upscaling, as at the window's size: ADR-0666)
 #endif
+#define SURF_CARRIAGEWAY 26u   // (renderer.h's Surface::Carriageway: a lane-built road, its mesh UV in metres of its lane)
+// the ids this file colours, and the ones whose relief is the road's
+#define SURF_IS_ANALYTIC(id) (((id) >= 1u && (id) <= 11u) || (id) == SURF_CARRIAGEWAY)
+#define SURF_IS_ROAD(id) ((id) == 7u || (id) == 11u || (id) == SURF_CARRIAGEWAY)
 float tile1(float x, float m) { return x - m * floor(x / m); }
 vec2 surfUV(vec3 p, vec3 n) {
     if (abs(n.y) > 0.5) return vec2(p.x, p.z);
@@ -79,25 +83,91 @@ vec3 surfCorrugated(vec3 base, float u, float v) {
     float rmask = clamp((rust - 0.62) / 0.18, 0.0, 1.0) * 0.45;
     return base * shade * (1.0 - rmask) + vec3(0.40, 0.22, 0.12) * rmask;
 }
+// ASPHALT'S STONES (#450): one in most 1.8 cm cells, of its own size, place and shade, standing a little proud of the
+// tar. Its colour and its bump are the same stone. xy: how far the surface leans, z: how much of the stone is here, w:
+// its shade, 0..1. `grain`: the centimetres' noise here, which bends the rows of cells so they never line up. The cells
+// are counted within 4096, so a street far from the world's middle hashes as finely.
+vec4 asphaltStone(float u, float v, float grain) {
+    vec2 p = vec2(u, v) / 0.018 + vec2(1.1, -0.8) * grain;
+    p.x += 0.5 * mod(floor(p.y), 2.0);
+    vec2 cell = floor(p), id = cell - 4096.0 * floor(cell / 4096.0);
+    float h = hash21(id.x, id.y), k = hash21(id.y + 7.7, id.x + 3.1);
+    vec2 d = p - cell - 0.5 - 0.40 * (vec2(h, k) - 0.5);
+    d.y *= 0.8 + 0.6 * fract(k * 13.0);               // (not all round)
+    float r = 0.16 + 0.30 * fract(h * 7.0 + k);
+    float in1 = 1.0 - smoothstep(0.65 * r, r, length(d));
+    return vec4(d * (in1 / r), in1, k);
+}
+// how much of the stones a pixel `px` metres wide still shows: none by 1.6 cm, before they could shimmer
+float asphaltStonesShown(float px) { return 1.0 - smoothstep(0.004, 0.016, px); }
+float asphaltGrain(float u, float v) { return vnoise2(u * 27.0, v * 27.0); }
 vec3 surfAsphalt(vec3 base, float u, float v) {
-    // ASPHALT (ADR-0378; Glenn: "the roads probably also need some kind of asphalt texture"): the binder's dark field
-    // with its broad blotches; the AGGREGATE showing through it, light stone flecks a few centimetres across; a REPAIR
-    // here and there, a fresher black with a hard edge; and thin dark CRACK seams. The fine terms fade with distance
-    // (fwidth: what a pixel covers) so far road settles to its average instead of shimmering.
+    // ASPHALT (ADR-0378, #450): the tar's dark field with its broad blotches; the stones in it; a coarser grain of a few
+    // centimetres that carries on where the stones are too small to see; and thin dark CRACK seams. Each fades with
+    // distance (fwidth: what a pixel covers) to its own average, so far road neither shimmers nor changes shade.
     float px = max(SURF_FWIDTH(u), SURF_FWIDTH(v));
-    float fine = clamp(1.0 - px * 25.0, 0.0, 1.0);     // the flecks: gone by ~4 cm a pixel
-    float mid = clamp(1.0 - px * 4.0, 0.0, 1.0);       // the cracks: gone by ~25 cm a pixel
-    float spk = vnoise2(u * 30.0, v * 30.0), blotch = fbm2(u * 0.4, v * 0.4);
-    float shade = 0.86 + 0.20 * (spk - 0.5) * fine + 0.10 * (blotch - 0.5);
-    float stones = smoothstep(0.70, 0.88, vnoise2(u * 55.0 + 3.1, v * 55.0 - 1.7)) * fine;
-    shade *= 1.0 + 1.6 * stones;
-    float patchN = fbm2(u * 0.12 + 7.3, v * 0.12 - 2.9);
-    shade *= mix(1.0, 0.80, smoothstep(0.66, 0.67, patchN));
-    float seam = abs(fbm2(u * 0.7 + 1.1, v * 0.7 + 4.2) - 0.5);
-    float crack = (1.0 - smoothstep(0.0, 0.010 + px * 0.5, seam)) * smoothstep(0.35, 0.65, fbm2(u * 0.2 - 3.0, v * 0.2 + 1.0));
-    shade *= 1.0 - 0.45 * crack * mid;
-    // (x1.6: the bundle's 0.085 is fresh-laid black; a city's roads are a weathered grey, ~0.13)
-    return base * clamp(shade * 1.6, 0.8, 3.0);
+    float fine = asphaltStonesShown(px);
+    float grain = clamp(1.0 - px * 25.0, 0.0, 1.0);    // gone by 4 cm a pixel
+    float mid = clamp(1.0 - px * 4.0, 0.0, 1.0);       // the cracks: gone by 25 cm a pixel
+    float shade = 1.0 + 0.16 * (fbm2(u * 0.4, v * 0.4) - 0.5);
+    if (grain > 0.0) {
+        float n = asphaltGrain(u, v);
+        shade += 0.42 * (n - 0.5) * grain;
+        if (fine > 0.0) {
+            vec4 stone = asphaltStone(u, v, n);
+            shade *= mix(1.0, mix(0.86, 0.80 + 1.50 * stone.w * stone.w, stone.z), fine);
+        }
+    }
+    if (mid > 0.0) {
+        float cracked = smoothstep(0.48, 0.62, fbm2(u * 0.2 - 3.0, v * 0.2 + 1.0));
+        if (cracked > 0.0) {
+            float seam = abs(fbm2(u * 0.7 + 1.1, v * 0.7 + 4.2) - 0.5);
+            shade *= 1.0 - 0.45 * mid * cracked * (1.0 - smoothstep(0.0, 0.006 + px * 0.5, seam));
+        }
+    }
+    // (x1.45: the bundle's 0.085 is fresh-laid black; a city's roads are a weathered grey, ~0.12)
+    return base * shade * 1.45;
+}
+// WHAT TRAFFIC DOES TO A LANE (#450). `lane`: metres from the lane's centre line, and along it (the road's mesh carries
+// them). x: where the wheels run, polished paler and smoother; y: the middle, dark with what drips from engines.
+vec2 laneWear(vec2 lane, float u, float v) {
+    float a = (abs(lane.x) - 0.82) / 0.30, b = lane.x / 0.34;
+    float uneven = 0.45 + 1.1 * vnoise2(u * 0.13 + 5.3, v * 0.13 - 8.1);   // (some stretches more than others)
+    return vec2(exp(-a * a), exp(-b * b)) * uneven;
+}
+vec3 surfCarriageway(vec3 base, vec2 lane, float u, float v) {
+    vec3 c = surfAsphalt(base, u, v);
+    vec2 wear = laneWear(lane, u, v);
+    c *= (1.0 + 0.16 * wear.x) * (1.0 - 0.17 * wear.y);
+    // the dust the wheels leave alone, toward the lane's edge
+    c *= mix(vec3(1.0), vec3(0.97, 0.94, 0.88), smoothstep(1.25, 1.75, abs(lane.x)));
+    // A REPAIR: a square-cut piece laid later, darker, a line of sealing tar round it. One 16 m of lane in seven has one.
+    float bay = floor(lane.y / 16.0), side = sign(lane.x);
+    float h = hash21(bay + 31.0 * side, floor(u / 64.0) + 17.0 * floor(v / 64.0));
+    if (h < 0.14) {
+        float k = fract(h * 91.0), m = fract(h * 337.0);
+        vec2 centre = vec2(0.75 * side, (bay + 0.3 + 0.4 * k) * 16.0), halfSize = vec2(0.45 + 0.25 * m, 0.7 + 1.6 * k);
+        vec2 q = abs(lane - centre) - halfSize;
+        float away = max(q.x, q.y), px = max(SURF_FWIDTH(u), SURF_FWIDTH(v));
+        float inside = 1.0 - smoothstep(-px, px, away);
+        float tar = (1.0 - smoothstep(0.02, 0.03 + px, abs(away))) * clamp(1.0 - px * 8.0, 0.0, 1.0);
+        c *= (1.0 - 0.22 * inside) * (1.0 - 0.45 * tar);
+    }
+    return c;
+}
+// THE ROAD'S RELIEF: xy, how the stones lean its normal (world x and z); z, what they and the wear add to its roughness.
+// No broader bumps: a low lamp or a headlight skims the road, and the waves of 3 to 40 cm that were here broke its
+// light into black and white blotches (#450).
+vec3 roadRelief(uint id, vec3 worldPos, vec2 lane) {
+    float px = max(SURF_FWIDTH(worldPos.x), SURF_FWIDTH(worldPos.z));
+    float fine = asphaltStonesShown(px);
+    vec3 relief = vec3(0.0);
+    if (fine > 0.0) {
+        vec4 stone = asphaltStone(worldPos.x, worldPos.z, asphaltGrain(worldPos.x, worldPos.z));
+        relief = vec3(stone.xy * 0.30, 0.16 * (0.5 - stone.z)) * fine;
+    }
+    if (id == SURF_CARRIAGEWAY) relief.z -= 0.09 * laneWear(lane, worldPos.x, worldPos.z).x;
+    return relief;
 }
 vec3 surfPavement(vec3 base, float u, float v) {
     const float slab = 1.2;
@@ -181,8 +251,8 @@ vec3 surfRoadMarkings(vec3 base, float mu, float mv, float wu, float wv) {
     return c;
 }
 
-// A SURFACE'S COLOUR by its id (1..11; any other: `base`), on a point with normal `n`; `meshUV` the road's road-local
-// coordinates (id 11). mesh.frag's applySurface and the rays' hits both call it.
+// A SURFACE'S COLOUR by its id (SURF_IS_ANALYTIC; any other: `base`), on a point with normal `n`; `meshUV` the road's road-local
+// coordinates (id 11) or its lane's (26). mesh.frag's applySurface and the rays' hits both call it.
 vec3 surfaceAlbedo(uint id, vec3 base, vec3 worldPos, vec3 n, vec2 meshUV) {
     vec2 uv = surfUV(worldPos, n);
     vec3 c;
@@ -198,6 +268,7 @@ vec3 surfaceAlbedo(uint id, vec3 base, vec3 worldPos, vec3 n, vec2 meshUV) {
         case 9u:  c = surfCobble(base, uv.x, uv.y); break;
         case 10u: c = surfWood(base, uv.x, uv.y); break;
         case 11u: c = surfRoadMarkings(base, meshUV.x, meshUV.y, uv.x, uv.y); break;
+        case SURF_CARRIAGEWAY: c = surfCarriageway(base, meshUV, uv.x, uv.y); break;
         default:  return base;
     }
     return clamp(c, 0.0, 1.0);

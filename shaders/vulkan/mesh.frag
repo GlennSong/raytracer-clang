@@ -300,7 +300,7 @@ vec3 triplanarNormal(sampler2D t, vec3 p, vec3 n, vec3 w, float strength) {
 }
 
 vec3 applySurface(uint id, vec3 base, vec3 worldPos, vec3 n, vec2 meshUV, float time) {
-    if (id >= 1u && id <= 11u) return surfaceAlbedo(id, base, worldPos, n, meshUV);   // (surfaces.glsl)
+    if (SURF_IS_ANALYTIC(id)) return surfaceAlbedo(id, base, worldPos, n, meshUV);   // (surfaces.glsl)
     vec3 c;
     switch (id) {
         case 12u: c = surfWater(base, meshUV.x, meshUV.y, worldPos, time); break;
@@ -322,21 +322,11 @@ vec3 applyCheckerboard(vec3 albedo, vec3 worldPos) {
 // perturbs whatever normal that produced — road and terrain add to it, water
 // replaces it outright.
 
-// Road micro-relief. The 0.35 tilt (not 0.6) is deliberate: the harder tilt was
-// tuned under the SUN, but street lamps are close, low lights whose direction
-// rakes the surface — the old tilt turned their pools into blotchy patches.
-// Ported from surface_road.metal (metal c5fe504).
-void surfaceReliefRoad(vec3 worldPos, inout vec3 normal, inout float rough) {
-    float rx = worldPos.x, rz = worldPos.z;
-    float b0 = vnoise2(rx * 2.6, rz * 2.6) + 0.5 * vnoise2(rx * 11.0, rz * 11.0)
-             + 0.3 * vnoise2(rx * 37.0, rz * 37.0);
-    float bx = vnoise2(rx * 2.6 + 0.4, rz * 2.6) + 0.5 * vnoise2(rx * 11.0 + 1.7, rz * 11.0)
-             + 0.3 * vnoise2(rx * 37.0 + 2.3, rz * 37.0) - b0;
-    float bz = vnoise2(rx * 2.6, rz * 2.6 + 0.4) + 0.5 * vnoise2(rx * 11.0, rz * 11.0 + 1.7)
-             + 0.3 * vnoise2(rx * 37.0, rz * 37.0 + 2.3) - b0;
-    normal = normalize(normal + vec3(-bx, 0.0, -bz) * 0.35);
-    float spk = vnoise2(rx * 23.0, rz * 23.0);
-    rough = clamp(rough + (spk - 0.5) * 0.25, 0.8, 1.0);   // (dry asphalt stays rough: never a mirror fleck)
+// The road's: asphalt's stones and the wear of its lanes (roadRelief, surfaces.glsl).
+void surfaceReliefRoad(uint id, vec3 worldPos, vec2 meshUV, inout vec3 normal, inout float rough) {
+    vec3 relief = roadRelief(id, worldPos, meshUV);
+    normal = normalize(normal + vec3(relief.x, 0.0, relief.y));
+    rough = clamp(rough + relief.z, 0.8, 1.0);   // (dry asphalt stays rough: never a mirror fleck)
 }
 
 // Natural ground micro-relief: slope-scaled normal perturbation (steep rock
@@ -416,7 +406,7 @@ void surfaceReliefWater(vec3 worldPos, vec2 meshUV, float time, vec3 cameraPos,
 // dispatcher in surfaces.metal.
 void applySurfaceRelief(uint id, vec3 worldPos, vec2 meshUV, float time,
                         vec3 cameraPos, inout vec3 normal, inout float rough) {
-    if (id == 11u || id == 7u) surfaceReliefRoad(worldPos, normal, rough);   // (asphalt too: ADR-0378)
+    if (SURF_IS_ROAD(id)) surfaceReliefRoad(id, worldPos, meshUV, normal, rough);
     else if (id == 13u) surfaceReliefTerrain(worldPos, normal, rough);
     else if (id == 12u) surfaceReliefWater(worldPos, meshUV, time, cameraPos,
                                            normal, rough);
@@ -1324,8 +1314,9 @@ void main() {
             // it (`puddle`, by id), only flat ground. A puddle is a flat mirror of water: the floor darkened under it,
             // the roughness water's, the normal the face's (the reflections show the street in it); rings while it
             // rains (the rain at the camera). As the ground dries they shrink back into the dips and the gutters.
-            if (wet > g.puddles.x && sid < 24u && geomN.y > 0.96) {
-                const float share = g.puddle[sid >> 2u][sid & 3u];
+            const uint poolId = sid == SURF_CARRIAGEWAY ? 7u : sid;   // (the carriageway's pools are asphalt's)
+            if (wet > g.puddles.x && poolId < 24u && geomN.y > 0.96) {
+                const float share = g.puddle[poolId >> 2u][poolId & 3u];
                 if (share > 0.0) {
                     // (how full: the weather's own puddle fill, later and slower than the film -- ADR-0634)
                     const float level = g.rainParts.z * share;
