@@ -97,7 +97,8 @@ Compute: `irradiancePipeline`, `brdfLUTPipeline`, `prefilterPipeline`,
   `shadowInstanceBuffers`, `lastModelBuffers`) indexed by `frameIndex`.
   `layOutOpaque` writes the opaque instances ONCE a frame, at the ring's start; the prepass and the lit pass draw the
   same `opaqueBatches`, and glass and overlays follow in the ring. The first ring grows to the frame; a shadow
-  overflow drops casters and says so.
+  overflow drops casters and says so. `beginFrame` waits for the frame that last used the slot (`frameCommands`): index a
+  buffer the CPU writes by `frameIndex`, and write it only after `beginFrame`.
 - **Two sizes.** `framebufferWidth/Height` is what the scene is drawn at, `displayWidth/Height` the window's. They differ
   only while MetalFX enlarges. A pass that reads depth or normals beside `postImage` goes by uv, not by pixel.
 

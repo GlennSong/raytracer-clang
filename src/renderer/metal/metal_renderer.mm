@@ -85,9 +85,9 @@ static constexpr uint32_t SHADOW_MAX_INSTANCES = 16384;
 
 // Dynamic per-frame GPU buffers (instance transforms) are ring-buffered this
 // many deep so the CPU writing frame N+1 never stomps data the GPU is still
-// reading for frame N. nextDrawable caps the CPU at ~maximumDrawableCount (3)
-// frames ahead, so a 3-deep ring is always free by the time it's reused — no
-// fence needed.
+// reading for frame N. beginFrame waits for the frame that last used the slot:
+// nextDrawable alone mostly holds the CPU back that far, but not always (four
+// frames were seen unfinished while a level loaded on a busy machine).
 static constexpr int MAX_FRAMES_IN_FLIGHT = 3;
 
 // Where the composited frame goes, and how it reaches the display.
@@ -867,6 +867,7 @@ struct MetalRenderer::Impl {
     uint32_t shadowMaxInstances = SHADOW_MAX_INSTANCES;   // setInstanceCapacities
     uint64_t lastOverflowWarnFrame = 0;                   // rate-limits the log
     int frameIndex = 0;                                   // advances each beginFrame
+    id<MTLCommandBuffer> frameCommands[MAX_FRAMES_IN_FLIGHT];   // each slot's last frame, waited for before it is written again
     uint64_t frameCount = 0;                              // monotonic; drives SSAO jitter
     // Measured GPU time of the last COMPLETED frame (ms), written from Metal's
     // completion handler on an arbitrary thread and read by the frame ledger on
@@ -939,9 +940,8 @@ struct MetalRenderer::Impl {
     // byte-identical to a clean one. Street lamps made it visible, they did
     // not cause it — the race has been here as long as this buffer has.
     //
-    // Three deep matches the drawable queue: nextDrawable blocks once three
-    // are in flight, so the CPU can never be more than three frames ahead of
-    // the GPU and can never land on a buffer still being read.
+    // Three deep, as every ring: beginFrame waits for the frame three back, and
+    // setLights moves on once a frame, so it never lands on a buffer still read.
     static constexpr int kLightRing = 3;
     id<MTLBuffer> lightRing[kLightRing];
     int lightRingIndex = 0;
@@ -5128,6 +5128,8 @@ void MetalRenderer::beginFrame() {
     // still reading for an in-flight earlier frame (fixes instance tearing —
     // trees popping to a neighbor's transform for a frame).
     impl->frameIndex = (impl->frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
+    [impl->frameCommands[impl->frameIndex] waitUntilCompleted];
+    impl->frameCommands[impl->frameIndex] = nil;
     impl->frameCount++;
     impl->readOcclusion();
 
@@ -7715,6 +7717,7 @@ void MetalRenderer::endFrame() {
                                std::memory_order_relaxed);
         }];
     }
+    impl->frameCommands[impl->frameIndex] = impl->currentCommandBuffer;
     [impl->currentCommandBuffer commit];
     // Before any waitUntilCompleted below: a compositor-driven surface wants to
     // close its frame as soon as the work is submitted, not after we have

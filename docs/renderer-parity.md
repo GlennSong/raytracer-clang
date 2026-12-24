@@ -532,6 +532,15 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
     them. Only a level with a `render.gi` block pays it: today the island and three small test levels.
   - *Metal's own checking* reports nothing.
   - *Nothing solid near the camera, nothing gathered:* on a bare beach the sky's light stands, by the same rule as Vulkan's.
+  - ***Open: twice the probes held wrong colours,*** in `ci_town` at 16:00 with `RT_GI=1` (camera `16 3 70 -20 90`). `view 12`
+    showed blue and black patches on the road and a black car, for the 35 s it was watched; the other time one patch of
+    road was magenta. Red or green light below zero would look like that. It has not come back in some 60 launches, 30 of
+    them with every ray, mesh colour and material checked for values out of range. Not the cause: NaN getting past the
+    shader's test, light kept over a skip of the clock, the clouds' shadow (off in both), or a buffer written while it was
+    read (forced on purpose, the probes stayed right). If you see it: `view 12`, `gi? x y z`, and note what stands near.
+- **2026-12-24, Metal waits for the frame three back** before it writes that frame's buffers again. It had counted on the
+  window system to hold it back. That failed once while a level loaded on a busy machine: four frames were unfinished with
+  three sets of buffers. Six busy launches since had two at most, so as a rule there is nothing to wait for.
 - **2026-12-24, the real room in the nearest panes on Metal (M3, plugged in, 2056 x 1302):** `brick_loft_lab` at 22:00,
   behind the shop window.
   - *Seen, on and off.* The glass shows the room's far walls and the lit corridor with a dark box before it, where the
