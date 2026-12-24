@@ -439,6 +439,18 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
 - **2026-12-23, what lighting the street costs (same Mac, plugged in, shaders with one part off at a time):** of the scene
   pass's 8.3 ms the asphalt's pattern is 1.9 and the sun's shadow about 0.9; lamps beyond the first cost nothing at noon.
   With no lighting at all the pass takes 0.9. No single part is broken; the rest is spread through the one large shader.
+- **2026-12-23, the three odd things of that first run looked into: none points to a Metal fault.** No Vulkan picture was
+  taken, so what follows about Vulkan comes from its code and the notes.
+  - *The blotchy road under headlights* is the road's bumps (`surfaceReliefRoad`, the same text in both renderers): with
+    them off the blotches go. The asphalt as a whole is #450.
+  - *The black night sky* is the physical sky's, already open as #343 and noted when that sky became the default
+    (ADR-0505). Metal's star and glow code reads the same as `sky.frag`. In `ci_town` at 22:00, with the exposure
+    settled, the stars are there but almost too faint to see; MetalFX off changes nothing; and after
+    `daynight sky classic` the same view is full of stars. Their brightness is set in shared code
+    (`celestialScale`, day_night_system.cpp).
+  - *The backwards sign* ("Sutherland's") is seen from behind; from its own street it reads correctly. The board stands at
+    the edge of the tower's ground floor (`towerSignsOf`), but this tower is a stack of shifted boxes, so the upper
+    storeys leave part of it standing free. The board is drawn from both sides, so its back shows the letters reversed.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray
