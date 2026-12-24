@@ -59,7 +59,13 @@ public:
             RoadMesh m;
             m.mesh = bundle::unpackMesh(pm);
             m.name = pm.name;
-            m.albedo = Vec3(pm.albedo[0], pm.albedo[1], pm.albedo[2]);
+            // The mesher paints each part's colour on its vertices, and every renderer multiplies that by the material's:
+            // giving the material the same colour squared it, and asphalt's 0.085 was drawn as 0.007 (#450). So the
+            // colour is the vertices' alone, and the few the mesher left unpainted (white) take their part's here.
+            const Vec3 part(pm.albedo[0], pm.albedo[1], pm.albedo[2]);
+            for (Vertex& v : m.mesh.vertices)
+                if (v.color.x == 1.0f && v.color.y == 1.0f && v.color.z == 1.0f) v.color = part;
+            m.albedo = Vec3(1, 1, 1);
             m.roughness = pm.roughness;
             if (pm.name == "guardrail") m.metallic = 0.18f;   // weathered galvanising, not a mirror
             if (pm.name == "canopy") m.metallic = 0.3f;       // a station's ribbed steel roof, galvanised
