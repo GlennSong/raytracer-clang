@@ -43,8 +43,9 @@ the whole graph in one command buffer:
    X-mirrored cube-face projection flips winding) — the one place that differs
    from the main pass.
 2. **Shadow pass** — per cascade (`activeCascadeCount`, ≤ `RT_MAX_CASCADES`),
-   depth-only into `shadowMap` (Depth32Float 2D array, 2048²×4). Conservative
-   sphere cull per cascade; `shadowInstancedPipeline` + `terrainShadowPipeline`,
+   depth-only into `shadowMap` (Depth32Float 2D array, 2048²×4). The boxes are `cascade_fit.h`'s, and
+   `shadowCascades` hands them to the engine, which queues what stands in one but out of view as
+   `FLAG_SHADOW_ONLY`. Each cascade then draws only what can cast into it; `shadowInstancedPipeline` + `terrainShadowPipeline`,
    and `shadowCutPipeline` (the only one with a fragment stage) for leaf cards. Then, while it rains or the ground is
    wet, the **rain map** (`rainMap`, 2048² of its own): what stands round the camera seen straight down, by the same two
    caster loops. Drawn only when due (`rainHere`, from `setLights`); `askRainCover` and `lightTheFarRain` read it.

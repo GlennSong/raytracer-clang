@@ -285,6 +285,18 @@ float3 terrainMapNormal(texture2d<float> map, sampler s, constant GroundUniforms
     return normalize(mix(vertexN, mapN, clamp((eyeDistance - ground.fades.x) * ground.fades.y, 0.0, 1.0)));
 }
 
+// THE MOUNTAINS' SHADOW: how much of the light `L` clears the ridges round a point, by the map the engine marched toward
+// it. Follows shaders/vulkan/lighting_common.glsl terrainShadow at ea0bca24: a soft edge of about 1.4 degrees, and outside
+// the map nothing shadows.
+float terrainShadow(texture2d<float> map, constant GroundUniforms& ground, float3 wp, float3 L) {
+    if (ground.horizon.w < 0.5) return 1.0;
+    const float2 uv = (wp.xz - ground.horizon.xy) * ground.horizon.z;
+    if (any(uv < 0.0) || any(uv > 1.0)) return 1.0;
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    const float ridge = ground.horizonLow + ground.horizonSpan * map.sample(smooth, uv, level(0.0)).r;
+    return smoothstep(ridge - 0.012, ridge + 0.012, L.y);
+}
+
 // SNOW HAS DEPTH (ADR-0210): the drawn ground rises with the snow on it (u its weight), up to 0.6 m, where `rises` is 1.
 // Drawn and cast alike, or a snowfield would shadow itself (terrain.vert).
 float snowRise(float u, float rises) { return rises * 0.6 * smoothstep(0.25, 0.9, u); }

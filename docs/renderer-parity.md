@@ -73,7 +73,7 @@ How to read the columns:
 | Directional / point / spot lights | ✅ | ✅ | 🟡 | ADR-0017 physical units. WebGPU loops 32 lights a frame; Vulkan and Metal light from clusters (see Clustered lights). |
 | Room lights kept to their rooms, and their bounce (ADR-0365, 0657) | ✅ | ✅ | ❌ | A room's light stops at its walls and ceiling (`roomLightInside`), and gives the room about half as much again off its surfaces (`roomBounce`). Metal since 2026-12-24 (`lighting_brdf.metal`); without light probes the guess stands everywhere indoors, as on Vulkan where no probe reaches. |
 | Fog | ✅ | ✅ | ⚠️ | Aerial-perspective fog in `mesh.frag` (1-exp(-density·dist)), params via the globals UBO `fog` field. Vulkan fades toward the **sky** the surface occludes (d9003dd7; Metal's scattering sky does the same). WebGPU still fades toward the fixed `fog.rgb` — the old Vulkan behaviour that turned night distances white. |
-| Underwater (#58): absorption, caustics, Snell's window | ✅ | ❌ | ❌ | 2026-09-28, Vulkan only (`composite.frag` `underwaterScene`, driven by `SceneLighting::underwater` from UnderwaterSystem): per-channel absorption along each ray's underwater path, iterated-warp caustics on up-facing bed, the surface from below (sky disc inside ~48.6 deg, the depths mirrored outside). Device-verified on the RTX 3080 in river_valley's sea. Metal and WebGPU ignore the params (surface-level scenes unchanged). |
+| Underwater (#58): absorption, caustics, Snell's window | ✅ | 🟡 | ❌ | 2026-09-28, Vulkan only (`composite.frag` `underwaterScene`, driven by `SceneLighting::underwater` from UnderwaterSystem): per-channel absorption along each ray's underwater path, iterated-warp caustics on up-facing bed, the surface from below (sky disc inside ~48.6 deg, the depths mirrored outside). Device-verified on the RTX 3080 in river_valley's sea. Metal and WebGPU ignore the params (surface-level scenes unchanged). Metal since 2026-12-24 (`post_composite.metal`), seen in `river_valley` by day and at night, with no Vulkan picture beside it. |
 | Transparency / alpha blending | 🟡 | ✅ | ❌ | Material `opacity < 1` routes to a blended pipeline (Vulkan: premultiplied, no depth write, normal G-buffer masked), drawn back-to-front after opaque. Vulkan has been in daily use through the glass work (Sept–Oct) but no formal device check is logged. **WebGPU has no transparent pass**: `opacity` is ignored, so glass, water panes and sprites draw opaque. |
 | Alpha-tested foliage + depth prepass | ✅ | 🟡 | 🟡 | `mesh.frag` discards under the albedo alpha mask (FLAG_ALPHA_TEST) — the visual cutout. Vulkan (ADR-0651): ONE depth + normal prepass for the whole near opaque scene and the terrain (350 m), `mesh.frag` with DEPTH_PREPASS so its cuts match, the scene pass depth-equal over it; it feeds the ambient occlusion. Metal has the same (`lighting_prepass.metal`, 2026-12-24); grass and what is seen only from the front stay out of it. WebGPU none. |
 
@@ -88,7 +88,7 @@ How to read the columns:
 | Feature | Vulkan | Metal | WebGPU | Notes |
 | --- | --- | --- | --- | --- |
 | Procedural sky + day/night + FBM clouds | ✅ | ✅ | ⚠️ | `sky.frag`; part of the verified arena render. WebGPU's `fs_sky` draws the gradient, sun, moon, stars and city glow but **no 2D cloud layer**. |
-| Terrain horizon shadows (mountains) | ✅ | ❌ | ❌ | 2026-08-26: `terrainShadow` in mesh.frag — an R8 horizon map (set 0 binding 4; `setTerrainHorizon`) of sin(horizon elevation) toward light 0, marched on the CPU from a 256² raster of the analytic terrain (`engine/procgen/terrain_horizon.*`, job-pool rows) whenever the light moves > 2°; multiplies the cascade visibility. The camera-side disc occlusion is backend-agnostic (CPU). Metal/WebGPU: the `setTerrainHorizon` seam is a no-op — bind the texture and port the 12-line lookup. |
+| Terrain horizon shadows (mountains) | ✅ | 🟡 | ❌ | 2026-08-26: `terrainShadow` in mesh.frag — an R8 horizon map (set 0 binding 4; `setTerrainHorizon`) of sin(horizon elevation) toward light 0, marched on the CPU from a 256² raster of the analytic terrain (`engine/procgen/terrain_horizon.*`, job-pool rows) whenever the light moves > 2°; multiplies the cascade visibility. The camera-side disc occlusion is backend-agnostic (CPU). Metal/WebGPU: the `setTerrainHorizon` seam is a no-op — bind the texture and port the 12-line lookup. Metal since 2026-12-24 (`terrainShadow` in `surface_terrain.metal`, fragment texture 21), seen in `river_valley` before sunset. |
 | Stars + Milky Way (celestial sphere) | ✅ | 🟡 | 🟡 | 2026-08-26: `starField` — procedural field hashed on a seamless 3-D LATTICE over the EQUATORIAL frame (`skyCelX/Y/Z` globals, rotated by sidereal time on the CPU; one candidate per voxel, 27-neighbour lookup), power-law brightness, blue-white..warm tint, Milky Way band on the real galactic pole; gated by `skyStars.x` (day / moon wash), horizon extinction, under the clouds. Vulkan device-run on the metro; `environment.metal` (both paths) and `mesh.wgsl` mirror it, uncompiled here. |
 | Moon disc with phases (the month) | ✅ | 🟡 | 🟡 | 2026-08-26: `moonDisc` — a sphere disc lit from the TRUE sun (`skyMoonDir`/`skyMoonSun` globals), crescent/quarter/full by construction, earthshine floor, glow ∝ lit fraction. Vulkan device-run on the metro (reference); `environment.metal` (both the procedural and scattering paths) and `mesh.wgsl` mirror it, uncompiled here. |
 | HDR equirectangular environment | 🟡 | ✅ | 🟡 | Vulkan and WebGPU sample the equirect directly (`uploadTextureHDR`); unverified. |
@@ -116,7 +116,9 @@ How to read the columns:
 | Feature | Vulkan | Metal | WebGPU | Notes |
 | --- | --- | --- | --- | --- |
 | Clustered lights (default on Vulkan and Metal; `RT_CLUSTERED=0` is the forward A/B) | ✅ | ✅ | ❌ | ADR-0361 (723b3d77) built it; ADR-0363 made it the default. A froxel grid binned on the GPU (`cluster_bin.comp`, ADR-0364; `RT_GPU_CLUSTERS=0` bins on the CPU with `light_clusters.cpp`), three SSBOs at set 0 bindings 8–10; `mesh.frag` loops only its froxel's lights, the sun from the 32. `Renderer::lightCapacity()` tells LightSystem (ADR-0362) how many it may hand over: 4,096 on these two, 31 on WebGPU and in a headset, where the picked set is trimmed by importance. Metal since 2026-12-24: `cluster_bin.metal` makes the same lists, always on the GPU, and `RT_CLUSTER_CHECK=1` holds them against the CPU's. Its world boxes for the rays' hits (ADR-0640) and the lamps' shadows (ADR-0667) wait for ray tracing. |
-| Shadow caster culling per cascade | ✅ | ✅ | 🟡 | Vulkan fcbdb2bf (each cascade drew the whole frame; `RT_NO_SHADOW_CULL` A/B). Metal has its own per-cascade test (`RT_OLD_SHADOW_CULL` A/B). WebGPU carries per-cascade cull data, unrun. |
+| Shadow caster culling per cascade | ✅ | ✅ | 🟡 | Vulkan fcbdb2bf (each cascade drew the whole frame; `RT_NO_SHADOW_CULL` A/B). Metal has its own per-cascade test (`RT_OLD_SHADOW_CULL` A/B). WebGPU carries per-cascade cull data, unrun. Since 2026-12-24 Metal takes its cascades from `cascade_fit.h` like the others. |
+| Shadows from what the camera does not see (ADR-0581) | ✅ | ✅ | ❌ | `shadowCascades` tells the engine where the shadow boxes are, and what stands in one is drawn for its shadow alone. Metal since 2026-12-24; before, a post behind the camera cast none. `RT_NO_SHADOW_REACH=1` A/B on both. |
+| Steady highlights on bumpy surfaces (specular anti-aliasing, ADR-0377) | ✅ | ✅ | ❌ | `mesh.frag`, `lighting_surface.metal` (2026-12-24): a normal that turns within one pixel widens the highlight, and an indoor finish takes a twelfth of its relief. Without it wooden floors glittered. |
 
 ### Materials & surfaces (new since August)
 | Feature | Vulkan | Metal | WebGPU | Notes |
@@ -237,9 +239,9 @@ goes ✅/🟡.
 7. ~~Traffic signal state~~ (written 2026-12-23, unrun).
 8. ~~Glass: filter model, 2x facade reflectance, the viewer's own glass room/ceiling panels~~ (written 2026-12-23, unrun).
 9. ~~Clouds: history reprojection, per-pixel march offsets/sun cone, cloud types, the live weather map, their shadows on the ground~~ (written 2026-12-23, unrun).
-10. Terrain horizon shadows (mountains at sunset).
+10. ~~Terrain horizon shadows (mountains at sunset)~~ (2026-12-24).
 11. ~~Sky horizon by direction (ADR-0339); the physical sky, its light and its air; auto exposure~~ (written 2026-12-23, unrun).
-12. Underwater.
+12. ~~Underwater~~ (2026-12-24).
 13. ~~Material features (triplanar, variation, top layer) and UV blend~~ (written 2026-12-23, unrun).
 14. Game UI layer (map tool, UI text, watch).
 15. ~~SSAO distance fade; emission follows paint; gust wind~~ (written 2026-12-23, unrun).
@@ -431,6 +433,13 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   A fault found on the way: Metal's own sky function has stars in it, and a raindrop asks it for the sky along the
   horizon, so a star there stood as a bright line from the ground to the top of the picture. Drops now read the sky as
   Vulkan's do, without the stars. Not seen: rain on the sea, a storm's lightning, a person soaked through.
+- **2026-12-24, shadows, highlights and underwater (Apple M3):** five gaps closed. Things behind the camera now cast their
+  shadows into the picture. Valleys fall into the mountains' shade before sunset. Wooden floors no longer glitter. A
+  shadow is looked up further off a wall the sun skims, as on Vulkan. Under water the view is blue-green, with moving light
+  on the bed and the bright disc of sky overhead. Metal's own checking reported nothing.
+  The first one is dear: in `ci_town` at 17:00, looking away from the sun, the shadow passes went from 6.8 to 19.5 ms and the
+  frame from 44 to 55 ms (`RT_UPSCALE=performance`; `RT_NO_SHADOW_REACH=1` is the old way). Nearly all of it is vertices.
+  It is what Vulkan draws too, so it stays, and it comes first when Metal is tuned.
 - **2026-12-24, why the road is black (worked out from the code and the picture, not from a Vulkan picture):** it is
   not Metal. The roads' meshes carry their colour twice: `deck_mesh.cpp` paints it on every vertex, and
   `lanes_builder.cpp` also gives it to the material. Every backend multiplies the two, so each road colour is squared.

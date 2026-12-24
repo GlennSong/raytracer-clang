@@ -1296,6 +1296,7 @@ struct MetalRenderer::Impl {
     // change to the live knob can rebuild them instead of being ignored until
     // the next window resize.
     float postEffectScaleApplied = -1.0f;
+    CascadeFit cascadeFits[RT_MAX_CASCADES];   // this frame's, for the engine's culling (shadowCascades)
     Vec3 cascadeCenter[RT_MAX_CASCADES];
     Real cascadeRadius[RT_MAX_CASCADES] = {0};
     int activeCascadeCount = 0;
@@ -1428,7 +1429,8 @@ struct MetalRenderer::Impl {
 
     // The level's baked ground maps (setTerrainNormalMap, setTerrainSurfaceMaps), and where they lie. Every lit
     // encoder binds them, whatever it draws: the lit fragment stages name their slots.
-    TextureHandle terrainNormalTex, terrainCoverTex, terrainMacroTex;
+    UnderwaterParams underwater;   // this frame's (setLights), for the composite
+    TextureHandle terrainNormalTex, terrainCoverTex, terrainMacroTex, terrainHorizonTex;
     GroundUniforms ground = {};
     void bindGroundMaps(id<MTLRenderCommandEncoder> encoder) {
         ground.detail = terrainDetail() ? 1.0f : 0.0f;
@@ -1436,6 +1438,7 @@ struct MetalRenderer::Impl {
         [encoder setFragmentTexture:textureOrWhite(terrainNormalTex) atIndex:12];
         [encoder setFragmentTexture:textureOrWhite(terrainCoverTex) atIndex:13];
         [encoder setFragmentTexture:textureOrWhite(terrainMacroTex) atIndex:14];
+        [encoder setFragmentTexture:textureOrWhite(terrainHorizonTex) atIndex:21];
     }
     // The texture, or plain white where there is none: a slot a shader names is never left empty.
     id<MTLTexture> textureOrWhite(TextureHandle h) {
@@ -3828,6 +3831,12 @@ void MetalRenderer::Impl::askRainCover() {
     }];
 }
 
+int MetalRenderer::shadowCascades(CascadeFit* out) const {
+    const int count = impl->shadowEnabled ? impl->activeCascadeCount : 0;
+    for (int c = 0; c < count; ++c) out[c] = impl->cascadeFits[c];
+    return count;
+}
+
 bool MetalRenderer::rainReach(CascadeFit& out) const {
     if (!impl->rainRedraw) return false;   // (only on a frame the map is drawn)
     out = impl->rainFit;
@@ -4817,6 +4826,8 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
               lighting.ambientMultiplier, lighting.exposure, debugView);
     }
 
+    impl->underwater = lighting.underwater;
+
     // Per-level cascade-fit overrides (0 = unset, keep the settings-driven value):
     // a large CDLOD world needs a far longer shadow range than the 150 m default.
     if (lighting.shadow.distance > 0.0f) shadowParams.distance = lighting.shadow.distance;
@@ -4836,89 +4847,35 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
         g.outerCosAngle = 0;
 
         if (lighting.sun.castsShadow && lighting.shadow.enabled) {
-            // Cascaded shadow maps (ADR-0017 Phase 5): split the camera view
-            // frustum into shadowParams.cascadeCount ranges out to
-            // shadowParams.distance and fit a texel-snapped ortho light box to
-            // each. Near cascades are small (crisp); far ones cover distance —
-            // no coverage "slice" when high up, and far better near-field
-            // resolution than one fixed camera-sized box.
-            int cascadeCount = std::max(1, std::min(shadowParams.cascadeCount,
-                                                    (int)RT_MAX_CASCADES));
-            Vec3 up = (std::abs(sunDir.y) > 0.99) ? Vec3(0, 0, 1) : Vec3(0, 1, 0);
-
-            Real camNear = static_cast<Real>(impl->cameraUniforms.nearPlane);
-            Real camFar  = static_cast<Real>(impl->cameraUniforms.farPlane);
-            Real shadowDist = std::min(static_cast<Real>(shadowParams.distance), camFar);
-            shadowDist = std::max(shadowDist, camNear * 2.0);
-            Real lambda = shadowParams.splitLambda;
-
-            // World-space corners of the full view frustum. The camera uses
-            // reverse-Z (ADR-0034 Phase 0), so in NDC the near plane is at z=1 and
-            // the far plane at z=0 — the opposite of the forward [0,1] convention.
-            auto worldCorner = [&](float nx, float ny, float nz) -> Vec3 {
-                simd_float4 c = simd_mul(impl->cameraUniforms.invViewProjection,
-                                         simd_make_float4(nx, ny, nz, 1.0f));
-                return Vec3(c.x / c.w, c.y / c.w, c.z / c.w);
-            };
-            Vec3 nearC[4] = { worldCorner(-1,-1,1), worldCorner(1,-1,1),
-                              worldCorner(1,1,1),   worldCorner(-1,1,1) };
-            Vec3 farC[4]  = { worldCorner(-1,-1,0), worldCorner(1,-1,0),
-                              worldCorner(1,1,0),   worldCorner(-1,1,0) };
-
+            // The one cascade fit, every backend's (cascade_fit.h, ADR-0580). The camera's own matrix, without the
+            // frame's jitter: the boxes must not shiver with it.
+            CascadeFitInput in;
+            in.camViewProj = impl->steadyViewProjection;
+            in.cameraEye = impl->currentCameraPos;
+            in.sunDir = sunDir;
+            in.camNear = impl->cameraUniforms.nearPlane;
+            in.camFar = impl->cameraUniforms.farPlane;
+            in.shadowDistance = shadowParams.distance;
+            in.splitLambda = shadowParams.splitLambda;
+            in.cascadeCount = shadowParams.cascadeCount;
+            in.shadowMapSize = impl->shadowMapSize;
+            in.ndcNearZ = 1.0;   // reverse-Z: the near plane at z = 1, the far at z = 0
+            in.ndcFarZ = 0.0;
+            // (RT_NO_SHADOW_SLAB=1: a cascade keeps every caster in its box, ADR-0582's A/B)
+            static const bool noSlab = std::getenv("RT_NO_SHADOW_SLAB") != nullptr;
+            in.receiverSlabs = !noSlab;
+            in.normalBias = lighting.shadow.normalBias;
+            in.pcfRadius = lighting.shadow.pcfRadius;
+            const int cascadeCount = computeCascadeFits(in, impl->cascadeFits);
             float splitArr[RT_MAX_CASCADES] = {0};
-            Real prevFar = camNear;
-            for (int c = 0; c < cascadeCount; c++) {
-                Real f = Real(c + 1) / Real(cascadeCount);
-                Real uni = camNear + (shadowDist - camNear) * f;
-                Real lg  = camNear * std::pow(shadowDist / camNear, f);
-                Real zFar = lambda * lg + (1.0 - lambda) * uni;
-                Real zNear = prevFar;
-                prevFar = zFar;
-
-                // View depth is affine along each frustum edge, so interpolate the
-                // full-frustum corners by the cascade's near/far depth fractions.
-                Real fN = (zNear - camNear) / (camFar - camNear);
-                Real fF = (zFar  - camNear) / (camFar - camNear);
-                Vec3 corners[8];
-                for (int k = 0; k < 4; k++) {
-                    corners[k]     = nearC[k] + (farC[k] - nearC[k]) * fN;
-                    corners[k + 4] = nearC[k] + (farC[k] - nearC[k]) * fF;
-                }
-                // Camera-centered cascade fit: center on the camera eye, not the
-                // frustum-slice centroid, so the covered region depends only on
-                // position — not look direction — and shadows no longer pop as you
-                // turn. The radius (distance to the slice's far corners) is
-                // orientation-independent for a rigid frustum, so the sphere still
-                // encloses the whole view cone out to this split. Costs resolution
-                // vs a tight frustum fit (half the sphere is behind the camera), the
-                // accepted trade for stability.
-                Vec3 center = impl->currentCameraPos;
-                Real radius = 0.01;   // floor avoids a zero-size ortho / snap div-by-0
-                for (auto& p : corners) radius = std::max(radius, (p - center).length());
-                radius = std::ceil(radius * 16.0) / 16.0;   // quantize to limit jitter
-
-                // Pull the light back past the sphere so tall casters above the
-                // cascade (trees) still register in the depth map.
-                Real pullback = radius + 50.0;
-                Real texelWorld = (radius * 2.0) / impl->shadowMapSize;
-
-                Mat4 lightView = Mat4::lookAt(center + sunDir * pullback, center, up);
-                Vec3 centerLS = lightView.transformPoint(center);
-                centerLS.x = std::round(centerLS.x / texelWorld) * texelWorld;
-                centerLS.y = std::round(centerLS.y / texelWorld) * texelWorld;
-                Vec3 snapped = lightView.inverse().transformPoint(centerLS);
-
-                lightView = Mat4::lookAt(snapped + sunDir * pullback, snapped, up);
-                Mat4 lightProj = Mat4::orthographic(radius * 2.0, 1.0, 0.1,
-                                                    pullback + radius);
-                Mat4 lightVP = lightProj * lightView;
-
-                impl->cascadeVP[c] = toSimd(lightVP);
-                impl->cascadeVPMat[c] = lightVP;
-                impl->shadowUniforms.cascadeViewProjection[c] = toSimd(lightVP);
-                impl->cascadeCenter[c] = snapped;
-                impl->cascadeRadius[c] = radius;
-                splitArr[c] = static_cast<float>(zFar);
+            for (int c = 0; c < cascadeCount; ++c) {
+                const CascadeFit& fit = impl->cascadeFits[c];
+                impl->cascadeVP[c] = toSimd(fit.viewProj);
+                impl->cascadeVPMat[c] = fit.viewProj;
+                impl->shadowUniforms.cascadeViewProjection[c] = toSimd(fit.viewProj);
+                impl->cascadeCenter[c] = fit.center;
+                impl->cascadeRadius[c] = fit.radius;
+                splitArr[c] = static_cast<float>(fit.splitFar);
             }
 
             impl->shadowUniforms.cascadeSplit =
@@ -5103,6 +5060,15 @@ void MetalRenderer::setTerrainNormalMap(TextureHandle map, float originX, float 
     impl->ground.normalMap = simd_make_float4(originX, originZ, on ? 1.0f / extent : 0.0f, on ? 1.0f : 0.0f);
     impl->ground.fades.x = fadeStart;
     impl->ground.fades.y = 1.0f / std::max(1.0f, fadeEnd - fadeStart);
+}
+
+void MetalRenderer::setTerrainHorizon(TextureHandle map, float originX, float originZ, float extent, float encodeLo,
+                                      float encodeHi) {
+    const bool on = map.valid() && impl->textures.get(map) && extent > 0.0f;
+    impl->terrainHorizonTex = on ? map : TextureHandle{};
+    impl->ground.horizon = simd_make_float4(originX, originZ, on ? 1.0f / extent : 0.0f, on ? 1.0f : 0.0f);
+    impl->ground.horizonLow = encodeLo;
+    impl->ground.horizonSpan = encodeHi - encodeLo;
 }
 
 void MetalRenderer::setTerrainSurfaceMaps(TextureHandle cover, TextureHandle macro, float originX, float originZ,
@@ -5857,6 +5823,9 @@ void MetalRenderer::endFrame() {
                         Vec3 wMin, wMax;
                         worldAABB(m, b.boxMin, b.boxMax, wMin, wMax);
                         if (!aabbCastsIntoCascade(cascadeVPm, wMin, wMax))
+                            continue;
+                        // ...nor what throws its shadow only where no pixel reads this cascade (ADR-0582)
+                        if (!rainMap && !sphereInCascade(impl->cascadeFits[c], (wMin + wMax) * 0.5, (wMax - wMin).length() * 0.5))
                             continue;
                     }
                     stats.shadowCasters++;
@@ -6824,6 +6793,10 @@ void MetalRenderer::endFrame() {
         compositeParams.ssrBlendStrength = ssrParams.blendStrength;
         compositeParams.bloomEnabled = bloomEnabled ? 1 : 0;
         compositeParams.bloomIntensity = bloomParams.intensity;
+        const UnderwaterParams& water = impl->underwater;
+        compositeParams.underwater = simd_make_float4(water.active ? 1.0f : 0.0f, water.surfaceY,
+                                                      std::max(0.5f, water.visibility), impl->cameraUniforms.windTime);
+        compositeParams.underwaterColor = toSimd3(water.color);
         // (No composite env cube. The scattering sky reaches the screen through
         // the SKYBOX pass — which samples the sky-view LUT directly — and the
         // composite passes sky pixels through from the scene target. That is the

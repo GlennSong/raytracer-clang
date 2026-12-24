@@ -114,10 +114,22 @@ float sampleShadowPCF(depth2d_array<float> shadowMap, sampler smp, uint slice,
 // Visibility from one cascade: 1 = lit, 0 = shadowed (1 if outside the cascade
 // bounds). The lookup point is pushed along the normal (normalBias) so the
 // compare samples just off the surface, reducing acne on slopes.
+// Where a point reads the sun's map: off its surface, on the sun's side, by the level's bias and 1.5 of the cascade's
+// texels as the sun grazes it. (By a flat 2 cm, a wall the sun skims read its own neighbouring texels and striped itself.)
+// Follows shaders/vulkan/lighting_common.glsl shadowLookup at ea0bca24.
+float3 shadowLookup(float4x4 lightVP, float3 worldPos, float3 normal, constant ShadowUniforms& shadowData) {
+    const float3 fromSun = normalize(float3(lightVP[0][2], lightVP[1][2], lightVP[2][2]));   // (the light's depth row)
+    const float facing = dot(normal, fromSun);
+    const float across = length(float3(lightVP[0][0], lightVP[1][0], lightVP[2][0]));        // (1 / the box's half width)
+    const float texel = 2.0 / (float(shadowData.shadowMapSize) * max(across, 1e-6));         // metres
+    return worldPos + (facing > 0.0 ? -normal : normal) *
+                          (shadowData.normalBias + 1.5 * texel * sqrt(max(1.0 - facing * facing, 0.0)));
+}
+
 float sampleCascade(depth2d_array<float> shadowMap, sampler smp, uint slice,
                     float4x4 lightVP, float3 worldPos, float3 normal,
                     constant ShadowUniforms& shadowData) {
-    float3 biasedPos = worldPos + normal * shadowData.normalBias;
+    float3 biasedPos = shadowLookup(lightVP, worldPos, normal, shadowData);
     float4 lightClip = lightVP * float4(biasedPos, 1.0);
     float3 ndc = lightClip.xyz / lightClip.w;
     float2 uv = ndc.xy * 0.5 + 0.5;

@@ -458,8 +458,11 @@ struct GroundUniforms {
     simd_float4 normalMap;     // xy the map's corner in the world, z 1 / its side, w 1: there is one
     simd_float4 surfaceMaps;   // the cover and macro maps', likewise
     simd_float4 fades;         // the distance each takes over from the vertices at: x and 1/length y the normals, zw cover
+    simd_float4 horizon;       // the mountains' shadow map, likewise (Renderer::setTerrainHorizon)
     float       detail;        // 1: surface relief (0: RT_TERRAIN_DETAIL=0)
-    float       _pad[3];
+    float       horizonLow;    // what its texels hold, sin(the ridge's height in the sky toward the light): at 0 ...
+    float       horizonSpan;   // ... and how much more at 1
+    float       _pad;
 };
 
 struct SSAOUniforms {
@@ -515,6 +518,8 @@ struct CompositeUniforms {
     int32_t tonemapOp;      // 0=ACES, 1=AgX (the "view transform" / film curve)
     float   gradeContrast;  // log-space contrast around middle grey (1 = neutral)
     float   gradeSaturation;// saturation around luma (1 = neutral)
+    simd_float4 underwater;       // x 1: the eye is under water, y the surface over it, z how far one sees (m), w the wind's clock (s)
+    simd_float3 underwaterColor;  // the water's own colour
     // (No cloudMode. The volumetric overlay is composited onto the SCENE target
     // by fragmentCloudComposite, a fullscreen pass — so sky pixels carry it too,
     // and this pass just passes them through. It only needed a flag back when

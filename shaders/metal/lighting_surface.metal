@@ -100,6 +100,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          texture2d<float> groundNormalMap,
                          texture2d<float> groundCoverMap,
                          texture2d<float> groundMacroMap,
+                         texture2d<float> groundHorizonMap,
                          depth2d_array<float> shadowMap,
                          texturecube_array<float> cubemapArray,
                          texture2d<float> brdfLUT,
@@ -363,6 +364,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         const float3 slope = sign(det) * deep * ((-ha * uvDx.x + hp * uvDx.y) * r1 + (-ha * uvDy.x + hp * uvDy.y) * r2);
         if (abs(det) > 1e-12) normal = normalize(abs(det) * normal - slope);
     }
+    float bumpSpread = 0.0;   // the normal map's averaged-away bumps (Toksvig, ADR-0377)
     if ((tf & 4u) && uvBlend) {
         // each mapping's relief in its own frame, mixed by the second's weight (the mesh has no tangent to give)
         const float3 ts1 = normalMap.sample(texSampler, geom.texcoord).xyz * 2.0 - 1.0;
@@ -375,6 +377,11 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         float3 T = normalize(geom.worldTangent - normal * dot(normal, geom.worldTangent));
         float3 B = cross(normal, T);
         float3 tsNormal = normalMap.sample(texSampler, geom.texcoord).xyz * 2.0 - 1.0;
+        // an indoor finish is polished: a twelfth of the outdoor bake's relief
+        if (mat.flags & MaterialFlag_Indoor) tsNormal.xy *= 0.08;
+        // the map's mips average its bumps, and an averaged normal is short: by how much the bumps in this pixel spread
+        const float len = clamp(length(tsNormal), 1e-3, 1.0);
+        bumpSpread = (1.0 - len) / len;
         normal = normalize(T * tsNormal.x + B * tsNormal.y + normal * tsNormal.z);
         if (pictureCard) {
             // the crown from behind: mirrored through the card, so its sides are still out and its top still up
@@ -396,6 +403,15 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     if (rain.g.wet.x > 0.0 && !(mat.flags & MaterialFlag_Indoor) && !isSea && !isRiver)
         rainWater = rain.onGround({surfId, mat.flags, mtl, geom.worldPosition, posDx, posDy, meshNormal, plainNormal, meshUV,
                                    uvPixel.x}, albedo, rough, normal);
+    // A bumpy surface's normal turns within one pixel, so a narrow highlight lands on this pixel and misses the next: it
+    // glitters. The normal's spread over the pixel widens the highlight to what the pixel covers; a flat face keeps its
+    // own. Follows shaders/vulkan/mesh.frag's specular anti-aliasing at 501e0209 (ADR-0377).
+    {
+        const float3 nDx = dfdx(normal), nDy = dfdy(normal);
+        const float spread = min(0.5 * (dot(nDx, nDx) + dot(nDy, nDy)) + bumpSpread, 0.25);
+        const float a = rough * rough;
+        rough = clamp(sqrt(sqrt(a * a + spread)), rough, 1.0);
+    }
     float3 viewDir = normalize(camera.cameraPosition - geom.worldPosition);
     // FLAG_FRONT_ONLY (128): the back of this surface does not exist.
     if ((mat.flags & MaterialFlag_FrontOnly) && dot(normal, viewDir) < 0.0) discard_fragment();
@@ -453,6 +469,9 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             break;
         }
     }
+    // The mountains' shadow rides the same visibility (light 0: the sun by day, the moon by night).
+    if (lightData.lightCount > 0)
+        sunV *= terrainShadow(groundHorizonMap, ground, geom.worldPosition, normalize(lightData.lights[0].direction));
     for (int i = 0; manyViews && i < lightData.lightCount && i < RT_MAX_LIGHTS; i++) {
         if (lightData.lights[i].type != LightType_Directional) continue;
         sunV *= impostorSelfShadow(farTree, albedoMap, normalMap, texSampler, farSeen,

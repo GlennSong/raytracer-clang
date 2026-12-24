@@ -308,6 +308,7 @@ vertex FragmentData vertexCrowd(
     texture2d<float> occlusionMap [[texture(18)]],        \
     depth2d<float> rainMap [[texture(19)]],               \
     texture2d<float> rainLight [[texture(20)]],           \
+    texture2d<float> groundHorizonMap [[texture(21)]],    \
     sampler shadowSampler [[sampler(0)]],                 \
     sampler envSampler [[sampler(1)]],                    \
     sampler texSampler [[sampler(2)]]
@@ -315,7 +316,7 @@ vertex FragmentData vertexCrowd(
     draw, camera, lightData, LampLists{&clusters, lamps, lampCells, lampIndices},                                \
     Rain{rainState, rainMap, shadowSampler, sampler2D{rainLight}, lightData,                                     \
          LampLists{&clusters, lamps, lampCells, lampIndices}}, shadowData, probeParams,                          \
-    probes, env, ground, groundNormalMap, groundCoverMap, groundMacroMap,                                        \
+    probes, env, ground, groundNormalMap, groundCoverMap, groundMacroMap, groundHorizonMap,                      \
     shadowMap, cubemapArray, brdfLUT, albedoMap, metalRoughMap, normalMap, aoMap, emissiveMap,   \
     prefilteredEnv, irradianceEnv, airLight, airThrough, cloudMap, occlusionMap, shadowSampler, envSampler, texSampler
 

@@ -59,6 +59,7 @@ public:
     bool setPresentSync(bool enabled) override;
     bool requestFrameDump(const std::string& path) override;
 
+    int shadowCascades(CascadeFit* out) const override;
     bool rainReach(CascadeFit& out) const override;
     void queryRainCover(const std::vector<RainQuery>& nearestFirst) override;
     std::vector<RainAnswer> rainCoverAnswers() override;
@@ -82,6 +83,8 @@ public:
                      float morphStart, float morphEnd) override;
     void setTerrainNormalMap(TextureHandle map, float originX, float originZ, float extent,
                              float fadeStart, float fadeEnd) override;
+    void setTerrainHorizon(TextureHandle map, float originX, float originZ, float extent, float encodeLo,
+                           float encodeHi) override;
     void setTerrainSurfaceMaps(TextureHandle cover, TextureHandle macro, float originX, float originZ, float extent,
                                float fadeStart, float fadeEnd) override;
     void endFrame() override;

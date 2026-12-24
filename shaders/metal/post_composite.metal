@@ -123,6 +123,74 @@ fragment DepthCarryOut fragmentDepthCarry(
     return out;
 }
 
+// --- Under the water. Follows shaders/vulkan/composite.frag (caustic, underwaterScene) at b783715f. ---
+
+// Moving caustics: the light the rippling surface gathers into bright threads on the bed. `p` in metres, a 4 m tile.
+static float caustic(float2 p, float t) {
+    constexpr float turn = 6.28318;
+    const float2 turned = p * (turn / 4.0);
+    const float2 q = turned - turn * floor(turned / turn) - 250.0;
+    float2 i = q;
+    float c = 1.0;
+    for (int n = 0; n < 4; ++n) {
+        const float tt = t * (1.0 - 3.5 / float(n + 1));
+        i = q + float2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));
+        c += 1.0 / length(float2(q.x * 0.005 / sin(i.x + tt), q.y * 0.005 / cos(i.y + tt)));
+    }
+    c = 1.17 - pow(c / 4.0, 1.4);
+    return clamp(pow(abs(c), 8.0), 0.0, 3.0);
+}
+
+// The scene from under the water. Along each view ray, up to the bed or the surface, light is absorbed (red first, blue
+// last) and replaced by what the water scatters toward the eye. A ray that reaches the surface within about 48.6 degrees
+// of straight up sees the world above; past that the surface mirrors the depths.
+static float3 underwaterScene(float3 hdr, float2 uv, float depth, float3 viewNormal, constant CameraUniforms& camera,
+                              constant CompositeUniforms& params, device const LightUniforms& light) {
+    const float3 luma = float3(0.2126, 0.7152, 0.0722);
+    const float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    const float3 cam = camera.cameraPosition;
+    const float4 nearW = camera.invViewProjection * float4(ndc, 1.0, 1.0);
+    const float3 dir = normalize(nearW.xyz / nearW.w - cam);
+    float tScene = 1e9;
+    float3 P = cam;
+    if (depth > 0.0) {   // (reverse-Z: 0 is the sky)
+        const float4 w = camera.invViewProjection * float4(ndc, depth, 1.0);
+        P = w.xyz / w.w;
+        tScene = length(P - cam);
+    }
+    const float surface = params.underwater.y, time = params.underwater.w;
+    const float tSurface = dir.y > 1e-4 ? (surface - cam.y) / dir.y : 1e9;
+    // The light that comes down into the water: measured under the physical sky, else the sky's own colours.
+    const float sunUp = max(light.skySunDir.y, 0.0);
+    const bool physical = light.skyModel == 2;
+    float down = dot(light.skyZenith, luma) * 1.2 + dot(light.skyHorizon, luma) * 0.5 +
+                 dot(light.skySunColor, luma) * sunUp * 0.08;
+    if (physical) {
+        down = max(dot(skyIrradianceSH(light, float3(0.0, 1.0, 0.0)), luma), 0.0);
+        if (light.lightCount > 0 && light.lights[0].type == LightType_Directional)
+            down += dot(light.lights[0].color, luma) * light.lights[0].intensity *
+                    max(normalize(light.lights[0].direction).y, 0.0) / M_PI_F;
+        down = max(down, 1e-9);
+    }
+    const float3 scatter = params.underwaterColor * down * exp(-max(surface - cam.y, 0.0) / 22.0) * light.preExposure * 1.6;
+    const float3 through = exp(-float3(2.6, 1.0, 0.75) / params.underwater.z * min(tScene, tSurface));
+    // (the water's own mesh, seen from below, is the surface and not the bed)
+    if (tSurface > tScene && !(depth > 0.0 && P.y > surface - 0.25)) {
+        // the bed and what stands in the water: caustics where it faces up and the sun reaches
+        const float3 n = normalize(transpose(float3x3(camera.view[0].xyz, camera.view[1].xyz, camera.view[2].xyz)) *
+                                   (viewNormal * 2.0 - 1.0));
+        const float reach = exp(-max(surface - P.y, 0.0) / 7.0) * smoothstep(0.2, 0.8, n.y) * (0.25 + sunUp);
+        return hdr * (1.0 + caustic(P.xz, time * 0.8) * 1.4 * reach) * through + scatter * (1.0 - through);
+    }
+    const float window = smoothstep(0.62, 0.70, dir.y);   // (cos 48.6 degrees = 0.661)
+    const float3 hue = mix(light.skyHorizon, light.skyZenith, smoothstep(0.66, 1.0, dir.y));
+    const float3 above = (physical ? hue / max(dot(hue, luma), 1e-4) * down : hue * 1.1) * light.preExposure *
+                         (0.9 + 0.2 * caustic(cam.xz + dir.xz / max(dir.y, 0.2) * (surface - cam.y), time * 0.6));
+    const float edge = (dir.y - 0.661) / 0.02;
+    const float3 seen = mix(scatter * 0.55, above * 1.3, window) + scatter * (exp(-edge * edge) * 0.6);
+    return seen * through + scatter * (1.0 - through);
+}
+
 fragment float4 fragmentComposite(
     CompositeOut in [[stage_in]],
     texture2d<float> sceneColor [[texture(0)]],
@@ -235,6 +303,13 @@ fragment float4 fragmentComposite(
         }
 
         hdrColor = hdr.rgb;
+    }
+    if (params.underwater.x > 0.5) {
+        // the water ripples what is seen through it: a gentle wobble of the lookup
+        const float2 wobble = 0.0015 * float2(sin(in.uv.y * 40.0 + params.underwater.w * 1.7),
+                                              cos(in.uv.x * 35.0 + params.underwater.w * 1.3));
+        hdrColor = underwaterScene(mix(hdrColor, sceneColor.sample(smp, saturate(in.uv + wobble)).rgb, 0.7), in.uv, depth,
+                                   normalTexture.read(at).xyz, camera, params, lightData);
     }
 
     // BLOOM, mixed BEFORE exposure and as a LERP, not an add.
