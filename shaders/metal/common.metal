@@ -101,11 +101,10 @@ float windGustFactor(float2 xz, float2 drift, float gust) {
 }
 
 // --- Surface primitives (kept byte-for-byte with scene.cpp) -----------------
-// The noise + planar-UV primitives the procedural surface library is built from.
-// The library ITSELF lives in surfaces_facade.metal and surface_{road,water,
-// terrain}.metal, dispatched by surfaces.metal — all of which are concatenated
-// after this file and depend on these primitives.
-constant float SURF_PI = 3.14159265;
+// The noise the procedural surface library is built from. The library ITSELF is
+// Vulkan's shaders/vulkan/surfaces.glsl (brick to road paint) and
+// surface_{road,water,terrain}.metal, dispatched by surfaces.metal — all of
+// which are concatenated after this file and depend on this noise.
 
 // Lattice hash. The classic fract(sin(x)*43758) collapses once |x| outgrows
 // float phase precision (~1e5) — routine here, where world-planar coords feed
@@ -132,13 +131,5 @@ float fbm2(float x, float y) {
     float v = 0.0, amp = 0.5, f = 1.0;
     for (int i = 0; i < 4; ++i) { v += amp * vnoise2(x * f, y * f); f *= 2.0; amp *= 0.5; }
     return v;
-}
-float tile1(float x, float m) { return x - m * floor(x / m); }
-float2 surfUV(float3 p, float3 n) {
-    if (abs(n.y) > 0.5) return float2(p.x, p.z);
-    float2 t = float2(n.z, -n.x);
-    float tl = length(t);
-    t = tl < 1e-6 ? float2(1.0, 0.0) : t / tl;
-    return float2(p.x * t.x + p.z * t.y, p.y);
 }
 

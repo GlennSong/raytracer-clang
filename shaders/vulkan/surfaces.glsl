@@ -4,7 +4,8 @@
 // red brick is red. Needs terrain_albedo.glsl's noise first. The includer may #define SURF_NO_DERIVATIVES (a compute
 // pass: no screen footprint): each surface's fine detail (flecks, cracks) is then faded as far road's is -- what a ray
 // hit's diffuse bounce wants is the surface's average.
-const float SURFACES_PI = 3.14159265;   // (mesh.frag's SURF_PI)
+// The Metal renderer loads this file too (shaders/metal/glsl_shared.metal), so keep to words both languages have.
+#define SURFACES_PI 3.14159265   // (mesh.frag's SURF_PI; a macro because Metal spells a file-wide constant another way)
 #ifdef SURF_NO_DERIVATIVES
 #define SURF_FWIDTH(x) (0.5)
 #else

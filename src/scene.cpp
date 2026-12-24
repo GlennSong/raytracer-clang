@@ -79,12 +79,11 @@ Vec3 applyCheckerboard(const Vec3& albedo, const Vec3& worldPos) {
 
 // --- Procedural surface library --------------------------------------------
 // Analytic, world-space materials a city needs (brick, concrete, roof tiles,
-// asphalt, ...), evaluated at the hit point. Each is kept byte-for-byte in step
-// with surfaces.metal's applySurface (the patterns themselves live in
-// surfaces_facade.metal and surface_{road,water,terrain}.metal) so the offline
-// tracer previews exactly what the Metal viewer draws. All take a base albedo
-// (the material/vertex colour) and return the patterned albedo. See material.h
-// Surface ids.
+// asphalt, ...), evaluated at the hit point. A copy by hand of what the viewers
+// draw (shaders/vulkan/surfaces.glsl, which Vulkan and Metal both load) so the
+// offline tracer previews it. The asphalt here is still the older, darker one
+// (docs/duplicate-sweep.md). All take a base albedo (the material/vertex colour)
+// and return the patterned albedo. See material.h Surface ids.
 double surfHash(double a, double b) {   // == common.metal hash21, bit-exact
     // Float-bits hash (see common.metal): the doubles narrow to float first so
     // the CPU preview hashes the SAME bit patterns the GPU does.

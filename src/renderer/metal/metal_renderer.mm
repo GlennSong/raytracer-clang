@@ -1294,9 +1294,9 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
 
         // --- surface library --- (each material owns its albedo *and* relief;
         // surfaces.metal dispatches, so it comes last)
-        @"shaders/metal/surfaces_facade.metal", // brick/concrete/…/wood
-        @"shaders/metal/surface_road.metal",    // after facade: calls surfAsphalt
-        @"shaders/metal/glsl_shared.metal",     // (what the next two, Vulkan's and the CPU's own text, need here)
+        @"shaders/metal/glsl_shared.metal",     // (what the shaders/vulkan files below need here)
+        @"shaders/vulkan/surfaces.glsl",        // brick, concrete … asphalt, the road's paint
+        @"shaders/metal/surface_road.metal",    // the road's relief
         @"shaders/vulkan/sea_waves.glsl",       // the sea's height
         @"shaders/vulkan/sea_caps.glsl",        // its wave trains and whitecaps
         @"shaders/metal/surface_water.metal",   // the sea, rivers and lakes

@@ -81,6 +81,9 @@ Before the waves: the `ride` verb was handled twice; one handler (48518900).
   per level) and the physical sky (ADR-0367) that Vulkan has. Since 2026-12-23 they share the air's formulas
   (`atmosphere_common.glsl`), and the older one is drawn only where the physical one is off. It can go once no level
   needs it without a day and night.
+- The surface patterns (brick, asphalt, the road's paint, ...) are written three times: `shaders/vulkan/surfaces.glsl`,
+  which Vulkan and, since 2026-12-24, Metal both load; `src/scene.cpp` for the offline tracer; and
+  `shaders/webgpu/mesh.wgsl`. The last two still have the asphalt from before ADR-0378, about half as bright.
 
 ## Waiting on the batched re-bake
 

@@ -107,7 +107,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   is GreaterEqual because the far sea is held on the far plane, where the cleared depth is also 0. The sea's three maps
   sit in the material's occlusion, metallic-roughness and emissive slots; the vertex stage reads them as well (vertex
   textures 0 to 2) to lift the waves. `DrawUniforms::sea*` say where they lie. Reflection probes do not draw water.
-- **Five Vulkan files are Metal's too:** `sea_waves.glsl`, `sea_caps.glsl`, `atmosphere_common.glsl`,
+- **Six Vulkan files are Metal's too:** `surfaces.glsl`, `sea_waves.glsl`, `sea_caps.glsl`, `atmosphere_common.glsl`,
   `sky_common.glsl` and `clouds_march.glsl` are in the module list as they are, after `glsl_shared.metal`. Do not copy a
   function out of them; the CPU's swimmer reads the sea's text as well.
 - **The clouds** (`Impl::drawClouds`): `clouds_open.metal` opens a struct, `clouds_march.glsl` fills it and the first line
@@ -163,10 +163,10 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | File | Role / key entry points |
 | --- | --- |
 | `shader_types.h` | All GPU structs (Camera/Light/Material/Instance/Shadow/Probe/Env/SSAO/SSR/Bloom/Composite/Lens/DOF/Terrain uniforms) |
-| `common.metal` | `Vertex`/`VertexOut`/`GBufferOut`, Fresnel/BRDF helpers, and the surface **primitives** (`hash21`/`vnoise2`/`fbm2`/`tile1`/`surfUV`) the library below is built from |
-| `surfaces_facade.metal` | The ten `(base, u, v)` tiling patterns: `surfBrick`, `surfConcrete`, `surfStucco`, `surfRoofTile`, `surfShingle`, `surfCorrugated`, `surfAsphalt`, `surfPavement`, `surfCobble`, `surfWood` |
-| `surface_road.metal` | `surfRoadMarkings` (albedo) + `surfaceReliefRoad` (normal/roughness). Must follow `surfaces_facade` — it calls `surfAsphalt` |
-| `glsl_shared.metal` | The few names GLSL has and Metal lacks, for `shaders/vulkan/sea_waves.glsl` and `sea_caps.glsl`, which follow it |
+| `common.metal` | `Vertex`/`VertexOut`/`GBufferOut`, Fresnel/BRDF helpers, and the noise (`hash21`/`vnoise2`/`fbm2`) the surface library below is built from |
+| `glsl_shared.metal` | The few names GLSL has and Metal lacks, for the `shaders/vulkan/` files that follow it |
+| `../vulkan/surfaces.glsl` | Vulkan's own file, loaded as it is: `surfaceAlbedo`, the colours of brick, concrete, asphalt, paving, the road's paint and the rest (ids 1 to 11), and `tile1`/`surfUV` |
+| `surface_road.metal` | `surfaceReliefRoad`: the road's and the asphalt's normal and roughness |
 | `surface_water.metal` | The sea: `seaMapAt`, `surfWater` (albedo, foam, surf), `surfaceReliefWater` (ripples). Rivers and lakes: `riverAt`, `riverColour`, `riverNormal`. Both: `waterOverBed`. After the two GLSL files |
 | `surface_terrain.metal` | `surfTerrain` (albedo) + `surfaceReliefTerrain` (slope-scaled relief); the layered ground: `terrainLayers`, `terrainRelief`, `terrainMapNormal`, `snowRise`. Before `shadows` and the lighting modules |
 | `surfaces.metal` | `applySurface` (albedo dispatch) + `applySurfaceRelief` (relief dispatch). Follows every `surface_*` module |

@@ -9,6 +9,7 @@ typedef int2 ivec2;
 typedef uint2 uvec2;
 inline bool2 lessThan(float2 a, float2 b) { return a < b; }
 inline bool2 greaterThan(float2 a, float2 b) { return a > b; }
+inline float mod(float a, float b) { return a - b * floor(a / b); }
 #define SHARED_INLINE
 #define SEA_INLINE
 // A GLSL sampler2D is a texture and how to read it in one: here a smooth picture read between its texels, its edges held
