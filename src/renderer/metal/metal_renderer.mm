@@ -4660,10 +4660,10 @@ uint32_t MetalRenderer::Impl::layOutOpaque(bool prepass, bool cutPass) {
 
     if (!lastModels.empty()) {
         const NSUInteger bytes = lastModels.size() * sizeof(simd_float4x4);
-        id<MTLBuffer>& ring = lastModelBuffers[frameIndex];
-        if (ring.length < bytes)
-            ring = [device newBufferWithLength:bytes + bytes / 2 options:MTLResourceStorageModeShared];
-        std::memcpy([ring contents], lastModels.data(), bytes);
+        if (lastModelBuffers[frameIndex].length < bytes)
+            lastModelBuffers[frameIndex] = [device newBufferWithLength:bytes + bytes / 2
+                                                               options:MTLResourceStorageModeShared];
+        std::memcpy([lastModelBuffers[frameIndex] contents], lastModels.data(), bytes);
     }
     return written;
 }
