@@ -228,6 +228,12 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             float slat = fract(geom.texcoord.y * 12.0);
             roomLight *= 0.30 + 0.70 * smoothstep(0.30, 0.40, slat);
         }
+        // EACH ROOM ITS OWN LIGHT (ADR-0378): about a fifth show only a desk lamp's warm pool, half are part-lit, a third
+        // full; and the room's tint counts twice, so a warm room and a fluorescent one keep their colour through the
+        // tone curve instead of all reading as the same white
+        const float rnd3 = fract(sin(dot(cellv, float3(71.113, 23.917, 5.331))) * 15731.743);
+        const float lit = rnd3 < 0.18 ? 0.15 : rnd3 < 0.70 ? mix(0.45, 0.8, (rnd3 - 0.18) / 0.52) : 1.0;
+        roomLight *= lit * (rnd3 < 0.18 ? float3(1.0, 0.62, 0.32) : paneTint);
         emit *= roomLight;
     }
     float ao = 1.0;
@@ -309,8 +315,10 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     }
     if (tf & 2u) {
         float4 mr = metalRoughMap.sample(texSampler, geom.texcoord);
-        rough *= mr.g;
-        mtl *= mr.b;
+        // (an indoor finish -- polished tile, marble, a wood floor -- takes a quarter of the bake's roughness variation: the
+        // outdoor bakes' pores were each a mirror for a ceiling lamp, and the floor glittered; ADR-0377)
+        rough = clamp(rough * mix(1.0, mr.g, (mat.flags & MaterialFlag_Indoor) ? 0.25 : 1.0), 0.04, 1.0);
+        mtl = clamp(mtl * mr.b, 0.0, 1.0);
     }
     if (tf & 8u) ao = aoMap.sample(texSampler, geom.texcoord).r;
     if (tf & 16u) emit *= emissiveMap.sample(texSampler, geom.texcoord).rgb;

@@ -1,8 +1,8 @@
 // --- Glass ---
 // Clear glass has no colour of its own to lay over the view: it lets nearly all of it through and ADDS what it reflects.
 // Out in the open that is the sky and the street; a window of the viewer's own building or cabin mirrors the dim room
-// behind them instead. Follows shaders/vulkan/mesh.frag at cc84070. Vulkan's ray-traced room in the nearest panes is
-// not here: Metal has no reflection rays yet, so the stand-in below serves at every distance.
+// behind them instead. Follows shaders/vulkan/mesh.frag at cc84070. In the nearest panes the
+// rays show the real room (window.metal, ray_reflect.metal); the stand-in below serves beyond them.
 
 // Is p inside the viewer's box: the building they stand in, the cabin they ride (SceneLighting::viewerBox)
 bool inViewerBox(device const LightUniforms& lights, float3 p) {
