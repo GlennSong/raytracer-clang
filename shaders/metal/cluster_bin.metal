@@ -4,8 +4,9 @@
 // middle when there are more, and write them in light order. The same box, test and cap as the CPU's `buildClusters`
 // (src/renderer/light_clusters.cpp), which RT_CLUSTER_CHECK=1 compares it with.
 //
-// Follows shaders/vulkan/cluster_bin.comp at bda3be99, but for its second grid, of world boxes round the camera
-// (ADR-0640): that one serves the ray-traced hits and the light probes, which Metal does not have yet.
+// After the froxels, a second grid: boxes of the world round the camera (ADR-0640), for what a ray hits, which the camera
+// may not see.
+// Follows shaders/vulkan/cluster_bin.comp at bda3be99.
 
 constant uint CLUSTER_SLOTS = 64u;     // kept a froxel; each owns this many places in `indices`
 constant uint CLUSTER_GATHER = 256u;   // touching lights looked at before the nearest are picked
@@ -38,6 +39,10 @@ kernel void clusterBin(
     const float zm = 0.5 * (zn + zf);
     const float3 mid = float3(0.5 * (r0 + r1) * zm, zm);
     const uint lightCount = uint(c.lightCount);
+    // (...or the box, in the world)
+    const int froxels = c.tilesX * c.tilesY * c.slices, box = int(cell) - froxels;
+    const int3 boxes = max(c.boxCount.xyz, 1);
+    const float3 boxLo = c.boxes.xyz + float3(int3(box % boxes.x, (box / boxes.x) % boxes.y, box / (boxes.x * boxes.y))) * c.boxes.w;
 
     if (t == 0u) candCount = 0u;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -48,11 +53,17 @@ kernel void clusterBin(
         float d2 = 0.0;
         if (i < lightCount) {
             const float r = lights[i].typeRange.y;
+            if (box >= 0) {
+                const float3 at = lights[i].positionIntensity.xyz, d = at - (boxLo + 0.5 * c.boxes.w);
+                const float3 q = clamp(at, boxLo, boxLo + c.boxes.w) - at;
+                hit = r > 0.0 && dot(q, q) <= r * r;
+                d2 = dot(d, d);
+            }
             float3 p = (c.view * float4(lights[i].positionIntensity.xyz, 1.0)).xyz;
             p.z = -p.z;
             // The first cut, as the CPU's: the sphere's depth span and the tiles its view-ratio span reaches. (A
             // froxel's box overhangs the view's wedge; this keeps out a light that only touches the overhang.)
-            if (r > 0.0 && p.z + r >= c.zNear && p.z - r <= c.zFar) {
+            if (box < 0 && r > 0.0 && p.z + r >= c.zNear && p.z - r <= c.zFar) {
                 const float dMin = max(p.z - r, c.zNear), dMax = min(p.z + r, c.zFar);
                 const float2 least = min((p.xy - r) / dMin, (p.xy - r) / dMax), most = max((p.xy + r) / dMin, (p.xy + r) / dMax);
                 if (all(most >= r0) && all(least <= r1) && s >= clusterSliceOf(c, dMin) && s <= clusterSliceOf(c, dMax)) {

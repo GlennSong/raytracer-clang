@@ -12,6 +12,7 @@
 
 #import <Metal/Metal.h>
 #include "../renderer.h"
+#include "../../../shaders/metal/shader_types.h"
 #include <algorithm>
 #include <cstring>
 #include <functional>
@@ -29,6 +30,7 @@ public:
         uint32_t mask = SOLID;
         bool frontOnly = false;   // FLAG_FRONT_ONLY: not there from behind, for a ray as for the eye
         float rows[12] = {};      // its transform, 3 x 4, row by row
+        RaySurface surface = {};  // what a hit on it is shaded from (its mesh's two addresses are filled in here)
     };
     struct Mesh {
         id<MTLBuffer> vertices, indices;
@@ -70,7 +72,7 @@ public:
         std::vector<Build> builds;
         size_t scratch = 0;
         uint64_t triangles = 0;
-        const auto place = [&](const Instance& in, std::vector<Row>& rows) {   // false: it waits, or does not fit
+        const auto place = [&](const Instance& in, std::vector<Row>& rows, std::vector<RaySurface>& surfaces) {   // false: it waits, or does not fit
             const int slot = slotFor(in.mesh, frame, meshOf, builds, scratch, triangles);
             if (slot < 0) return false;
             Row row = {};
@@ -86,16 +88,21 @@ public:
             row.mask = in.mask;
             row.accelerationStructureIndex = static_cast<uint32_t>(slot);
             rows.push_back(row);
+            surfaces.push_back(in.surface);
+            surfaces.back().vertices = slots_[slot].vertices.gpuAddress;
+            surfaces.back().indices = slots_[slot].indices.gpuAddress;
             return true;
         };
         moverRows_.clear();
+        moverSurfaces_.clear();
         stats.leftOut = 0;
-        for (const Instance& in : movers_) stats.leftOut += !place(in, moverRows_);
+        for (const Instance& in : movers_) stats.leftOut += !place(in, moverRows_, moverSurfaces_);
         const bool stillAgain = !stillPlaced_;
         if (stillAgain) {
             stillRows_.clear();
+            stillSurfaces_.clear();
             stillLeftOut_ = 0;
-            for (const Instance& in : still_) stillLeftOut_ += !place(in, stillRows_);
+            for (const Instance& in : still_) stillLeftOut_ += !place(in, stillRows_, stillSurfaces_);
             stillPlaced_ = stillLeftOut_ == 0 || builds.empty();   // (some wait their turn: again next frame)
         } else {
             for (const Row& row : stillRows_) slots_[row.accelerationStructureIndex].lastUsed = frame;
@@ -125,6 +132,18 @@ public:
         for (const Slot& s : slots_)
             if (s.structure) [enc useResource:s.structure usage:MTLResourceUsageRead];
     }
+    // ...and that shades what it hits: the instances' surfaces, at `index`, and the meshes they name
+    void bindSurfaces(id<MTLComputeCommandEncoder> enc, NSUInteger index) const {
+        [enc setBuffer:surfaces_[surfacesNow_] offset:0 atIndex:index];
+        std::vector<id<MTLResource>> read;
+        read.reserve(slots_.size() * 2);
+        for (const Slot& s : slots_) {
+            if (!s.structure) continue;
+            read.push_back(s.vertices);
+            read.push_back(s.indices);
+        }
+        if (!read.empty()) [enc useResources:read.data() count:read.size() usage:MTLResourceUsageRead];
+    }
 
     struct Stats {
         uint32_t instances = 0, leftOut = 0;   // in the top level; near, but over the budget or waiting to be built
@@ -141,6 +160,7 @@ private:
     struct Slot {
         id<MTLAccelerationStructure> structure;
         uint64_t lastUsed = 0;
+        id<MTLBuffer> vertices, indices;
     };
     struct Build {
         int slot;
@@ -176,7 +196,7 @@ private:
         int slot = 0;
         while (slot < static_cast<int>(slots_.size()) && slots_[slot].structure) ++slot;
         if (slot == static_cast<int>(slots_.size())) slots_.emplace_back();
-        slots_[slot] = {made, frame};
+        slots_[slot] = {made, frame, m.vertices, m.indices};
         slotOf_[keyOf(mesh)] = slot;
         used_ += made.size;
         triangles += count;
@@ -205,6 +225,14 @@ private:
         std::memcpy(to, moverRows_.data(), moverRows_.size() * sizeof(Row));
         std::memcpy(to + moverRows_.size(), stillRows_.data(), stillRows_.size() * sizeof(Row));
         for (size_t i = 0; i < count; ++i) to[i].userID = static_cast<uint32_t>(i);
+        // (read until the top is built again, which may be many frames on: so a ring of their own, a place longer)
+        surfacesNow_ = (surfacesNow_ + 1) % (RING + 1);
+        id<MTLBuffer> __strong& surfaces = surfaces_[surfacesNow_];
+        if (surfaces.length < count * sizeof(RaySurface))
+            surfaces = [device_ newBufferWithLength:count * 3 / 2 * sizeof(RaySurface) options:MTLResourceStorageModeShared];
+        RaySurface* put = static_cast<RaySurface*>(surfaces.contents);
+        std::memcpy(put, moverSurfaces_.data(), moverSurfaces_.size() * sizeof(RaySurface));
+        std::memcpy(put + moverSurfaces_.size(), stillSurfaces_.data(), stillSurfaces_.size() * sizeof(RaySurface));
 
         // (a list has no holes: an empty slot, which no row names, repeats another's)
         id<MTLAccelerationStructure> any = nil;
@@ -231,11 +259,13 @@ private:
     size_t budget_ = 0, used_ = 0;
     std::vector<Instance> still_, movers_;
     std::vector<Row> stillRows_, moverRows_;
+    std::vector<RaySurface> stillSurfaces_, moverSurfaces_;   // in step with them
     bool stillPlaced_ = false, moversChanged_ = false, slotsChanged_ = false;
     uint32_t stillLeftOut_ = 0;
     std::vector<Slot> slots_;                      // a row names its structure by its place here
     std::unordered_map<uint64_t, int> slotOf_;     // by mesh
-    id<MTLBuffer> scratch_, topScratch_, rows_[RING];
+    id<MTLBuffer> scratch_, topScratch_, rows_[RING], surfaces_[RING + 1];
+    int surfacesNow_ = 0;
     id<MTLAccelerationStructure> top_;
 };
 

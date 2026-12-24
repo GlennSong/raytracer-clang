@@ -53,13 +53,14 @@ the whole graph in one command buffer:
    `motionTexture` (RG16Float, how far each pixel moved since last frame). Then **ambient occlusion**
    (`drawAmbientOcclusion`: GTAO → blur → temporal), which the lit pass reads at texture 18.
 4. **Main color pass** — single encoder, MRT into `sceneColorTexture`
-   (RGBA16Float HDR) + `viewNormalTexture` (RGBA8Unorm, for SSR), depth
+   (RGBA16Float HDR) + `viewNormalTexture` (RGBA8Unorm: `gbuffer.metal`), depth
    `depthTexture` (**reverse-Z**, far 0, test Greater), kept from the prepass. Sub-stages in order: skybox → what the
    prepass drew (depth Equal, no write) → the rest of the opaque batches and terrain → the holed ones left over (grass,
    far leaves: depth, then lit where Equal) → water → transparent (back-to-front) → overlays → wireframe.
    After it, the clouds, the exposure's count, and `reduceOcclusion`: the depth in 16 px tiles, which `readOcclusion`
    hands to the CPU's culling at the start of a later frame (`occlusionDepth()`; not in a headset).
-5. **Post compute at the drawn size** — SSR (ray-march → bilateral blur), then `upscaleInputs`.
+5. **Post at the drawn size** — SSR (ray-march → bilateral blur), the reflections by rays (`traceReflections`), then
+   `upscaleInputs`.
 6. **MetalFX** (`encodeScaler`) → `upscaledTexture`, the window's size. Skipped in debug views and wireframe, and where
    the GPU has none; `postImage` is then `sceneColorTexture`.
 7. **Post compute at the window's size** — bloom (downsample pyramid → upsample) → DOF, both of `postImage`.
@@ -163,6 +164,13 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   picks what is in it (`setRayScene`) once `supportsRayQuery` says the GPU traces in hardware. A kernel binds it with
   `RayScene::bind`, culls back faces and masks by `RayScene::SOLID` and the rest. A new vertex layout must keep the
   position first and `MESH_VERTEX_BYTES` true.
+- **Reflections by rays** (`traceReflections`; ADR-0376): the lit pass takes `rayShare` of the sky's reflection out of a
+  smooth pixel near the camera and writes its weight in the G-buffer's alpha; the rays put exactly that back. So whatever
+  changes `envSpecular` must change `rayWeight` too. `CameraUniforms::rays` carries the rules, w 1 only when they are
+  traced this frame. A hit is shaded from a `RaySurface` an instance, which names its mesh's buffers by address:
+  `RayScene::bindSurfaces` makes them readable.
+- **`viewNormalTexture` holds two things in turn:** view-space normals from the prepass (the ambient occlusion and the
+  lamps' shadows read those), then the lit pass's G-buffer, world-space (SSR, the rays, the composite).
 - **The lamps' shadows** (`traceLampShadows`, `lamp_shadow.metal`; ADR-0667): a half-size mask between the prepass and
   the lit pass, up to 4 lamps a texel by their place in the clustered list. Only the prepassed lit stages read it
   (fragment texture 23); `noLampShadows`, one texel, stands in when nothing was traced. `view 21` shows it.
@@ -204,11 +212,13 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | --- | --- |
 | `shader_types.h` | All GPU structs (Camera/Light/Material/Instance/Shadow/Probe/Env/SSAO/SSR/Bloom/Composite/Lens/DOF/Terrain uniforms) |
 | `common.metal` | `Vertex`/`VertexOut`/`GBufferOut`, Fresnel/BRDF helpers, and the noise (`hash21`/`vnoise2`/`fbm2`) the surface library below is built from |
+| `gbuffer.metal` | `gbufEncode` and its readers: what the lit pass writes beside the colour. `rayShare`: how much of a pixel's reflection the rays answer for |
 | `glsl_shared.metal` | The few names GLSL has and Metal lacks, for the `shaders/vulkan/` files that follow it |
 | `../vulkan/surfaces.glsl` | Vulkan's own file, loaded as it is: `surfaceAlbedo`, the colours of brick, concrete, asphalt, paving, the road's paint and the rest (ids 1 to 11), and `tile1`/`surfUV` |
 | `surface_road.metal` | `surfaceReliefRoad`: the road's and the asphalt's normal and roughness |
 | `surface_water.metal` | The sea: `seaMapAt`, `surfWater` (albedo, foam, surf), `surfaceReliefWater` (ripples). Rivers and lakes: `riverAt`, `riverColour`, `riverNormal`. Both: `waterOverBed`. After the two GLSL files |
 | `surface_terrain.metal` | `surfTerrain` (albedo) + `surfaceReliefTerrain` (slope-scaled relief); the layered ground: `terrainLayers`, `terrainRelief`, `terrainMapNormal`, `snowRise`. Before `shadows` and the lighting modules |
+| `hit_surfaces_open.metal`, `hit_surfaces_close.metal` | Open and close `namespace hit_surfaces` round a second copy of Vulkan's `surfaces.glsl`, without derivatives: for what a ray hits |
 | `surfaces.metal` | `applySurface` (albedo dispatch) + `applySurfaceRelief` (relief dispatch). Follows every `surface_*` module |
 | `sky_physical.metal` | The physical sky, read: `skyViewRadiance`, `skyLightDisc`, `skyIrradianceSH`, `indoorSkyFill`, `throughTheAir`. After the two sky GLSL files, before `environment` |
 | `sky_physical_bake.metal` | Compute: `physicalSkyView`, `physicalSkyCube`, `physicalSkyPrefilter`, `physicalAerialVolume`, and `luminanceHistogram`. After `environment` |
@@ -219,7 +229,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `lamp_slots.metal`, `lamp_slots_close.metal` | Open and close `struct LampSlots` round Vulkan's `lamp_shadows.glsl`: what the lamps' shadow mask holds |
 | `lamp_shadow.metal` | Compute, by rays: `lampShadows`, then `lampShadowSmooth`. After `post_common` (`ssrViewPos`) |
 | `lighting_brdf.metal` | `distributionGGX`, `visibilitySmithGGX`, `distanceAttenuation`; the lamps that reach a point: `LampLists`, `clusterCellAt`, `shadeLamp`, `roomLightInside`, `roomBounce`; `evaluateLighting` (Cook-Torrance) |
-| `cluster_bin.metal` | Compute: `clusterBin`, which lamps reach which froxel of the view. After `lighting_brdf` (`clusterSliceOf`) |
+| `cluster_bin.metal` | Compute: `clusterBin`, which lamps reach which froxel of the view, and which box of the world round the camera. After `lighting_brdf` (`clusterSliceOf`) |
 | `ui.metal` | `vertexUi`/`fragmentUi`: the game's own UI, quads over the finished picture |
 | `rain_open.metal` | `rainMapOpen`, and opens `struct Rain`, whose functions `shaders/vulkan/rain.glsl` (loaded next, as it is) and `rain.metal` are |
 | `rain.metal` | The rest of `struct Rain`: `rainOpen` (does the rain reach here), `rainNearLight`, `sheet` (the far rain), `onGround` (wet surfaces and puddles), `onPerson`, `onOpenWater`. Closes it. Then compute: `rainLightKernel`, `rainCover`. After `lighting_brdf` (`clusterCellAt`), before `lighting_surface` |
@@ -235,6 +245,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `post_upscale.metal` | `upscaleInputs`: the colour, motion and reactive mask MetalFX is given |
 | `post_bloom.metal` | `bloomDownsample`, `bloomUpsample` |
 | `post_composite.metal` | `applyGrade`, `tonemapACES`/`tonemapAgX`, `vertexComposite`/`fragmentComposite` |
+| `ray_hit.metal` | `RayWorld`: what a ray meets, its colour, glow and light, and how much of the sun gets to it. After `rain`, `lamp_shadow` |
+| `ray_reflect.metal` | Compute `rayReflect` and `rayReflectSmooth`, then `fragmentRayReflect`, which adds them to the scene. After `post_composite` (`CompositeOut`) |
 | `post_lens.metal` | `dofCocRadius`, `dofGather`, `fragmentLensWarp` |
 | `occlusion_depth.metal` | `occlusionReduce`: the farthest depth in each tile, for the CPU's occlusion culling |
 

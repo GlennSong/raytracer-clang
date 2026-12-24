@@ -144,7 +144,7 @@ static float caustic(float2 p, float t) {
 // The scene from under the water. Along each view ray, up to the bed or the surface, light is absorbed (red first, blue
 // last) and replaced by what the water scatters toward the eye. A ray that reaches the surface within about 48.6 degrees
 // of straight up sees the world above; past that the surface mirrors the depths.
-static float3 underwaterScene(float3 hdr, float2 uv, float depth, float3 viewNormal, constant CameraUniforms& camera,
+static float3 underwaterScene(float3 hdr, float2 uv, float depth, float3 normal, constant CameraUniforms& camera,
                               constant CompositeUniforms& params, device const LightUniforms& light) {
     const float3 luma = float3(0.2126, 0.7152, 0.0722);
     const float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
@@ -177,9 +177,7 @@ static float3 underwaterScene(float3 hdr, float2 uv, float depth, float3 viewNor
     // (the water's own mesh, seen from below, is the surface and not the bed)
     if (tSurface > tScene && !(depth > 0.0 && P.y > surface - 0.25)) {
         // the bed and what stands in the water: caustics where it faces up and the sun reaches
-        const float3 n = normalize(transpose(float3x3(camera.view[0].xyz, camera.view[1].xyz, camera.view[2].xyz)) *
-                                   (viewNormal * 2.0 - 1.0));
-        const float reach = exp(-max(surface - P.y, 0.0) / 7.0) * smoothstep(0.2, 0.8, n.y) * (0.25 + sunUp);
+        const float reach = exp(-max(surface - P.y, 0.0) / 7.0) * smoothstep(0.2, 0.8, normal.y) * (0.25 + sunUp);
         return hdr * (1.0 + caustic(P.xz, time * 0.8) * 1.4 * reach) * through + scatter * (1.0 - through);
     }
     const float window = smoothstep(0.62, 0.70, dir.y);   // (cos 48.6 degrees = 0.661)
@@ -235,7 +233,7 @@ fragment float4 fragmentComposite(
     }
     if (params.debugView == 4) {
         // View-space normals visualization
-        float3 n = normalTexture.read(at).xyz;
+        const float3 n = (camera.view * float4(gbufNormal(normalTexture.read(at)), 0.0)).xyz * 0.5 + 0.5;
         if (depth <= 0.0)
             return encodeForTarget(float3(0.5, 0.5, 1.0), params.targetEncodesSRGB, false);
         return encodeForTarget(n, params.targetEncodesSRGB, false);
@@ -262,7 +260,7 @@ fragment float4 fragmentComposite(
         // red marks a flipped normal or a shown back-face. Brightness = |N·V|.
         if (depth <= 0.0)
             return encodeForTarget(float3(0.0), params.targetEncodesSRGB, false);
-        float3 n = normalize(normalTexture.read(at).xyz * 2.0 - 1.0);
+        float3 n = normalize((camera.view * float4(gbufNormal(normalTexture.read(at)), 0.0)).xyz);
         float3 viewPos = ssrViewPos(depth, in.uv, camera.invProjection);
         float ndv = dot(n, normalize(-viewPos));   // V points to the camera (origin)
         return encodeForTarget(ndv >= 0.0 ? float3(0.0, ndv, 0.0) : float3(-ndv, 0.0, 0.0),
@@ -309,7 +307,7 @@ fragment float4 fragmentComposite(
         const float2 wobble = 0.0015 * float2(sin(in.uv.y * 40.0 + params.underwater.w * 1.7),
                                               cos(in.uv.x * 35.0 + params.underwater.w * 1.3));
         hdrColor = underwaterScene(mix(hdrColor, sceneColor.sample(smp, saturate(in.uv + wobble)).rgb, 0.7), in.uv, depth,
-                                   normalTexture.read(at).xyz, camera, params, lightData);
+                                   gbufNormal(normalTexture.read(at)), camera, params, lightData);
     }
 
     // BLOOM, mixed BEFORE exposure and as a LERP, not an add.

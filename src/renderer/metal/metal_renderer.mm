@@ -949,6 +949,10 @@ struct MetalRenderer::Impl {
     // view the list of those that reach it, made on the GPU at the head of the frame. RT_CLUSTERED=0 goes back to the 32
     // of LightUniforms, as on Vulkan; a headset's two views and the reflection probes' faces are always lit by those.
     static constexpr int CLUSTER_MAX_LIGHTS = 4096, CLUSTER_SLOTS = 64;   // (the slots: as cluster_bin.metal has them)
+    // ...and for the boxes of the world round the camera (ADR-0640), 128 m across and 48 m high, for what a ray hits
+    static constexpr int WORLD_BOXES_ACROSS = 16, WORLD_BOXES_UP = 6;
+    static constexpr int WORLD_BOXES = WORLD_BOXES_ACROSS * WORLD_BOXES_UP * WORLD_BOXES_ACROSS;
+    static constexpr float WORLD_BOX_SIDE = 8.0f;
     id<MTLComputePipelineState> clusterPipeline;          // nil: off
     std::vector<GPUClusterLight> clusterLights;           // this frame's, from setLights
     id<MTLBuffer> clusterLightRing[kLightRing];           // ...on the GPU; see lightRingIndex
@@ -1015,6 +1019,13 @@ struct MetalRenderer::Impl {
     int lampShadowCount = 0;
     float lampShadowShare = 0.0f;
     bool lampsShadow = false;               // one of the frame's lamps casts
+    // ...the reflections near the camera (ADR-0376; ray_reflect.metal), at the screen-space ones' size
+    id<MTLComputePipelineState> rayReflectPipeline, rayReflectSmoothPipeline;
+    id<MTLRenderPipelineState> rayReflectAddPipeline;
+    id<MTLTexture> rayReflectRaw, rayReflectOut;
+    float rayRoughest = 0.0f;
+    bool reflectionsDue(bool wanted) const;
+    void traceReflections(const EnvUniforms& env, id<MTLTexture> sky);
     void createRays(id<MTLLibrary> library);
     void buildRayScene();
     bool lampShadowsDue(bool averaged) const;
@@ -1104,7 +1115,7 @@ struct MetalRenderer::Impl {
 
     // Post-processing: offscreen HDR target + G-buffer normals + composite pass
     id<MTLTexture> sceneColorTexture;
-    id<MTLTexture> viewNormalTexture;
+    id<MTLTexture> viewNormalTexture;   // the prepass's view-space normals, then the lit pass's G-buffer (gbuffer.metal)
     id<MTLRenderPipelineState> compositePipeline;
     id<MTLSamplerState> linearClampSampler;
 
@@ -1603,11 +1614,15 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     NSArray<NSString*>* shaderFiles = @[
         @"shaders/metal/shader_types.h",   // GPU structs shared with C++
         @"shaders/metal/common.metal",     // layouts, Fresnel, noise primitives
+        @"shaders/metal/gbuffer.metal",    // what the lit pass writes beside the colour
 
         // --- surface library --- (each material owns its albedo *and* relief;
         // surfaces.metal dispatches, so it comes last)
         @"shaders/metal/glsl_shared.metal",     // (what the shaders/vulkan files below need here)
         @"shaders/vulkan/surfaces.glsl",        // brick, concrete … asphalt, the road's paint
+        @"shaders/metal/hit_surfaces_open.metal",  // ...the same again, for what a ray hits
+        @"shaders/vulkan/surfaces.glsl",
+        @"shaders/metal/hit_surfaces_close.metal",
         @"shaders/metal/surface_road.metal",    // the road's relief
         @"shaders/vulkan/sea_waves.glsl",       // the sea's height
         @"shaders/vulkan/sea_caps.glsl",        // its wave trains and whitecaps
@@ -1649,6 +1664,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/post_upscale.metal",  // what MetalFX is given
         @"shaders/metal/post_bloom.metal",    // downsample/upsample pyramid
         @"shaders/metal/post_composite.metal",// tone map + grade → drawable
+        @"shaders/metal/ray_hit.metal",       // what a ray meets, shaded
+        @"shaders/metal/ray_reflect.metal",   // the reflections near the camera, by rays
         @"shaders/metal/post_lens.metal",     // DOF gather + distortion/CA/vignette
         @"shaders/metal/ui.metal",            // the game's UI, over the finished picture
         @"shaders/metal/occlusion_depth.metal",// the depth the CPU culls against
@@ -2589,6 +2606,7 @@ void MetalRenderer::resize(int width, int height) {
     impl->aoHistory = [impl->device newTextureWithDescriptor:aoDesc];
     impl->aoHistoryValid = false;   // contents undefined until the first resolve
     impl->lampShadowMask = nil;     // (made again at the size, when next wanted)
+    impl->rayReflectRaw = nil;
 
     // Bloom mip chain. The base is QUARTER-res, not half: bloom is a very
     // low-frequency signal (a wide, soft halo), so the top mip carries almost no
@@ -3944,6 +3962,20 @@ void MetalRenderer::Impl::createRays(id<MTLLibrary> library) {
     lampShadowPipeline = kernel(@"lampShadows");
     lampSmoothPipeline = kernel(@"lampShadowSmooth");
     raysOn = lampShadowPipeline && lampSmoothPipeline;
+
+    if (device.readWriteTextureSupport != MTLReadWriteTextureTier2) return;
+    rayReflectPipeline = kernel(@"rayReflect");
+    rayReflectSmoothPipeline = kernel(@"rayReflectSmooth");
+    MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
+    d.vertexFunction = [library newFunctionWithName:@"vertexComposite"];
+    d.fragmentFunction = [library newFunctionWithName:@"fragmentRayReflect"];
+    MTLRenderPipelineColorAttachmentDescriptor* out = d.colorAttachments[0];
+    out.pixelFormat = MTLPixelFormatRGBA16Float;
+    out.blendingEnabled = YES;
+    out.sourceRGBBlendFactor = out.destinationRGBBlendFactor = MTLBlendFactorOne;
+    out.writeMask = MTLColorWriteMaskAll & ~MTLColorWriteMaskAlpha;
+    rayReflectAddPipeline = [device newRenderPipelineStateWithDescriptor:d error:&error];
+    if (!rayReflectAddPipeline) NSLog(@"Ray pipeline error (fragmentRayReflect): %@", error);
 }
 
 bool MetalRenderer::supportsRayQuery() const { return impl->raysOn; }
@@ -3961,6 +3993,7 @@ void MetalRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t stat
     }
     impl->rayNear = rules[0];
     impl->rayFade = rules[1];
+    impl->rayRoughest = rules[2];
     impl->lampShadowCount = std::clamp(static_cast<int>(rules[5]), 0, 4);
     impl->lampShadowShare = std::clamp(rules[6], 0.0f, 1.0f);
     const auto placed = [](const RayNear& from) {
@@ -3974,6 +4007,13 @@ void MetalRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t stat
                                                                              : RayScene::SOLID;
             in.frontOnly = (r.material.flags & RenderMaterial::FLAG_FRONT_ONLY) != 0;
             rayTransformRows(r.transform, in.rows);
+            const RenderMaterial& m = r.material;
+            in.surface.albedoRough = simd_make_float4(static_cast<float>(m.albedo.x), static_cast<float>(m.albedo.y),
+                                                       static_cast<float>(m.albedo.z), m.roughness);
+            in.surface.emissionMetal = simd_make_float4(static_cast<float>(m.emission.x), static_cast<float>(m.emission.y),
+                                                         static_cast<float>(m.emission.z), m.metallic);
+            in.surface.flags = m.flags;
+            in.surface.opacity = std::clamp(static_cast<float>(m.opacity), 0.0f, 1.0f);
             to.push_back(in);
         }
         return to;
@@ -4043,6 +4083,72 @@ void MetalRenderer::Impl::traceLampShadows() {
     [enc setTexture:lampShadowTraced atIndex:3];
     [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
     [enc endEncoding];
+}
+
+// `wanted`: the picture's settings and the view being drawn have them. RT_RT_REFLECT=0 is the A/B.
+bool MetalRenderer::Impl::reflectionsDue(bool wanted) const {
+    static const bool off = [] { const char* e = std::getenv("RT_RT_REFLECT"); return e && std::strcmp(e, "0") == 0; }();
+    return raysOn && !off && wanted && rayReflectPipeline && rayReflectSmoothPipeline && rayReflectAddPipeline && ssrTexture &&
+           physicalOn && rayNear > 0.0f && rayRoughest > 0.0f && rayScene.ready();
+}
+
+// Their rays, their smoothing (which holds the screen-space reflections back where they answer), and their light added to
+// the scene.
+void MetalRenderer::Impl::traceReflections(const EnvUniforms& env, id<MTLTexture> sky) {
+    const NSUInteger w = ssrTexture.width, h = ssrTexture.height;
+    if (!rayReflectRaw) {
+        MTLTextureDescriptor* t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                    width:w
+                                                                                   height:h
+                                                                                mipmapped:NO];
+        t.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        t.storageMode = MTLStorageModePrivate;
+        rayReflectRaw = [device newTextureWithDescriptor:t];
+        rayReflectOut = [device newTextureWithDescriptor:t];
+    }
+    const RainUniforms wet = rainAsSeen();
+    id<MTLComputeCommandEncoder> enc = computePass("ray reflections");
+    [enc setComputePipelineState:rayReflectPipeline];
+    [enc setBytes:&cameraUniforms length:sizeof(cameraUniforms) atIndex:0];
+    [enc setBuffer:lightBufferCurrent() offset:0 atIndex:1];
+    [enc setBytes:&clusterUniforms length:sizeof(clusterUniforms) atIndex:2];
+    [enc setBuffer:clusterPipeline ? clusterLightRing[lightRingIndex] : lightBufferCurrent() offset:0 atIndex:3];
+    [enc setBuffer:clusterPipeline ? clusterCells[frameIndex] : lightBufferCurrent() offset:0 atIndex:4];
+    [enc setBuffer:clusterPipeline ? clusterIndices[frameIndex] : lightBufferCurrent() offset:0 atIndex:5];
+    rayScene.bind(enc, 6);
+    rayScene.bindSurfaces(enc, 7);
+    [enc setBytes:&wet length:sizeof(wet) atIndex:8];
+    [enc setBytes:&env length:sizeof(env) atIndex:9];
+    [enc setTexture:depthTexture atIndex:0];
+    [enc setTexture:viewNormalTexture atIndex:1];
+    [enc setTexture:rayReflectRaw atIndex:2];
+    [enc setTexture:(cloudMapTexture ?: defaultWhiteTexture) atIndex:3];
+    [enc setTexture:rainMap atIndex:4];
+    [enc setTexture:defaultWhiteTexture atIndex:5];
+    [enc setTexture:sky atIndex:6];
+    [enc setSamplerState:shadowSampler atIndex:0];
+    [enc setSamplerState:mipClampSampler atIndex:1];
+    const MTLSize group = MTLSizeMake(8, 8, 1);
+    const MTLSize groups = threadgroupsCovering(MTLSizeMake(w, h, 1), group);
+    [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
+    [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+    [enc setComputePipelineState:rayReflectSmoothPipeline];
+    [enc setTexture:rayReflectOut atIndex:3];
+    [enc setTexture:ssrTexture atIndex:4];
+    [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
+    [enc endEncoding];
+
+    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = sceneColorTexture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> add = renderPass("ray reflections added", pass);
+    [add setRenderPipelineState:rayReflectAddPipeline];
+    [add setFragmentBytes:&cameraUniforms length:sizeof(cameraUniforms) atIndex:0];
+    [add setFragmentTexture:depthTexture atIndex:0];
+    [add setFragmentTexture:rayReflectOut atIndex:1];
+    [add drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [add endEncoding];
 }
 
 // --- The sun through glass (shaders/metal/shadows.metal) ---
@@ -4177,7 +4283,7 @@ void MetalRenderer::Impl::createClusters(id<MTLLibrary> library) {
     const MTLResourceOptions where = std::getenv("RT_CLUSTER_CHECK") ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate;
     for (auto& b : clusterLightRing)
         b = [device newBufferWithLength:CLUSTER_MAX_LIGHTS * sizeof(GPUClusterLight) options:MTLResourceStorageModeShared];
-    const size_t froxels = static_cast<size_t>(clusterGrid.cells());
+    const size_t froxels = static_cast<size_t>(clusterGrid.cells()) + WORLD_BOXES;
     for (auto& b : clusterCells) b = [device newBufferWithLength:froxels * sizeof(uint32_t) options:where];
     for (auto& b : clusterIndices) b = [device newBufferWithLength:froxels * CLUSTER_SLOTS * sizeof(uint32_t) options:where];
     clusterPipeline = made;
@@ -4200,13 +4306,18 @@ void MetalRenderer::Impl::binLights() {
     u.tanHalfX = u.tanHalfY * static_cast<float>(lastCameraState.aspectRatio);
     u.slicesPerLog = static_cast<float>(clusterGrid.slices) / std::log(clusterGrid.zFar / clusterGrid.zNear);
     u.on = 1;
+    const simd_int3 boxes = {WORLD_BOXES_ACROSS, WORLD_BOXES_UP, WORLD_BOXES_ACROSS};
+    u.boxCount = simd_make_int4(boxes, raysOn ? 1 : 0);
+    for (int k = 0; k < 3; ++k)   // (on the boxes' own lattice, so that none slides as the camera moves)
+        u.boxes[k] = (std::floor(cameraUniforms.cameraPosition[k] / WORLD_BOX_SIDE) - static_cast<float>(boxes[k] / 2)) * WORLD_BOX_SIDE;
+    u.boxes.w = WORLD_BOX_SIDE;
     id<MTLComputeCommandEncoder> enc = computePass("lights");
     [enc setComputePipelineState:clusterPipeline];
     [enc setBytes:&u length:sizeof(u) atIndex:0];
     [enc setBuffer:clusterLightRing[lightRingIndex] offset:0 atIndex:1];
     [enc setBuffer:clusterCells[frameIndex] offset:0 atIndex:2];
     [enc setBuffer:clusterIndices[frameIndex] offset:0 atIndex:3];
-    [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(clusterGrid.cells()), 1, 1)
+    [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(clusterGrid.cells() + (raysOn ? WORLD_BOXES : 0)), 1, 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     [enc endEncoding];
     if (std::getenv("RT_CLUSTER_CHECK") && frameCount % 120 == 0) checkClusters();
@@ -4879,7 +4990,7 @@ void MetalRenderer::beginFrame() {
         passDesc.colorAttachments[1].texture = impl->viewNormalTexture;
         passDesc.colorAttachments[1].loadAction = MTLLoadActionClear;
         passDesc.colorAttachments[1].storeAction = MTLStoreActionStore;
-        passDesc.colorAttachments[1].clearColor = MTLClearColorMake(0.5, 0.5, 1.0, 0.0);
+        passDesc.colorAttachments[1].clearColor = MTLClearColorMake(0.5, 0.5, 0.5, 0.0);   // (rough, nothing to reflect)
         passDesc.depthAttachment.texture = impl->depthTexture;
         passDesc.depthAttachment.loadAction = MTLLoadActionClear;
         passDesc.depthAttachment.storeAction = MTLStoreActionStore;
@@ -6345,7 +6456,10 @@ void MetalRenderer::endFrame() {
     const uint32_t opaqueInstances = impl->layOutOpaque(prepass, depthFirst && impl->foliageDepthPipeline);
 
     const bool lampShadows = prepass && impl->lampShadowsDue(scaled || debugView != 0);
-    if (lampShadows) impl->buildRayScene();
+    const bool reflections = impl->reflectionsDue(ssrEnabled && rayTracedReflectionsEnabled && debugView == 0 && wireframe == 0);
+    if (lampShadows || reflections) impl->buildRayScene();
+    const bool reflectionsTraced = reflections && impl->rayScene.hasTop();
+    impl->cameraUniforms.rays = simd_make_float4(impl->rayNear, impl->rayFade, impl->rayRoughest, reflectionsTraced ? 1.0f : 0.0f);
 
     // --- Per-view render loop -------------------------------------------
     // XR surfaces render the entire view-dependent pipeline (scene color,
@@ -6911,10 +7025,9 @@ void MetalRenderer::endFrame() {
     const bool ssrRuns = impl->ssrPipeline && impl->ssrTexture && (ssrEnabled || ssrDebug);
     const MTLSize group = MTLSizeMake(8, 8, 1);
     if (ssrRuns || scaled) {
-        id<MTLComputeCommandEncoder> enc = impl->computePass("ssr + upscale inputs");
-
         // --- SSR ---
         if (ssrRuns) {
+            id<MTLComputeCommandEncoder> enc = impl->computePass("ssr");
             MTLSize ssrGrid = MTLSizeMake(impl->ssrTexture.width, impl->ssrTexture.height, 1);
 
             [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
@@ -6954,10 +7067,15 @@ void MetalRenderer::endFrame() {
                 [enc dispatchThreadgroups:threadgroupsCovering(ssrGrid, group)
                     threadsPerThreadgroup:group];
             }
+            [enc endEncoding];
         }
+        // ...and, near the camera, by rays
+        if (reflectionsTraced)
+            impl->traceReflections({0, 0, static_cast<int32_t>(PhysicalSkySizes::CUBE_ROUGH_MIPS) - 1, 2}, impl->physicalRoughCube);
 
         // --- What MetalFX is given (post_upscale.metal) ---
         if (scaled) {
+            id<MTLComputeCommandEncoder> enc = impl->computePass("upscale inputs");
             UpscaleInputUniforms up = {};
             // (a point's place on last frame's picture from its place on this one; both with y running down, as the
             //  shared shader text has it, where the matrices' runs up: turned over on the way in and the way out)
@@ -6985,8 +7103,8 @@ void MetalRenderer::endFrame() {
             [enc setBytes:&up length:sizeof(up) atIndex:0];
             const MTLSize renderGrid = MTLSizeMake(impl->framebufferWidth, impl->framebufferHeight, 1);
             [enc dispatchThreadgroups:threadgroupsCovering(renderGrid, group) threadsPerThreadgroup:group];
+            [enc endEncoding];
         }
-        [enc endEncoding];
     }
 
     // The scene as everything after this takes it: MetalFX's, of the window's size, or as it was drawn

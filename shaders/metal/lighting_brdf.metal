@@ -23,16 +23,16 @@ float visibilitySmithGGX(float NdotV, float NdotL, float a2) {
 
 // Inverse-square falloff windowed to zero at `range` (UE-style smooth window),
 // so lights have a finite, artist-controlled reach instead of an infinite tail.
-float distanceAttenuation(float dist, float range) {
+float distanceAttenuation(float dist, float range, float nearest = 0.0) {
     float ratio2 = (dist * dist) / max(range * range, 1e-4);
     float window = saturate(1.0 - ratio2 * ratio2);
-    return window * window / max(dist * dist, 1e-4);
+    const float d = max(dist, nearest);
+    return window * window / max(d * d, 1e-4);
 }
 
 // --- The lamps that reach a point (clustered lights, ADR-0361) ---
 //
-// The rest of this file follows shaders/vulkan/lighting_common.glsl at ea0bca24 and globals.glsl's clusterCellAt. Not
-// here yet: the world boxes round the camera (ADR-0640), which light what a ray hits.
+// The rest of this file follows shaders/vulkan/lighting_common.glsl at ea0bca24 and globals.glsl's clusterCellAt.
 
 // Every lamp of the frame, and each froxel's list of those that reach it
 struct LampLists {
@@ -41,6 +41,8 @@ struct LampLists {
     device const uint* cells;     // where a froxel's list starts (low 24 bits) and how many it holds (high 8)
     device const uint* indices;
     uint2 shadows = uint2(0xFFFFFFFFu);   // this pixel's of the lamps' shadow mask (lamp_shadow.metal): none traced
+    bool aroundCamera = false;            // a ray's hit: the world boxes' list first (ADR-0640), where it lies in one
+    float nearest = 0.0;                  // ...and lit as if no lamp were nearer than this (m)
 };
 
 int clusterSliceOf(constant ClusterUniforms& c, float depth) {
@@ -54,6 +56,15 @@ bool clusterCellAt(LampLists lamps, float3 worldPos, thread uint& first, thread 
     first = count = 0u;
     constant ClusterUniforms& c = *lamps.info;
     if (c.on == 0) return false;
+    if (lamps.aroundCamera && c.boxCount.w != 0) {
+        const int3 at = int3(floor((worldPos - c.boxes.xyz) / c.boxes.w)), n = c.boxCount.xyz;
+        if (all(at >= 0) && all(at < n)) {
+            const uint cell = lamps.cells[c.tilesX * c.tilesY * c.slices + (at.z * n.y + at.y) * n.x + at.x];
+            first = cell & 0xFFFFFFu;
+            count = cell >> 24;
+            return true;
+        }
+    }
     const float3 p = (c.view * float4(worldPos, 1.0)).xyz;
     const float depth = -p.z;
     if (depth <= 1e-4) return false;
@@ -108,12 +119,12 @@ float3 shadeFrom(LitPoint p, float3 L, float3 radiance) {
 }
 
 // One lamp's light on the surface: its falloff, a spot's cone, a room light's box
-float3 shadeLamp(LitPoint p, GPUClusterLight lamp) {
+float3 shadeLamp(LitPoint p, GPUClusterLight lamp, float nearest) {
     const float3 to = lamp.positionIntensity.xyz - p.worldPos;
     const float dist = length(to);
     const float3 L = to / max(dist, 1e-6);
     if (dist >= lamp.typeRange.y || dot(p.normal, L) <= 0.0) return float3(0.0);   // out of reach, or behind
-    float reach = lamp.positionIntensity.w * distanceAttenuation(dist, lamp.typeRange.y);
+    float reach = lamp.positionIntensity.w * distanceAttenuation(dist, lamp.typeRange.y, nearest);
     const int type = int(lamp.typeRange.x);
     if (type == LightType_Spot)
         reach *= smoothstep(lamp.colorOuter.w, lamp.directionInner.w, dot(-L, lamp.directionInner.xyz));
@@ -145,14 +156,14 @@ float3 evaluateLighting(float3 worldPos, float3 normal, float3 viewDir,
         } else if (listed) {
             break;   // (the sun comes first; the rest are lamps, and in the list)
         } else {
-            light += shadeLamp(p, l.lamp);
+            light += shadeLamp(p, l.lamp, lamps.nearest);
             if (bounceShare > 0.0) bounce += roomBounce(l.lamp, worldPos);
         }
     }
     for (uint k = 0u; k < count; ++k) {
         const uint index = lamps.indices[first + k];
         const GPUClusterLight lamp = lamps.lights[index];
-        light += shadeLamp(p, lamp) * slots.lampShadowLookup(lamps.shadows.x, lamps.shadows.y, index);
+        light += shadeLamp(p, lamp, lamps.nearest) * slots.lampShadowLookup(lamps.shadows.x, lamps.shadows.y, index);
         if (bounceShare > 0.0) bounce += roomBounce(lamp, worldPos);
     }
     return light + bounce * (bounceShare * (1.0 - metallic) / M_PI_F) * albedo;

@@ -42,13 +42,13 @@ kernel void ssrRayMarch(
     // Reconstruct view-space position from depth, read normal from G-buffer
     float3 viewPos = ssrViewPos(depth, uv, camera.invProjection);
     float4 normalSample = normalTex.read(depthCoord);
-    float3 viewNormal = normalize(normalSample.xyz * 2.0 - 1.0);
+    const float3 viewNormal = normalize((camera.view * float4(gbufNormal(normalSample), 0.0)).xyz);
 
-    // Roughness gate (packed in normal.w): rough surfaces scatter reflections to
+    // Roughness gate: rough surfaces scatter reflections to
     // nothing — only smooth/metallic/wet surfaces get SSR. Fades to 0 at
     // maxRoughness, killing the bogus forest-on-ground/foliage mirror look and
     // skipping the ray march entirely for the (common) rough pixels.
-    float reflectivity = 1.0 - smoothstep(0.0, params.maxRoughness, normalSample.w);
+    float reflectivity = 1.0 - smoothstep(0.0, params.maxRoughness, gbufRoughness(normalSample));
     if (reflectivity <= 0.0) {
         ssrResult.write(dbg ? float4(1.0, 0.0, 0.0, 1.0) : float4(0.0), gid);
         return;

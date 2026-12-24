@@ -65,10 +65,10 @@ struct PrepassOut {
     float2 motion [[color(1)]];   // on the screen, uv this frame less last frame's (y down); RT_NO_MOTION: nothing drawn
 };
 
-// Lit passes write HDR color + view-space normals (for SSR).
+// Lit passes write HDR colour, and what the reflections read of the surface (gbuffer.metal).
 struct GBufferOut {
     float4 color [[color(0)]];
-    float4 viewNormal [[color(1)]];
+    float4 gbuffer [[color(1)]];
 };
 
 float fresnelSchlick(float cosTheta, float f0) {

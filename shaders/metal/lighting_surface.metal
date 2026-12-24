@@ -147,7 +147,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         }
         GBufferOut dbg;
         dbg.color = float4(s, s, s, 1.0);
-        dbg.viewNormal = float4(0.5, 0.5, 1.0, 1.0);
+        dbg.gbuffer = gbufNothing();
         return dbg;
     }
 
@@ -237,7 +237,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         camera.cameraPosition.y > draw.featureStrength.y + 5.0) {
         GBufferOut hidden;
         hidden.color = float4(0.0, 0.0, 0.0, 1.0);
-        hidden.viewNormal = float4(normalize((camera.view * float4(geom.worldNormal, 0.0)).xyz) * 0.5 + 0.5, 1.0);
+        hidden.gbuffer = gbufEncode(geom.worldNormal, 1.0, 0.0, false);
         return hidden;
     }
     // WATER (surface_water.metal): the sea reads its depth, its distance to the shore and its state here from its maps;
@@ -423,7 +423,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     if (shadowData.debugShadow == 6) {
         GBufferOut dbg;
         dbg.color = float4(albedo, 1.0);
-        dbg.viewNormal = float4(0.5, 0.5, 1.0, 1.0);
+        dbg.gbuffer = gbufNothing();
         return dbg;
     }
 
@@ -433,7 +433,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         dbg.color = float4(rain.g.rainMap.x < 0.5 ? float3(0.5)
                                                   : mix(float3(1.0, 0.45, 0.05), float3(0.1, 0.35, 1.0),
                                                         rain.rainOpen(geom.worldPosition, meshNormal)), 1.0);
-        dbg.viewNormal = float4(0.5, 0.5, 1.0, 1.0);
+        dbg.gbuffer = gbufNothing();
         return dbg;
     }
 
@@ -452,7 +452,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                                : float3(1.0, 1.0, 0.4);
         GBufferOut dbg;
         dbg.color = float4(tint, 1.0);
-        dbg.viewNormal = float4(0.5, 0.5, 1.0, 1.0);
+        dbg.gbuffer = gbufNothing();
         return dbg;
     }
 
@@ -536,7 +536,22 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // sky can't see into it, not because the sun is dimmer there.
     const float occlusion = ao * sceneOcclusion(occlusionMap, geom.pixel, viewDepth, camera);
     const float3 diffuseVisibility = occlusionMultiBounce(occlusion, albedo);
-    envSpecular *= specularOcclusion(NdotV, occlusion, rough);
+    const float specularVisibility = specularOcclusion(NdotV, occlusion, rough);
+    envSpecular *= specularVisibility;
+
+    // NEAR THE CAMERA THE RAYS ANSWER (ADR-0376, ray_reflect.metal): their share of the sky's reflection goes out here, and
+    // its weight into the G-buffer, for them to put back. Not on what they never see: glass, a sprite.
+    float rayWeight = 0.0, skyShare = 1.0;
+    if (camera.rays.w > 0.0 && physical && rough <= camera.rays.z && (mat.opacity > 0.999 || isSea || isRiver) &&
+        !(mat.flags & MaterialFlag_AlphaFromMap)) {
+        const float share = rayShare(camera, distance(geom.worldPosition, camera.cameraPosition), rough);
+        if (share > 0.0) {
+            const float2 brdf = brdfLUT.sample(envSampler, float2(NdotV, rough)).rg;
+            rayWeight = dot(f0 * brdf.x + brdf.y, float3(0.2126, 0.7152, 0.0722)) * specularVisibility;
+            skyShare = 1.0 - share;
+            envSpecular *= skyShare;
+        }
+    }
 
     // The lamps' shadows debug view (ADR-0667): the share of the lamps' light that gets past their rays, grey; dark blue
     // where no lamp reaches.
@@ -548,7 +563,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         const float all = dot(evaluateLighting(geom.worldPosition, normal, viewDir, albedo, mtl, rough, f0, lightData, open, float3(0.0), 0.0), luma);
         GBufferOut dbg;
         dbg.color = all > 1e-6 ? float4(float3(got / all), 1.0) : float4(0.0, 0.0, 0.15, 1.0);
-        dbg.viewNormal = float4(0.5, 0.5, 1.0, 1.0);
+        dbg.gbuffer = gbufNothing();
         return dbg;
     }
 
@@ -589,7 +604,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         float foam = river.foam, depth = river.depth, absorb = river.absorb;
         if (isSea) { foam = sea.foam; depth = max(meshUV.x, 0.0); absorb = SEA_ABSORB; }
         const float2 brdf = brdfLUT.sample(envSampler, float2(NdotV, rough)).rg;
-        const float3 sky = envPrefilteredRadiance(reflectDir, normal, rough, env, prefilteredEnv, envSampler, lightData);
+        const float3 sky = envPrefilteredRadiance(reflectDir, normal, rough, env, prefilteredEnv, envSampler, lightData) * skyShare;
         const float4 water = waterOverBed(color, sky, f0 * brdf.x + brdf.y, depth, absorb, foam);
         color = water.rgb;
         alpha = water.a;
@@ -715,11 +730,8 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
 
     // The frame's exposure goes in here (preExposure, ADR-0366), so a night's tiny units and a noon's large ones both sit
     // where a half float is fine. What is left of it, none by default, is the composite's.
-    float3 viewN = normalize((camera.view * float4(normal, 0.0)).xyz);
     GBufferOut out;
     out.color = float4(color * lightData.preExposure, alpha);
-    // Pack perceptual roughness into .w so screen-space passes (SSR) can gate by
-    // it — rough surfaces (ground, foliage) must not reflect like mirrors.
-    out.viewNormal = float4(viewN * 0.5 + 0.5, rough);
+    out.gbuffer = gbufEncode(normal, rough, rayWeight, indoors);
     return out;
 }

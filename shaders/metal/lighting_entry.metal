@@ -334,7 +334,7 @@ uint2 lampShadowsAt(texture2d<uint> mask, float2 pixel) {
 GBufferOut wireLine(constant CameraUniforms& camera) {
     GBufferOut wf;
     wf.color = float4(camera.wireColor.rgb, 1.0);
-    wf.viewNormal = float4(0.0, 0.0, 1.0, 0.0);
+    wf.gbuffer = gbufNothing();
     return wf;
 }
 

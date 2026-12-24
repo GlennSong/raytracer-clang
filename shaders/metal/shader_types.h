@@ -55,6 +55,8 @@ struct CameraUniforms {
     simd_float4x4 viewProjectionNoJitter;
     simd_float2   jitter;         // what it moved the picture by, in clip units (x right, y up); 0 when off
     float         _jitterPad[2];
+    simd_float4   rays;           // the traced reflections (ray_reflect.metal): x how far from the camera (m), y over how
+                                  // much of that they fade, z the roughest surface that has them, w 1 this frame
 };
 
 // What the prepass's motion target holds where nothing was drawn (a real motion is under 1 on the screen)
@@ -218,6 +220,9 @@ struct ClusterUniforms {
     float   slicesPerLog;     // slices / log(zFar / zNear)
     int32_t on;
     float   _clusterPad[2];
+    // The world boxes round the camera (ADR-0640), whose lists follow the froxels', for points it may not see
+    simd_float4 boxes;        // xyz their low corner, w a box's side (m)
+    simd_int4   boxCount;     // xyz along each axis, w 1: made this frame
 };
 
 // THE LAMPS' SHADOWS (ADR-0667; lamp_shadow.metal)
@@ -226,6 +231,21 @@ struct LampShadowUniforms {
     int32_t  lamps;        // a pixel traces to this many, at most
     float    share;        // ...the first's light times this, at the least
     uint32_t frame;
+};
+
+// What a ray's hit is shaded from (ray_hit.metal), one an instance of the near scene (ray_scene.h)
+struct RaySurface {
+    simd_float4 albedoRough;     // rgb, w the roughness
+    simd_float4 emissionMetal;   // rgb, w the metalness
+#ifdef __METAL_VERSION__
+    device const float* vertices;   // its mesh's (common.metal's Vertex, 14 floats)
+    device const uint* indices;
+#else
+    uint64_t vertices, indices;
+#endif
+    uint32_t flags;              // MaterialFlag bits; 8..15 the surface id
+    float opacity;
+    uint32_t _surfacePad[2];
 };
 
 struct GPULight {

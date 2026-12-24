@@ -54,7 +54,7 @@ GBufferOut sheet(float3 worldPos, float3 centre, float2 pixel, float3 albedo, fl
     const float4 near = rainSheetNearLight(worldPos, toEye, length(worldPos.xz - centre.xz), pixel);
     GBufferOut out;
     out.color = float4(rainLightWith(near, toEye, albedo) * g.cameraPosition.w, a);
-    out.viewNormal = float4(0.5, 0.5, 1.0, 1.0);   // (not written: the transparent pass keeps the surface's behind it)
+    out.gbuffer = gbufNothing();   // (not written: the transparent pass keeps the surface's behind it)
     return out;
 }
 
