@@ -37,6 +37,7 @@
 #include "ray_scene.h"
 #include "light_probes.h"
 #include "reflect_probes.h"
+#include "scene_capture.h"
 #include "../light_jump.h"
 #include "../temporal_aa.h"   // the jitter, the reprojection, a camera cut, the upscaling presets (ADR-0661, 0664)
 
@@ -1546,6 +1547,10 @@ struct MetalRenderer::Impl {
         bool inPrepass = false;
     };
     std::vector<TerrainDrawCall> terrainDrawCalls;
+
+    // `scene_glb` (scene_capture.h): the frame's draws, before any of them is sorted or dropped
+    SceneCapturer sceneCapture;
+    void captureScene();
 
     void bindMaterialTextures(id<MTLRenderCommandEncoder> encoder, const RenderMaterial& mat);
     void drawBatch(id<MTLRenderCommandEncoder> encoder, const OpaqueBatch& batch);
@@ -5084,6 +5089,7 @@ void MetalRenderer::Impl::readOcclusion() {
 }
 
 const OcclusionDepth* MetalRenderer::occlusionDepth() const {
+    if (impl->sceneCapture.running()) return nullptr;   // (a hidden building is only a shadow, and the capture would lack it)
     // (none on a frame that bakes the reflection probes from its own draws: a building hidden from the camera is only a
     //  shadow in them, and would be missing from the probe for good)
     if (impl->probesPendingBake && !impl->physicalOn) return nullptr;
@@ -5645,7 +5651,24 @@ static GPUClusterLight lampOf(const SpotLight& s) {
     return l;
 }
 
+bool MetalRenderer::requestSceneCapture(const Vec3& lo, const Vec3& hi, int frames, std::function<void(SceneCapture&&)> done) {
+    return impl->sceneCapture.arm(lo, hi, frames, std::move(done));
+}
+
+void MetalRenderer::Impl::captureScene() {
+    static_assert(SceneCapturer::VERTEX_FLOATS * sizeof(float) == MESH_VERTEX_BYTES, "the capture reads the vertices back");
+    const auto take = [&](MeshHandle handle, const Mat4& transform, const RenderMaterial& material, bool terrain) {
+        if (const GPUMesh* mesh = meshes.get(handle))
+            sceneCapture.take(handle, {mesh->vertexBuffer, mesh->indexBuffer, mesh->indexCount, mesh->bounds}, transform, material, terrain);
+    };
+    for (const std::vector<DrawCall>* draws : {&opaqueDrawCalls, &transparentDrawCalls, &waterDrawCalls, &overlayDrawCalls})
+        for (const DrawCall& d : *draws) take(d.meshHandle, d.transform, d.material, false);
+    for (const TerrainDrawCall& node : terrainDrawCalls) take(node.meshHandle, Mat4(), node.material, true);
+    sceneCapture.frameDone(device, commandQueue, physicalOn ? physicalCube : nil, currentCameraPos);
+}
+
 void MetalRenderer::setLights(const SceneLighting& lighting) {
+    if (impl->sceneCapture.running()) impl->sceneCapture.lights = lighting;
     auto& lu = impl->lightUniforms;
     int idx = 0;
     constexpr int MAX_LIGHTS = 32;
@@ -6538,6 +6561,8 @@ void MetalRenderer::endFrame() {
     // no CAMetalDrawable at all — the target comes from the compositor through
     // PresentationSurface.
     if (!impl->currentColorTarget || !impl->currentPassDesc) return;
+
+    if (impl->sceneCapture.running()) impl->captureScene();
 
     // Declared ahead of the shadow pass: overflow counters accumulate there too.
     RenderStats stats;

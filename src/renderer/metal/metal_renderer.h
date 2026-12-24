@@ -58,6 +58,7 @@ public:
     uint32_t crowdDrawn() const override;
     bool setPresentSync(bool enabled) override;
     bool requestFrameDump(const std::string& path) override;
+    bool requestSceneCapture(const Vec3& lo, const Vec3& hi, int frames, std::function<void(SceneCapture&&)> done) override;
 
     void submitUi(const std::vector<UiQuad>& quads) override;
     std::string memoryReport() const override;

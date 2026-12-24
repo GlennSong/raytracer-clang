@@ -221,6 +221,7 @@ How to read the columns:
 | --- | --- | --- | --- | --- |
 | Debug views (AO/SSR/depth/normals/shadow/albedo/facing/cascades) | 🟡 | ✅ | ⚠️ | Full set implemented on Vulkan; albedo/depth fixes recent, unverified (2026-08-23: albedo view showed near-camera CDLOD terrain black on device — suspect, see log). WebGPU writes depth/normals/shadow/albedo/facing/cascades in `mesh.wgsl` and AO in the composite; an SSR view is unclear from code. |
 | Headless frame capture (`shot` / RT_FRAME_DUMP) | ✅ | ✅ | ❌ | Vulkan `requestFrameDump` lands 2026-08-23: swapchain built with TRANSFER_SRC, armed frame copies the composited image to a host buffer, fence + `stbi_write_png` — same two arms and semantics as Metal. Device-verified (RTX 3080). This was the missing parity *instrument*: without it only Metal could be screenshot-compared. WebGPU has no capture (and SwiftShader can't composite the canvas). |
+| The drawn world in a box as a glTF file (`scene_glb`) | ✅ | ✅ | ❌ | ADR-0656. Metal since 2026-12-24 (`scene_capture.h`): a block of `ci_town` opened in Blender stands where the viewer's picture has it. |
 | Wireframe (modes 1 & 2) | ✅ | ✅ | ❌ | LINE-mode pipeline; device-verified on Vulkan. |
 | Dear ImGui overlay | ✅ | ✅ | — | Vulkan backend (1.92 API) device-verified. The web build uses an HTML debug panel (`web/viewer.html`) instead. |
 | Editor viewport (hosted window) | ✅ | ✅ | — | Vulkan surface from the Qt viewport; device-verified on Windows. |

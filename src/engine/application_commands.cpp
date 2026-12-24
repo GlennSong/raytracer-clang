@@ -201,7 +201,7 @@ void Application::registerCameraVerbs() {
                      "with the materials as drawn (emission, opacity and surface in each material's extras) and the sun, "
                      "the physical sky's light and the lamps in the scene's extras (engine units); the sky's radiance as "
                      "<path>.sky.pfm beside it. A frame draws only what it sees: turn the camera round while it collects. "
-                     "Not taken: the GPU crowd, the sea, grass. Poll for the file (Vulkan).",
+                     "Not taken: the GPU crowd, the sea, grass. Poll for the file (Vulkan and Metal).",
                      [this](const ControlCommand& cmd) -> std::string {
         double b[6] = {0, 0, 0, 0, 0, 0}, frames = 1;
         if (cmd.args.size() < 7) return "err usage: scene_glb <path.glb> <x0 y0 z0 x1 y1 z1> [frames]";

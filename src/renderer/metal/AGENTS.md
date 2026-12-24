@@ -181,6 +181,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   sky is, mirrored left to right (so counterclockwise in front), then four probes a frame are lit. Every lit encoder calls
   `bindStreetProbes` (fragment buffer 18, texture 26). `setReflectionProbes` with an `influenceRadius` is the older kind, a
   level's own, for the classic sky. `RT_PROBES=0` turns the streets' off, `view 10` shows reflections alone.
+- **`scene_glb`** (`captureScene`, `scene_capture.h`; ADR-0656): while it runs, `endFrame` hands it the frame's draw lists
+  before anything is sorted or dropped, and `occlusionDepth` answers nothing, so hidden buildings are drawn too.
 - **The panes that mirror the real room** (`windowsDue`, `windowPass`; ADR-0649): the viewer's own near panes are drawn a
   second time into a G-buffer and depth of their own, and `traceReflections` runs again on those. After the clouds, which
   would cover it. Their rules go in `CameraUniforms::rays` of a copy, w 2.
