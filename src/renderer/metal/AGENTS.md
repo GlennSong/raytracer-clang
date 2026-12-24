@@ -68,7 +68,7 @@ the whole graph in one command buffer:
    views.
 9. **Lens warp** (`fragmentLensWarp`) → drawable, if lens effects active: Brown
    distortion + chromatic aberration + vignette over `postLDRTexture`.
-10. **ImGui** render (if `RT_ENABLE_IMGUI`), then `presentDrawable` + `commit`.
+10. **The game's UI** (`drawUi`: the quads of `submitUi`, in pixels), then **ImGui** render (if `RT_ENABLE_IMGUI`), then `presentDrawable` + `commit`.
 
 ## Pipelines (built in `initialize`)
 
@@ -206,6 +206,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `lighting_env.metal` | `envIrradiance`, `envPrefilteredRadiance`, `boxProjectReflection`, `sampleReflectionProbes` |
 | `lighting_brdf.metal` | `distributionGGX`, `visibilitySmithGGX`, `distanceAttenuation`; the lamps that reach a point: `LampLists`, `clusterCellAt`, `shadeLamp`, `roomLightInside`, `roomBounce`; `evaluateLighting` (Cook-Torrance) |
 | `cluster_bin.metal` | Compute: `clusterBin`, which lamps reach which froxel of the view. After `lighting_brdf` (`clusterSliceOf`) |
+| `ui.metal` | `vertexUi`/`fragmentUi`: the game's own UI, quads over the finished picture |
 | `rain_open.metal` | `rainMapOpen`, and opens `struct Rain`, whose functions `shaders/vulkan/rain.glsl` (loaded next, as it is) and `rain.metal` are |
 | `rain.metal` | The rest of `struct Rain`: `rainOpen` (does the rain reach here), `rainNearLight`, `sheet` (the far rain), `onGround` (wet surfaces and puddles), `onPerson`, `onOpenWater`. Closes it. Then compute: `rainLightKernel`, `rainCover`. After `lighting_brdf` (`clusterCellAt`), before `lighting_surface` |
 | `material_features.metal` | `featureTriplanar`, `featureVariation`, `featureTopLayer` (`DrawUniforms::feature*`), `derivedNormal` (bark blend). Before `lighting_surface` |

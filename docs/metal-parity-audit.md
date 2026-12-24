@@ -122,7 +122,7 @@ Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's save
 5. **Compute.** ~~Clustered lights~~ (2026-12-24: 4,096, as on Vulkan), ~~GPU crowd~~ (2026-12-24), ~~occlusion culling~~ (2026-12-23), ~~rain map~~ (2026-12-24).
 6. **Ray tracing.** Metal's acceleration structures, then reflections, lamp shadows, light and room probes. Must be
    optional: M1 and M2 have no ray-tracing hardware.
-7. **The rest.** ~~Rain, underwater~~ (2026-12-24), game UI layer, `mem?`.
+7. **The rest.** ~~Rain, underwater~~ (2026-12-24), ~~game UI layer, `mem?`~~ (2026-12-24).
 
 The game UI layer (map tool, in-game text, watch) is small and can go earlier if the Mac is used for play.
 

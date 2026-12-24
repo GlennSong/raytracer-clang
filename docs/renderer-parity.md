@@ -221,7 +221,7 @@ How to read the columns:
 | Gamepad | ✅ | ✅ | ⚠️ | Standalone viewer uses GLFW's joystick path off-Apple; the hosted editor's GCController poll is macOS-only. The web page feeds a virtual pad through `rt_web_axis` / `rt_web_button`. |
 | GPU pass timing (`RT_GPU_TIMES`) | ✅ | ✅ | ❌ | fcbdb2bf: per-pass timestamp queries. Metal since 2026-12-23, run on an M3: stamps at each pass's vertex and pixel work, shared out by `src/renderer/gpu_pass_times.h` because they overlap there (`docs/profiling.md`). |
 | GPU memory report (`mem?`) | ✅ | ❌ | ❌ | 533c3213: `memoryReport()`, what is on the GPU by kind. |
-| Game UI layer (map tool, UI text, wrist watch) | ✅ | ❌ | ❌ | ADR-0088 (4f3a599b), ADR-0248..0251: `submitUi` + `ui.vert/.frag`. A no-op on Metal/WebGPU, so the map tool and in-game text don't draw. |
+| Game UI layer (map tool, UI text, wrist watch) | ✅ | 🟡 | ❌ | ADR-0088 (4f3a599b), ADR-0248..0251: `submitUi` + `ui.vert/.frag`. Metal since 2026-12-24 (`ui.metal`): the map has been seen in `ci_town`, the watch and the prompts not yet; not in a headset. A no-op on WebGPU. |
 | XR stereo rendering (visionOS) | — | ✅ | — | Aug 2026 (57a43664 and on): per-eye rendering through the compositor's drawables, hand skeletons, gaze-pinch teleport. Metal-only by design. |
 
 ## Parity backlog
@@ -243,10 +243,10 @@ goes ✅/🟡.
 11. ~~Sky horizon by direction (ADR-0339); the physical sky, its light and its air; auto exposure~~ (written 2026-12-23, unrun).
 12. ~~Underwater~~ (2026-12-24).
 13. ~~Material features (triplanar, variation, top layer) and UV blend~~ (written 2026-12-23, unrun).
-14. Game UI layer (map tool, UI text, watch).
+14. ~~Game UI layer (map tool, UI text, watch)~~ (2026-12-24).
 15. ~~SSAO distance fade; emission follows paint; gust wind~~ (written 2026-12-23, unrun).
 16. Run the blind Metal ports once on a Mac: everything struck out above, vehicle finishes, lamp mask, interior map, front-only panes, lit-pane decode, sprites, stars/moon/light pollution.
-17. Perf only: ~~occlusion culling~~, ~~GPU crowd~~, packed vertex, two-phase upload, ~~clustered lights~~, ~~per-pass GPU timing~~, `mem?`.
+17. Perf only: ~~occlusion culling~~, ~~GPU crowd~~, packed vertex, two-phase upload, ~~clustered lights~~, ~~per-pass GPU timing~~, ~~`mem?`~~.
 18. ~~Depth prepass for the whole near scene; occlusion on indirect light only; motion; anti-aliasing and upscaling~~ (written 2026-12-24, MetalFX unrun).
 
 ### WebGPU

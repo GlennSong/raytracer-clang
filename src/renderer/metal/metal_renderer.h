@@ -59,6 +59,8 @@ public:
     bool setPresentSync(bool enabled) override;
     bool requestFrameDump(const std::string& path) override;
 
+    void submitUi(const std::vector<UiQuad>& quads) override;
+    std::string memoryReport() const override;
     int shadowCascades(CascadeFit* out) const override;
     bool rainReach(CascadeFit& out) const override;
     void queryRainCover(const std::vector<RainQuery>& nearestFirst) override;

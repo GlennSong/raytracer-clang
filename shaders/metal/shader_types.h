@@ -526,6 +526,12 @@ struct CompositeUniforms {
     // the composite re-derived the sky itself.)
 };
 
+// One quad of the game's UI (Renderer::UiQuad): its corners from the top left clockwise, xy pixels and zw the texture's.
+struct UiQuadData {
+    simd_float4 corners[4];
+    simd_float4 tint;
+};
+
 // Final lens-warp pass (virtual-camera plan Phase 4): Brown radial distortion,
 // lateral chromatic aberration, and vignette in one resample of the composited
 // image. All zero = exact passthrough, in which case the pass is skipped.

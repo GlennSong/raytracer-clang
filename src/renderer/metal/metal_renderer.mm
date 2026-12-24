@@ -1205,6 +1205,11 @@ struct MetalRenderer::Impl {
     // (distortion + CA + vignette) and depth-of-field gather, driven by the
     // active camera's LensParams via setCamera.
     id<MTLRenderPipelineState> lensWarpPipeline;
+    // The game's UI (submitUi): this frame's quads, drawn over the finished picture and then forgotten.
+    id<MTLRenderPipelineState> uiPipeline;
+    std::vector<Renderer::UiQuad> uiQuads;
+    void createUi(id<MTLLibrary> library);
+    void drawUi(id<MTLRenderCommandEncoder> encoder);
     id<MTLTexture> postLDRTexture;     // BGRA8Unorm — composite target when the warp runs
     id<MTLComputePipelineState> dofPipeline;
     id<MTLTexture> dofTexture;         // RGBA16Float — DOF gather output
@@ -1611,6 +1616,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/post_bloom.metal",    // downsample/upsample pyramid
         @"shaders/metal/post_composite.metal",// tone map + grade → drawable
         @"shaders/metal/post_lens.metal",     // DOF gather + distortion/CA/vignette
+        @"shaders/metal/ui.metal",            // the game's UI, over the finished picture
         @"shaders/metal/occlusion_depth.metal",// the depth the CPU culls against
 
         @"shaders/metal/atmosphere.metal", // planetary atmosphere glow (P3) + sky LUTs
@@ -2001,6 +2007,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
             if (!impl->lensWarpPipeline) NSLog(@"Lens warp pipeline error: %@", error);
         }
     }
+
+    impl->createUi(library);
 
     // Linear clamp sampler (for post-processing texture reads)
     {
@@ -3854,6 +3862,71 @@ std::vector<Renderer::RainAnswer> MetalRenderer::rainCoverAnswers() {
     std::lock_guard<std::mutex> hold(impl->rainAnswers->lock);
     out.swap(impl->rainAnswers->ready);
     return out;
+}
+
+// --- The game's UI (shaders/metal/ui.metal) ---
+
+void MetalRenderer::submitUi(const std::vector<UiQuad>& quads) {
+    impl->uiQuads.insert(impl->uiQuads.end(), quads.begin(), quads.end());   // every system's, in order
+}
+
+void MetalRenderer::Impl::createUi(id<MTLLibrary> library) {
+    MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
+    d.vertexFunction = [library newFunctionWithName:@"vertexUi"];
+    d.fragmentFunction = [library newFunctionWithName:@"fragmentUi"];
+    MTLRenderPipelineColorAttachmentDescriptor* out = d.colorAttachments[0];
+    out.pixelFormat = surface->colorPixelFormat();
+    out.blendingEnabled = YES;
+    out.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+    out.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    out.sourceAlphaBlendFactor = MTLBlendFactorOne;
+    out.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    NSError* error = nil;
+    uiPipeline = [device newRenderPipelineStateWithDescriptor:d error:&error];
+    if (!uiPipeline) NSLog(@"UI pipeline error: %@", error);
+}
+
+void MetalRenderer::Impl::drawUi(id<MTLRenderCommandEncoder> encoder) {
+    if (uiQuads.empty() || !uiPipeline || displayWidth <= 0 || displayHeight <= 0) return;
+    id<MTLBuffer> rows = [device newBufferWithLength:uiQuads.size() * sizeof(UiQuadData)
+                                             options:MTLResourceStorageModeShared];
+    UiQuadData* row = static_cast<UiQuadData*>([rows contents]);
+    for (const Renderer::UiQuad& q : uiQuads) {
+        for (int k = 0; k < 4; ++k) row->corners[k] = simd_make_float4(q.x[k], q.y[k], q.u[k], q.v[k]);
+        row->tint = simd_make_float4(q.r, q.g, q.b, q.a);
+        ++row;
+    }
+    const simd_float2 size = simd_make_float2(static_cast<float>(displayWidth), static_cast<float>(displayHeight));
+    [encoder setRenderPipelineState:uiPipeline];
+    [encoder setVertexBuffer:rows offset:0 atIndex:0];
+    [encoder setVertexBytes:&size length:sizeof(size) atIndex:1];
+    [encoder setFragmentSamplerState:linearClampSampler atIndex:0];
+    for (size_t first = 0; first < uiQuads.size();) {   // a run of one texture is one draw, and the order is kept
+        size_t end = first + 1;
+        while (end < uiQuads.size() && uiQuads[end].texture == uiQuads[first].texture) ++end;
+        [encoder setFragmentTexture:textureOrWhite(uiQuads[first].texture) atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:end - first
+                   baseInstance:first];
+        first = end;
+    }
+}
+
+std::string MetalRenderer::memoryReport() const {
+    double meshBytes = 0, textureBytes = 0;
+    size_t meshCount = 0, textureCount = 0;
+    impl->meshes.forEach([&](MeshHandle, const GPUMesh& m) {
+        ++meshCount;
+        meshBytes += static_cast<double>(m.vertexBuffer.allocatedSize + m.indexBuffer.allocatedSize);
+    });
+    impl->textures.forEach([&](TextureHandle, const id<MTLTexture>& t) {
+        ++textureCount;
+        textureBytes += static_cast<double>(t.allocatedSize);
+    });
+    char line[256];
+    std::snprintf(line, sizeof(line), "meshes %zu %.0f MB, textures %zu %.0f MB; all this program holds on the GPU %.0f MB, "
+                  "of %.0f MB advised", meshCount, meshBytes / 1048576.0, textureCount, textureBytes / 1048576.0,
+                  impl->device.currentAllocatedSize / 1048576.0, impl->device.recommendedMaxWorkingSetSize / 1048576.0);
+    return line;
 }
 
 // --- Clustered lights (shaders/metal/cluster_bin.metal) ---
@@ -6845,6 +6918,8 @@ void MetalRenderer::endFrame() {
             [lensEncoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             uiEncoder = lensEncoder;
         }
+        // (one view only, and not in a headset: it is laid out in the window's pixels)
+        if (viewPass == 0 && !haveXrTarget) impl->drawUi(uiEncoder);
 
         // Debug UI (ADR-0011) renders on top of the tone-mapped image. One
         // view only under XR — the HUD is not stereo-correct content.
@@ -6910,6 +6985,7 @@ void MetalRenderer::endFrame() {
         }
     }
     }  // --- end per-view render loop ---
+    impl->uiQuads.clear();   // shown once: a tool that stops submitting disappears
 
     impl->lastCamera = impl->cameraUniforms;
     impl->lastViewProjection = impl->steadyViewProjection;
