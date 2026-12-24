@@ -1,8 +1,7 @@
 // WHAT THE LIT PASS WRITES BESIDE THE COLOUR (RGBA8; ADR-0376): rg the world normal, folded onto an octahedron; b the
 // roughness in its low 7 bits and in its top one whether the surface is a room's; a how much of what a surface mirrors
 // the rays are to put back (ray_reflect.metal), 0 where they have nothing to do. The prepass writes the same picture
-// before it, in a form of its own (lighting_prepass.metal: the view-space normal), which the ambient occlusion and the
-// lamps' shadows read.
+// before it, in a form of its own (prepassEncode, below), which the ambient occlusion and the lamps' shadows read.
 // Follows shaders/vulkan/gbuffer.glsl at f5dec60e.
 
 float2 octahedral(float3 n) {
@@ -26,6 +25,17 @@ float3 gbufNormal(float4 t) {
 float gbufRoughness(float4 t) { return fmod(floor(t.b * 255.0 + 0.5), 128.0) / 127.0; }
 bool gbufIndoor(float4 t) { return t.b * 255.0 + 0.5 >= 128.0; }
 float gbufSpecular(float4 t) { return t.a; }
+
+// THE PREPASS'S MEANING OF THE SAME PICTURE (ADR-0651): rg the surface's own world normal, folded the same way and turned
+// to the viewer; b 1 where its material has a baked occlusion map (its own crevices are dark already); a a tag of the
+// thing it belongs to (where that stands, hashed), by which the occlusion tells a thing's own crevice from another's
+// contact.
+float4 prepassEncode(float3 n, bool bakedOcclusion, float3 objectOrigin) {
+    const uint3 b = uint3(int3(floor(objectOrigin * 8.0)));
+    return float4(octahedral(normalize(n)), bakedOcclusion ? 1.0 : 0.0, float(hashCell(b.x, b.y, b.z) & 255u) / 255.0);
+}
+bool prepassBaked(float4 t) { return t.b > 0.5; }
+float prepassObject(float4 t) { return t.a; }
 
 // What a reflection probe's face keeps of a surface (reflect_probes_relight.metal): what it is, not how it is lit
 struct ProbeTexel {

@@ -1,197 +1,140 @@
-// --- Screen-Space Ambient Occlusion (GTAO) ---
-// Worked out from the depth prepass BEFORE the lit pass, which reads it for the light from all round alone
-// (sceneOcclusion, lighting_surface.metal). Every texture here holds two things: r the share of the sky a point can see,
-// g how far away that point is, by which the lit pass knows its own surface from another. Each pass carries g along.
-// Full-resolution compute with fewer samples per pixel.
-constant float AO_SKY_DISTANCE = 65504.0;   // (nothing there: as far as a half float goes, so no surface matches it)
+// AMBIENT OCCLUSION, GROUND-TRUTH STYLE (GTAO: Jimenez, Wu, Pesce, Jarabo, "Practical Realtime Strategies for Accurate
+// Indirect Occlusion", 2016; ADR-0651): how much of the sky a point can see past what stands round it, worked out from the
+// depth prepass BEFORE the lit pass, which takes it from the light from all round alone (sceneOcclusion,
+// lighting_surface.metal). Half size. Every picture here holds two things: r that share, 1 open sky, g how far away the
+// surface it was found for is (m; 0 the sky), by which the blur and the lit pass know one surface from another.
+// Follows shaders/vulkan/gtao.frag and gtao_blur.frag at 381e36df.
+//
+// For a few directions round the pixel (the slices), each a plane through the eye's ray: walk the depth picture out on
+// both sides, keep the highest thing seen on each (the horizon), then work out how much of the half-circle between the
+// two the surface faces, weighted as a matte surface takes light. The slices' average is the answer.
+//
+// A surface whose material has a BAKED OCCLUSION MAP has its own crevices dark already, so nothing of the same thing
+// darkens it again here; another thing still does (a crate's contact on a baked floor).
 
-// AO runs at half the G-buffer resolution. Map an AO-buffer integer coord to the
-// matching full-res depth/normal texel center, so the AO kernels read the
-// G-buffer at the right place regardless of the AO/G-buffer size ratio.
-static inline uint2 aoCoordToGBuffer(uint2 aoCoord, float2 aoSize, uint2 gbSize) {
-    return min(uint2((float2(aoCoord) + 0.5) / aoSize * float2(gbSize)),
-               gbSize - uint2(1));
+// The full-size texel under one of these half-size ones
+static uint2 aoCoordToGBuffer(uint2 aoCoord, float2 aoSize, uint2 gbSize) {
+    return min(uint2((float2(aoCoord) + 0.5) / aoSize * float2(gbSize)), gbSize - uint2(1));
 }
 
 kernel void gtaoCompute(
     texture2d<float, access::read> depthTex [[texture(0)]],
     texture2d<float, access::write> aoResult [[texture(1)]],
-    texture2d<float, access::read> normalTex [[texture(2)]],
+    texture2d<float, access::read> surfaceTex [[texture(2)]],   // the prepass's (gbuffer.metal prepassEncode)
     constant CameraUniforms& camera [[buffer(0)]],
-    constant SSAOUniforms& aoParams [[buffer(1)]],
+    constant SSAOUniforms& params [[buffer(1)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
-    uint2 texSize = uint2(aoResult.get_width(), aoResult.get_height());
-    if (gid.x >= texSize.x || gid.y >= texSize.y) return;
-
-    // AO is half-res; sample depth/normal at the matching full-res G-buffer texel.
-    uint2 gbSize = uint2(depthTex.get_width(), depthTex.get_height());
-    uint2 centerCoord = aoCoordToGBuffer(gid, float2(texSize), gbSize);
-    float depth = depthTex.read(centerCoord).x;
-
-    // Sky pixels — no occlusion (reverse-Z background = cleared far value 0)
-    if (depth <= 0.0) {
-        aoResult.write(float4(1.0, AO_SKY_DISTANCE, 0.0, 0.0), gid);
+    const uint2 size = uint2(aoResult.get_width(), aoResult.get_height());
+    if (any(gid >= size)) return;
+    const int2 full = int2(depthTex.get_width(), depthTex.get_height());
+    const int2 centre = int2(aoCoordToGBuffer(gid, float2(size), uint2(full)));
+    const float depth = depthTex.read(uint2(centre)).x;
+    if (depth <= 0.0) {   // the sky (reverse-Z)
+        aoResult.write(float4(1.0, 0.0, 0.0, 0.0), gid);
         return;
     }
-
-    float2 uv = (float2(gid) + 0.5) / float2(texSize);
-
-    // Reconstruct view-space position
-    float3 viewPos = ssrViewPos(depth, uv, camera.invProjection);
-
-    // Gone by distance (ADR-0128; follows shaders/vulkan/gtao.frag at 5f41db5), so far hillsides are not darkened whole
-    const float farFade = smoothstep(aoParams.fadeNear, aoParams.fadeFar, -viewPos.z);
-    if (farFade >= 1.0) {
-        aoResult.write(float4(1.0, -viewPos.z, 0.0, 0.0), gid);
+    const auto viewPosAt = [&](int2 texel, float d) {
+        return ssrViewPos(d, (float2(texel) + 0.5) / float2(full), camera.invProjection);
+    };
+    const float3 P = viewPosAt(centre, depth);
+    const float viewDepth = -P.z;
+    // the radius in these texels: how many a metre takes at 1 m, over the distance
+    const float radius = params.radius;
+    const float radiusPx = radius * camera.projection[1][1] * float(size.y) * 0.5 / viewDepth;
+    const float farFade = smoothstep(params.fadeNear, params.fadeFar, viewDepth);
+    if (radiusPx < 1.0 || farFade >= 1.0) {   // under a texel, or past the fade: nothing to find
+        aoResult.write(float4(1.0, viewDepth, 0.0, 0.0), gid);
         return;
     }
+    const float4 surface = surfaceTex.read(uint2(centre));
+    const float3 N = normalize((camera.view * float4(gbufNormal(surface), 0.0)).xyz);
+    const bool baked = prepassBaked(surface);
+    const float self = prepassObject(surface);
+    const float3 V = normalize(-P);
 
-    // Use the real view-space normal from the G-buffer (same encoding as SSR).
-    // Reconstructing the normal from depth neighbours sprays garbage normals over
-    // thin/edgy geometry (foliage), which made AO crawl and block under motion.
-    float3 viewNormal = normalize(normalTex.read(centerCoord).xyz * 2.0 - 1.0);
+    const int slices = max(params.directions, 1), steps = max(params.steps, 1);
+    const float falloffRange = 0.615 * radius;
+    const float falloffMul = -1.0 / falloffRange;
+    const float falloffAdd = (radius - falloffRange) / falloffRange + 1.0;
+    // the pattern's turn: per pixel, and moved on every frame, for aoTemporal to average (gradientNoise: lamp_shadow.metal)
+    const float2 pixel = float2(gid) + 0.5;
+    const float2 frameShift = float2(5.588238 * params.frameTurn);
+    const float noiseSlice = gradientNoise(pixel + frameShift);
+    // (the steps' from the transposed pixel: a shift of the same one would turn both together)
+    const float noiseStep = gradientNoise(pixel.yx + frameShift);
+    const float reachPx = min(radiusPx, 256.0);
+    const float minS = 1.3 / reachPx;   // (nearer than that reads the centre's own texel)
 
-    const int NUM_DIRECTIONS = aoParams.directions;
-    const int NUM_STEPS = aoParams.steps;
-    float radius = aoParams.radius;
-    float intensity = aoParams.intensity;
-    float bias = aoParams.bias;
-
-    // Per-pixel rotation: interleaved gradient noise (Jimenez, SIGGRAPH 2014)
-    // Produces well-distributed values in [0, 2π] with no visible tiling.
-    // Plus a per-frame rotation (aoParams.frameRotation) so the temporal resolve
-    // averages directions across frames — few directions then look banding-free.
-    float rotAngle = fract(52.9829189 * fract(0.06711056 * float(gid.x) + 0.00583715 * float(gid.y))) * 2.0 * M_PI_F;
-    rotAngle += aoParams.frameRotation;
-
-    // Screen-space pixel radius (adapts to depth). Capped at 32px: the world
-    // radius projects to hundreds of px up close, so a large cap + few steps put
-    // samples ~16px apart -> coarse, blocky AO that shifts as the camera moves.
-    // A tighter cap keeps the (NUM_STEPS) samples dense enough to be smooth.
-    float projScale = camera.projection[1][1] * float(texSize.y) * 0.5;
-    float screenRadius = clamp(radius * projScale / (-viewPos.z), 3.0, 32.0);
-
-    float occlusion = 0.0;
-
-    for (int d = 0; d < NUM_DIRECTIONS; d++) {
-        float angle = rotAngle + float(d) * (2.0 * M_PI_F / float(NUM_DIRECTIONS));
-        float2 dir = float2(cos(angle), sin(angle));
-
-        float horizonCos = bias;
-
-        for (int s = 1; s <= NUM_STEPS; s++) {
-            float t = float(s) / float(NUM_STEPS);
-            float2 sampleOffset = dir * t * screenRadius / float2(texSize);
-            float2 sampleUV = uv + sampleOffset;
-
-            if (any(sampleUV < float2(0.0)) || any(sampleUV > float2(1.0))) continue;
-
-            uint2 sampleCoord = min(uint2(sampleUV * float2(gbSize)), gbSize - uint2(1));
-            float sampleDepth = depthTex.read(sampleCoord).x;
-            if (sampleDepth <= 0.0) continue;   // reverse-Z background
-
-            float3 samplePos = ssrViewPos(sampleDepth, sampleUV, camera.invProjection);
-            float3 horizonVec = samplePos - viewPos;
-            float horizonDist = length(horizonVec);
-            if (horizonDist < 0.01) continue;
-
-            float h = dot(normalize(horizonVec), viewNormal);
-            // Smooth falloff: gentle fade from 80% of radius to the edge
-            float distRatio = horizonDist / radius;
-            float distFade = 1.0 - smoothstep(0.3, 1.0, distRatio);
-            h *= distFade;
-
-            horizonCos = max(horizonCos, h);
+    float visibility = 0.0;
+    for (int i = 0; i < slices; ++i) {
+        const float phi = (float(i) + noiseSlice) * M_PI_F / float(slices);
+        const float2 dirPx = float2(cos(phi), -sin(phi));       // on the screen (y down) ...
+        const float3 dir = float3(dirPx.x, -dirPx.y, 0.0);      // ... and in view space (y up)
+        const float3 orthoDir = dir - dot(dir, V) * V;
+        const float3 axis = normalize(cross(orthoDir, V));
+        const float3 projN = N - axis * dot(N, axis);
+        const float projLen = length(projN);
+        if (projLen < 1e-4) continue;
+        const float cosN = saturate(dot(projN, V) / projLen);
+        const float n = sign(dot(orthoDir, projN)) * acos(cosN);
+        const float low0 = cos(n + M_PI_2_F), low1 = cos(n - M_PI_2_F);
+        float hc0 = low0, hc1 = low1;
+        for (int j = 0; j < steps; ++j) {
+            float s = (float(j) + noiseStep) / float(steps);
+            s = s * s + minS;   // (denser near the centre, where what hides most is)
+            const float2 off = dirPx * (s * reachPx) * 2.0;   // in full-size texels
+            for (int side = 0; side < 2; ++side) {
+                const int2 t = centre + int2(rint(side == 0 ? off : -off));
+                if (any(t < 0) || any(t >= full)) continue;
+                const float sd = depthTex.read(uint2(t)).x;
+                if (sd <= 0.0) continue;
+                if (baked && abs(prepassObject(surfaceTex.read(uint2(t))) - self) < 0.5 / 255.0) continue;
+                const float3 d = viewPosAt(t, sd) - P;
+                const float dist = length(d);
+                if (dist < 1e-6) continue;
+                const float w = saturate(dist * falloffMul + falloffAdd);
+                if (side == 0) hc0 = max(hc0, mix(low0, dot(d / dist, V), w));
+                else hc1 = max(hc1, mix(low1, dot(d / dist, V), w));
+            }
         }
-
-        occlusion += horizonCos;
+        // the two horizons as angles from the eye's ray, each kept within the half-circle the surface faces
+        const float h0 = n + clamp(-acos(clamp(hc1, -1.0, 1.0)) - n, -M_PI_2_F, M_PI_2_F);
+        const float h1 = n + clamp(acos(clamp(hc0, -1.0, 1.0)) - n, -M_PI_2_F, M_PI_2_F);
+        const float sinN = sin(n);
+        visibility += projLen * 0.25 * ((cosN + 2.0 * h0 * sinN - cos(2.0 * h0 - n)) +
+                                        (cosN + 2.0 * h1 * sinN - cos(2.0 * h1 - n)));
     }
-
-    occlusion /= float(NUM_DIRECTIONS);
-    float ao = mix(1.0 - saturate(occlusion * intensity), 1.0, farFade);
-
-    aoResult.write(float4(ao, -viewPos.z, 0.0, 0.0), gid);
+    visibility = saturate(visibility / float(slices));
+    // (gone by distance, ADR-0128: contact shadow means nothing past a few hundred metres)
+    aoResult.write(float4(mix(mix(1.0, visibility, params.intensity), 1.0, farFade), viewDepth, 0.0, 0.0), gid);
 }
 
-// AO bilateral blur (horizontal) — same resolution, depth-aware
-kernel void aoBlurH(
+// Its blur, run across and then down: each neighbour counts by how near its depth is to the centre's, so a wall's
+// occlusion never spreads onto the street in front of it.
+kernel void aoBlur(
     texture2d<float, access::read> input [[texture(0)]],
-    texture2d<float, access::read> depthTex [[texture(1)]],
-    texture2d<float, access::write> output [[texture(2)]],
-    constant CameraUniforms& camera [[buffer(0)]],
+    texture2d<float, access::write> output [[texture(1)]],
+    constant int2& along [[buffer(1)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
-    uint w = output.get_width();
-    uint h = output.get_height();
-    if (gid.x >= w || gid.y >= h) return;
-
-    // AO is half-res; read depth at the matching full-res G-buffer texel.
-    uint2 gbSize = uint2(depthTex.get_width(), depthTex.get_height());
-    float2 aoSize = float2(w, h);
-    float centerAO = input.read(gid).r;
-    float centerDepth = depthTex.read(aoCoordToGBuffer(gid, aoSize, gbSize)).x;
-
-    float total = centerAO;
-    float weightSum = 1.0;
-    const int RADIUS = 4;
-
-    for (int i = -RADIUS; i <= RADIUS; i++) {
-        if (i == 0) continue;
-        uint2 coord = uint2(clamp(int(gid.x) + i, 0, int(w) - 1), gid.y);
-        float sampleAO = input.read(coord).r;
-        float sampleDepth = depthTex.read(aoCoordToGBuffer(coord, aoSize, gbSize)).x;
-
-        float spatial = exp(-float(i * i) / 8.0);
-        float depthW = bilateralDepthWeight(centerDepth, sampleDepth,
-                                            camera.nearPlane, camera.farPlane, 0.03);
-        float wt = spatial * depthW;
-
-        total += sampleAO * wt;
-        weightSum += wt;
+    const int2 size = int2(output.get_width(), output.get_height());
+    if (any(int2(gid) >= size)) return;
+    const float2 c = input.read(gid).rg;
+    if (c.y <= 0.0) {   // the sky
+        output.write(float4(c, 0.0, 0.0), gid);
+        return;
     }
-
-    output.write(float4(total / weightSum, input.read(gid).g, 0, 0), gid);
-}
-
-// AO bilateral blur (vertical) — same resolution, depth-aware
-kernel void aoBlurV(
-    texture2d<float, access::read> input [[texture(0)]],
-    texture2d<float, access::read> depthTex [[texture(1)]],
-    texture2d<float, access::write> output [[texture(2)]],
-    constant CameraUniforms& camera [[buffer(0)]],
-    uint2 gid [[thread_position_in_grid]]
-) {
-    uint w = output.get_width();
-    uint h = output.get_height();
-    if (gid.x >= w || gid.y >= h) return;
-
-    // AO is half-res; read depth at the matching full-res G-buffer texel.
-    uint2 gbSize = uint2(depthTex.get_width(), depthTex.get_height());
-    float2 aoSize = float2(w, h);
-    float centerAO = input.read(gid).r;
-    float centerDepth = depthTex.read(aoCoordToGBuffer(gid, aoSize, gbSize)).x;
-
-    float total = centerAO;
-    float weightSum = 1.0;
-    const int RADIUS = 4;
-
-    for (int i = -RADIUS; i <= RADIUS; i++) {
+    float sum = c.x, wsum = 1.0;
+    for (int i = -4; i <= 4; ++i) {
         if (i == 0) continue;
-        uint2 coord = uint2(gid.x, clamp(int(gid.y) + i, 0, int(h) - 1));
-        float sampleAO = input.read(coord).r;
-        float sampleDepth = depthTex.read(aoCoordToGBuffer(coord, aoSize, gbSize)).x;
-
-        float spatial = exp(-float(i * i) / 8.0);
-        float depthW = bilateralDepthWeight(centerDepth, sampleDepth,
-                                            camera.nearPlane, camera.farPlane, 0.03);
-        float wt = spatial * depthW;
-
-        total += sampleAO * wt;
-        weightSum += wt;
+        const float2 s = input.read(uint2(clamp(int2(gid) + along * i, int2(0), size - 1))).rg;
+        const float near = s.y > 0.0 ? max(0.0, 1.0 - abs(s.y - c.y) / (0.03 * c.y)) : 0.0;   // (3% of the distance)
+        const float w = exp(-float(i * i) / 8.0) * near;
+        sum += s.x * w;
+        wsum += w;
     }
-
-    output.write(float4(total / weightSum, input.read(gid).g, 0, 0), gid);
+    output.write(float4(sum / wsum, c.y, 0.0, 0.0), gid);
 }
 
 // Temporal AO resolve: blends the (blurred) current-frame AO with last frame's

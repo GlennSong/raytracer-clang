@@ -1176,7 +1176,7 @@ struct MetalRenderer::Impl {
 
     // Post-processing: offscreen HDR target + G-buffer normals + composite pass
     id<MTLTexture> sceneColorTexture;
-    id<MTLTexture> viewNormalTexture;   // the prepass's view-space normals, then the lit pass's G-buffer (gbuffer.metal)
+    id<MTLTexture> viewNormalTexture;   // the prepass's normals (gbuffer.metal prepassEncode), then the lit pass's G-buffer (gbuffer.metal)
     id<MTLRenderPipelineState> compositePipeline;
     id<MTLSamplerState> linearClampSampler;
 
@@ -1290,17 +1290,12 @@ struct MetalRenderer::Impl {
 
     // Screen-space reflections (SSR)
     id<MTLTexture> ssrTexture;         // RGBA16Float — SSR result (rgb=color, a=confidence)
-    id<MTLTexture> ssrBlurTemp;        // RGBA16Float — ping-pong for bilateral blur
     id<MTLComputePipelineState> ssrPipeline;
-    id<MTLComputePipelineState> ssrBlurHPipeline;
-    id<MTLComputePipelineState> ssrBlurVPipeline;
 
-    // Bloom
-    static constexpr int BLOOM_MIP_COUNT = 5;
-    id<MTLTexture> bloomMips[BLOOM_MIP_COUNT];     // RGBA16Float downsample chain
-    id<MTLTexture> bloomUpsampleMips[BLOOM_MIP_COUNT]; // upsample chain (reuses mip 0 slot for final)
-    id<MTLComputePipelineState> bloomDownsamplePipeline;
-    id<MTLComputePipelineState> bloomUpsamplePipeline;
+    // Bloom, each RGBA16Float at half the finished picture's size: the first is the one the composite adds
+    id<MTLTexture> bloomTextures[2];
+    id<MTLComputePipelineState> bloomBrightPipeline;
+    id<MTLComputePipelineState> bloomBlurPipeline;
 
     // Lens effects (virtual-camera plan Phase 4): final image-space warp
     // (distortion + CA + vignette) and depth-of-field gather, driven by the
@@ -1322,8 +1317,7 @@ struct MetalRenderer::Impl {
     id<MTLTexture> aoBlurTemp;         // blur ping-pong / temporal out
     id<MTLTexture> aoHistory;          // previous frame's resolved AO
     id<MTLComputePipelineState> aoPipeline;
-    id<MTLComputePipelineState> aoBlurHPipeline;
-    id<MTLComputePipelineState> aoBlurVPipeline;
+    id<MTLComputePipelineState> aoBlurPipeline;
     id<MTLComputePipelineState> aoTemporalPipeline;   // reprojected history blend
     bool aoHistoryValid = false;        // false until the first resolve / after resize
     // Work it out from the prepass, before the lit pass; returns the picture the lit pass reads.
@@ -1743,11 +1737,11 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         // --- post stack --- (post_common first: SSR, AO *and* composite use it)
         @"shaders/metal/post_common.metal",   // unproject, linearize, bilateral
         @"shaders/metal/lamp_shadow.metal",   // the lamps' shadows, by rays
-        @"shaders/metal/post_ssr.metal",      // ray march + separable blur
-        @"shaders/metal/post_ao.metal",       // GTAO + blurs + temporal reproject
+        @"shaders/metal/post_ssr.metal",      // the screen-space reflections
+        @"shaders/metal/post_ao.metal",       // the ambient occlusion, its blur and its history
         @"shaders/vulkan/taa_common.glsl",    // the camera's own motion at a pixel
         @"shaders/metal/post_upscale.metal",  // what MetalFX is given
-        @"shaders/metal/post_bloom.metal",    // downsample/upsample pyramid
+        @"shaders/metal/post_bloom.metal",    // the bright pass and its blur
         @"shaders/metal/post_composite.metal",// tone map + grade → drawable
         @"shaders/metal/reflect_probes_relight.metal",  // the reflection probes, lit
         @"shaders/metal/ray_hit.metal",       // what a ray meets, shaded
@@ -2268,18 +2262,6 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
                                                                             error:&error];
             if (!impl->ssrPipeline) NSLog(@"SSR pipeline error: %@", error);
         }
-        id<MTLFunction> blurHFunc = [library newFunctionWithName:@"ssrBlurH"];
-        if (blurHFunc) {
-            impl->ssrBlurHPipeline = [impl->device newComputePipelineStateWithFunction:blurHFunc
-                                                                                 error:&error];
-            if (!impl->ssrBlurHPipeline) NSLog(@"SSR blur H pipeline error: %@", error);
-        }
-        id<MTLFunction> blurVFunc = [library newFunctionWithName:@"ssrBlurV"];
-        if (blurVFunc) {
-            impl->ssrBlurVPipeline = [impl->device newComputePipelineStateWithFunction:blurVFunc
-                                                                                 error:&error];
-            if (!impl->ssrBlurVPipeline) NSLog(@"SSR blur V pipeline error: %@", error);
-        }
     }
 
     // SSAO compute pipelines
@@ -2290,17 +2272,10 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
                                                                            error:&error];
             if (!impl->aoPipeline) NSLog(@"GTAO pipeline error: %@", error);
         }
-        id<MTLFunction> aoBlurHFunc = [library newFunctionWithName:@"aoBlurH"];
-        if (aoBlurHFunc) {
-            impl->aoBlurHPipeline = [impl->device newComputePipelineStateWithFunction:aoBlurHFunc
-                                                                                error:&error];
-            if (!impl->aoBlurHPipeline) NSLog(@"AO blur H pipeline error: %@", error);
-        }
-        id<MTLFunction> aoBlurVFunc = [library newFunctionWithName:@"aoBlurV"];
-        if (aoBlurVFunc) {
-            impl->aoBlurVPipeline = [impl->device newComputePipelineStateWithFunction:aoBlurVFunc
-                                                                                error:&error];
-            if (!impl->aoBlurVPipeline) NSLog(@"AO blur V pipeline error: %@", error);
+        id<MTLFunction> aoBlurFunc = [library newFunctionWithName:@"aoBlur"];
+        if (aoBlurFunc) {
+            impl->aoBlurPipeline = [impl->device newComputePipelineStateWithFunction:aoBlurFunc error:&error];
+            if (!impl->aoBlurPipeline) NSLog(@"AO blur pipeline error: %@", error);
         }
         id<MTLFunction> aoTemporalFunc = [library newFunctionWithName:@"aoTemporal"];
         if (aoTemporalFunc) {
@@ -2312,17 +2287,15 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
 
     // Bloom compute pipelines
     {
-        id<MTLFunction> downFunc = [library newFunctionWithName:@"bloomDownsample"];
-        if (downFunc) {
-            impl->bloomDownsamplePipeline = [impl->device newComputePipelineStateWithFunction:downFunc
-                                                                                         error:&error];
-            if (!impl->bloomDownsamplePipeline) NSLog(@"Bloom downsample pipeline error: %@", error);
+        id<MTLFunction> brightFunc = [library newFunctionWithName:@"bloomBright"];
+        if (brightFunc) {
+            impl->bloomBrightPipeline = [impl->device newComputePipelineStateWithFunction:brightFunc error:&error];
+            if (!impl->bloomBrightPipeline) NSLog(@"Bloom bright pass pipeline error: %@", error);
         }
-        id<MTLFunction> upFunc = [library newFunctionWithName:@"bloomUpsample"];
-        if (upFunc) {
-            impl->bloomUpsamplePipeline = [impl->device newComputePipelineStateWithFunction:upFunc
-                                                                                       error:&error];
-            if (!impl->bloomUpsamplePipeline) NSLog(@"Bloom upsample pipeline error: %@", error);
+        id<MTLFunction> bloomBlurFunc = [library newFunctionWithName:@"bloomBlur"];
+        if (bloomBlurFunc) {
+            impl->bloomBlurPipeline = [impl->device newComputePipelineStateWithFunction:bloomBlurFunc error:&error];
+            if (!impl->bloomBlurPipeline) NSLog(@"Bloom blur pipeline error: %@", error);
         }
     }
 
@@ -2698,7 +2671,6 @@ void MetalRenderer::resize(int width, int height) {
     ssrDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     ssrDesc.storageMode = MTLStorageModePrivate;
     impl->ssrTexture = [impl->device newTextureWithDescriptor:ssrDesc];
-    impl->ssrBlurTemp = [impl->device newTextureWithDescriptor:ssrDesc];
 
     // AO textures (half resolution — SSAO is the dominant frame cost at full res;
     // ¼ the pixels across all four AO passes, upsampled by depth in the lit
@@ -2719,29 +2691,14 @@ void MetalRenderer::resize(int width, int height) {
     impl->rayReflectRaw = nil;
     impl->windowGbuffer = nil;
 
-    // Bloom mip chain. The base is QUARTER-res, not half: bloom is a very
-    // low-frequency signal (a wide, soft halo), so the top mip carries almost no
-    // information the second one lacks — dropping it quarters the pixels every
-    // pass in the chain touches, and the visible difference is a slightly softer
-    // halo, which is the direction a lens PSF goes anyway.
-    // (of the finished picture, so of the window's size, whatever the scene was drawn at)
-    {
-        int mipW = std::max(static_cast<int>(displayW * peScale) / 2, 1);
-        int mipH = std::max(static_cast<int>(displayH * peScale) / 2, 1);
-        for (int m = 0; m < MetalRenderer::Impl::BLOOM_MIP_COUNT; m++) {
-            MTLTextureDescriptor* bloomDesc = [MTLTextureDescriptor
-                texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
-                                             width:std::max(mipW, 1)
-                                            height:std::max(mipH, 1)
-                                         mipmapped:NO];
-            bloomDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-            bloomDesc.storageMode = MTLStorageModePrivate;
-            impl->bloomMips[m] = [impl->device newTextureWithDescriptor:bloomDesc];
-            impl->bloomUpsampleMips[m] = [impl->device newTextureWithDescriptor:bloomDesc];
-            mipW = std::max(mipW / 2, 1);
-            mipH = std::max(mipH / 2, 1);
-        }
-    }
+    // The bloom, at half the finished picture's size (the window's, whatever the scene was drawn at)
+    MTLTextureDescriptor* bloomDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                         width:std::max(displayW / 2, 1)
+                                                                                        height:std::max(displayH / 2, 1)
+                                                                                     mipmapped:NO];
+    bloomDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    bloomDesc.storageMode = MTLStorageModePrivate;
+    for (id<MTLTexture> __strong& t : impl->bloomTextures) t = [impl->device newTextureWithDescriptor:bloomDesc];
 
     // Lens effects (virtual-camera plan Phase 4): composite target for frames
     // where the lens-warp pass owns the drawable, + DOF gather output.
@@ -6422,7 +6379,7 @@ void MetalRenderer::Impl::drawTerrainNode(id<MTLRenderCommandEncoder> encoder, c
 void MetalRenderer::Impl::drawPrepass(const CameraUniforms& last, RenderStats& stats) {
     MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = viewNormalTexture;
-    pass.colorAttachments[0].clearColor = MTLClearColorMake(0.5, 0.5, 1.0, 0.0);
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
     pass.colorAttachments[1].texture = motionTexture;
     pass.colorAttachments[1].clearColor = MTLClearColorMake(RT_NO_MOTION, 0.0, 0.0, 0.0);
     for (int i = 0; i < 2; ++i) {
@@ -6471,30 +6428,27 @@ id<MTLTexture> MetalRenderer::Impl::drawAmbientOcclusion(const SSAOParams& param
     id<MTLComputeCommandEncoder> enc = computePass("ao");
     [enc setBytes:&cameraUniforms length:sizeof(CameraUniforms) atIndex:0];
 
-    // Per-frame rotation by the golden angle: successive frames sample
-    // well-distributed directions the temporal resolve averages, so a low
-    // direction count reads banding-free once it converges (~10 frames).
-    const float frameRotation = static_cast<float>(frameCount & 1023u) * 2.39996323f;
-    const SSAOUniforms aoP = {params.radius, params.intensity, params.bias, params.directions, params.steps,
-                              frameRotation, SSAOParams::FADE_NEAR, SSAOParams::FADE_FAR};
+    // (the pattern turns every frame, through 64 turns, for the history to average)
+    const SSAOUniforms aoP = {params.radius, params.intensity, params.directions, params.steps,
+                              static_cast<float>(frameCount % 64u), SSAOParams::FADE_NEAR, SSAOParams::FADE_FAR, 0.0f};
     [enc setComputePipelineState:aoPipeline];
     [enc setTexture:depthTexture atIndex:0];
     [enc setTexture:aoTexture atIndex:1];
-    [enc setTexture:viewNormalTexture atIndex:2];   // real normals (no depth recon)
+    [enc setTexture:viewNormalTexture atIndex:2];
     [enc setBytes:&aoP length:sizeof(aoP) atIndex:1];
     [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
 
-    if (aoBlurHPipeline && aoBlurVPipeline) {
-        const auto blur = [&](id<MTLComputePipelineState> pipeline, id<MTLTexture> from, id<MTLTexture> to) {
+    if (aoBlurPipeline) {
+        [enc setComputePipelineState:aoBlurPipeline];
+        const auto blur = [&](id<MTLTexture> from, id<MTLTexture> to, simd_int2 along) {
             [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
-            [enc setComputePipelineState:pipeline];
             [enc setTexture:from atIndex:0];
-            [enc setTexture:depthTexture atIndex:1];
-            [enc setTexture:to atIndex:2];
+            [enc setTexture:to atIndex:1];
+            [enc setBytes:&along length:sizeof(along) atIndex:1];
             [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
         };
-        blur(aoBlurHPipeline, aoTexture, aoBlurTemp);
-        blur(aoBlurVPipeline, aoBlurTemp, aoTexture);
+        blur(aoTexture, aoBlurTemp, simd_make_int2(1, 0));
+        blur(aoBlurTemp, aoTexture, simd_make_int2(0, 1));
     }
 
     // Blend in last frame's, read where each point was then: it stills the flicker of leaves. Written to aoBlurTemp, so
@@ -7535,10 +7489,8 @@ void MetalRenderer::endFrame() {
 
     // --- Post-processing compute: what works at the size the scene was drawn (the reflections, then what the upscaler
     // is given), the upscaler, and what works on its picture (bloom, focus) ---
-    // Run SSR when enabled, or whenever the SSR debug view is active so its
-    // per-pixel diagnostic (see ssrRayMarch) renders even with SSR toggled off.
-    const bool ssrDebug = (debugView == 2);
-    const bool ssrRuns = impl->ssrPipeline && impl->ssrTexture && (ssrEnabled || ssrDebug);
+    // (the reflections' debug view shows them whether or not they are on)
+    const bool ssrRuns = impl->ssrPipeline && impl->ssrTexture && (ssrEnabled || debugView == 2);
     const MTLSize group = MTLSizeMake(8, 8, 1);
     if (ssrRuns || scaled) {
         // --- SSR ---
@@ -7553,36 +7505,10 @@ void MetalRenderer::endFrame() {
             [enc setTexture:impl->ssrTexture atIndex:2];
             [enc setTexture:impl->viewNormalTexture atIndex:3];
             [enc setBytes:&impl->cameraUniforms length:sizeof(CameraUniforms) atIndex:0];
-            SSRUniforms ssrP = {
-                ssrParams.maxRayDist, ssrParams.thickness, ssrParams.thicknessFar,
-                ssrParams.stride, ssrParams.blendStrength, ssrParams.maxRoughness,
-                ssrDebug ? 1.0f : 0.0f, 0.0f
-            };
+            const SSRUniforms ssrP = {ssrParams.maxRayDist, ssrParams.thickness, ssrParams.maxRoughness, 0.0f};
             [enc setBytes:&ssrP length:sizeof(ssrP) atIndex:1];
             [enc dispatchThreadgroups:threadgroupsCovering(ssrGrid, group)
                 threadsPerThreadgroup:group];
-
-            // Skip the bilateral blur in debug mode — it would smear the flat
-            // color codes across surface edges and muddy the diagnostic.
-            if (!ssrDebug && impl->ssrBlurHPipeline && impl->ssrBlurVPipeline && impl->ssrBlurTemp) {
-                [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
-                [enc setComputePipelineState:impl->ssrBlurHPipeline];
-                [enc setTexture:impl->ssrTexture atIndex:0];
-                [enc setTexture:impl->depthTexture atIndex:1];
-                [enc setTexture:impl->ssrBlurTemp atIndex:2];
-                [enc setBytes:&impl->cameraUniforms length:sizeof(CameraUniforms) atIndex:0];
-                [enc dispatchThreadgroups:threadgroupsCovering(ssrGrid, group)
-                    threadsPerThreadgroup:group];
-
-                [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
-                [enc setComputePipelineState:impl->ssrBlurVPipeline];
-                [enc setTexture:impl->ssrBlurTemp atIndex:0];
-                [enc setTexture:impl->depthTexture atIndex:1];
-                [enc setTexture:impl->ssrTexture atIndex:2];
-                [enc setBytes:&impl->cameraUniforms length:sizeof(CameraUniforms) atIndex:0];
-                [enc dispatchThreadgroups:threadgroupsCovering(ssrGrid, group)
-                    threadsPerThreadgroup:group];
-            }
             [enc endEncoding];
         }
         // ...and, near the camera, by rays
@@ -7647,62 +7573,29 @@ void MetalRenderer::endFrame() {
         postImage = impl->upscaledTexture;
     }
 
-    const bool bloomRuns = bloomEnabled && impl->bloomDownsamplePipeline && impl->bloomUpsamplePipeline &&
-                           impl->bloomMips[0];
+    const bool bloomRuns = bloomEnabled && impl->bloomBrightPipeline && impl->bloomBlurPipeline && impl->bloomTextures[1];
     if (bloomRuns || dofActive) {
         id<MTLComputeCommandEncoder> enc = impl->computePass("bloom + dof");
 
         // --- Bloom ---
         if (bloomRuns) {
-            // Downsample chain: scene → mip0 → mip1 → ... → mip[N-1]
-            for (int m = 0; m < MetalRenderer::Impl::BLOOM_MIP_COUNT; m++) {
-                if (m > 0) [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
-                id<MTLTexture> src = (m == 0) ? postImage : impl->bloomMips[m - 1];
-                id<MTLTexture> dst = impl->bloomMips[m];
-
-                const float exposed = impl->lightUniforms.preExposure;   // (the bright pass, in the picture's units)
-                BloomUniforms bp = {
-                    bloomParams.threshold * exposed, bloomParams.knee * exposed, bloomParams.intensity,
-                    static_cast<int32_t>(src.width), static_cast<int32_t>(src.height),
-                    m == 0 ? 1 : 0,  // the bright pass runs ONCE, on the scene
-                    {}
-                };
-
-                [enc setComputePipelineState:impl->bloomDownsamplePipeline];
-                [enc setTexture:src atIndex:0];
-                [enc setTexture:dst atIndex:1];
-                [enc setBytes:&bp length:sizeof(bp) atIndex:0];
-                MTLSize grid = MTLSizeMake(dst.width, dst.height, 1);
-                [enc dispatchThreadgroups:threadgroupsCovering(grid, group)
-                    threadsPerThreadgroup:group];
-            }
-
-            // Upsample chain: read directly from downsample mips (no blit copy needed)
-            int last = MetalRenderer::Impl::BLOOM_MIP_COUNT - 1;
-            for (int m = last; m >= 0; m--) {
+            const auto run = [&](id<MTLTexture> from, id<MTLTexture> to) {
+                [enc setTexture:from atIndex:0];
+                [enc setTexture:to atIndex:1];
+                [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(to.width, to.height, 1), group) threadsPerThreadgroup:group];
                 [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
-                id<MTLTexture> src = (m == last)
-                    ? impl->bloomMips[last]           // smallest downsample mip as seed
-                    : impl->bloomUpsampleMips[m + 1]; // previously upsampled result
-                id<MTLTexture> higher = impl->bloomMips[m];
-                id<MTLTexture> dst = impl->bloomUpsampleMips[m];
-
-                BloomUniforms bp = {
-                    bloomParams.threshold, bloomParams.knee, bloomParams.intensity,
-                    static_cast<int32_t>(src.width), static_cast<int32_t>(src.height),
-                    0,   // upsample never thresholds
-                    {}
-                };
-
-                [enc setComputePipelineState:impl->bloomUpsamplePipeline];
-                [enc setTexture:src atIndex:0];
-                [enc setTexture:higher atIndex:1];
-                [enc setTexture:dst atIndex:2];
-                [enc setBytes:&bp length:sizeof(bp) atIndex:0];
-                MTLSize grid = MTLSizeMake(dst.width, dst.height, 1);
-                [enc dispatchThreadgroups:threadgroupsCovering(grid, group)
-                    threadsPerThreadgroup:group];
-            }
+            };
+            const float exposed = impl->lightUniforms.preExposure;   // (the threshold, in the picture's units)
+            const BloomUniforms rules = {bloomParams.threshold * exposed, bloomParams.knee * exposed};
+            [enc setComputePipelineState:impl->bloomBrightPipeline];
+            [enc setBytes:&rules length:sizeof(rules) atIndex:0];
+            run(postImage, impl->bloomTextures[0]);
+            [enc setComputePipelineState:impl->bloomBlurPipeline];
+            const simd_int2 across = {1, 0}, down = {0, 1};
+            [enc setBytes:&across length:sizeof(across) atIndex:0];
+            run(impl->bloomTextures[0], impl->bloomTextures[1]);
+            [enc setBytes:&down length:sizeof(down) atIndex:0];
+            run(impl->bloomTextures[1], impl->bloomTextures[0]);
         }
 
         // --- Depth of field (virtual-camera plan Phase 4) ---
@@ -7778,8 +7671,8 @@ void MetalRenderer::endFrame() {
         [compEncoder setFragmentTexture:sceneOcclusion atIndex:2];   // (for its debug view)
         [compEncoder setFragmentTexture:impl->depthTexture atIndex:3];
         [compEncoder setFragmentTexture:impl->viewNormalTexture atIndex:4];
-        if (bloomEnabled && impl->bloomUpsampleMips[0]) {
-            [compEncoder setFragmentTexture:impl->bloomUpsampleMips[0] atIndex:5];
+        if (bloomEnabled && impl->bloomTextures[0]) {
+            [compEncoder setFragmentTexture:impl->bloomTextures[0] atIndex:5];
         }
         [compEncoder setFragmentBytes:&impl->cameraUniforms
                                length:sizeof(CameraUniforms) atIndex:0];

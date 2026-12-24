@@ -517,13 +517,7 @@ struct ProbeUniforms {
 struct SSRUniforms {
     float maxRayDist;
     float thickness;
-    float thicknessFar;
-    float stride;
-    float blendStrength;
-    float maxRoughness;   // SSR fades to 0 by this roughness (rough = no mirror)
-    float debug;          // !=0: write a color-coded outcome per pixel instead of
-                          // the reflected color, so the SSR debug view (2) shows
-                          // *where* SSR drops out. See ssrRayMarch for the legend.
+    float maxRoughness;   // it fades to nothing by this
     float _pad;
 };
 
@@ -550,14 +544,12 @@ struct GroundUniforms {
 };
 
 struct SSAOUniforms {
-    float   radius;
-    float   intensity;
-    float   bias;
-    int32_t directions;
-    int32_t steps;
-    float   frameRotation;   // per-frame rotation offset (rad); temporal resolve
-                             // averages it, so few directions look banding-free
+    float   radius;              // how far a surface looks for what hides its sky (m)
+    float   intensity;           // the share of the occlusion applied
+    int32_t directions, steps;   // the slices round each pixel, and the samples along each side of one
+    float   frameTurn;           // this frame's turn of the pattern, 0..63
     float   fadeNear, fadeFar;   // SSAOParams::FADE_NEAR, FADE_FAR
+    float   _pad;
 };
 
 // Temporal AO reprojection (kills foliage flicker from G-buffer aliasing).
@@ -571,19 +563,7 @@ struct AOTemporalUniforms {
 };
 
 struct BloomUniforms {
-    float   threshold;
-    float   knee;
-    float   intensity;
-    int32_t srcWidth;
-    int32_t srcHeight;
-    // Is this the FIRST downsample (scene -> mip 0)? Only that pass applies the
-    // bright-pass threshold. This used to be inferred as `srcWidth > dstWidth*3`
-    // — which is never true, because every pass halves the width, so src is
-    // always ~2x dst. The threshold therefore never ran once: bloom was the
-    // whole image blurred and added back, which is what "it blows everything
-    // out" was. Do not re-derive this from sizes.
-    int32_t firstPass;
-    float   _pad[2];
+    float threshold, knee;   // in the picture's own (pre-exposed) units
 };
 
 struct CompositeUniforms {

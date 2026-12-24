@@ -61,7 +61,7 @@ struct PrepassData {
 
 // It writes the normals the ambient occlusion reads, and the motion the temporal passes do.
 struct PrepassOut {
-    float4 viewNormal [[color(0)]];
+    float4 surface [[color(0)]];   // (gbuffer.metal prepassEncode)
     float2 motion [[color(1)]];   // on the screen, uv this frame less last frame's (y down); RT_NO_MOTION: nothing drawn
 };
 

@@ -45,7 +45,7 @@ kernel void lampShadows(
     const LampLists lamps = {&clusters, lampData, lampCells, lampIndices};
     uint first, count;
     if (camDist > u.near || !clusterCellAt(lamps, P, first, count)) { mask.write(none, block); return; }
-    const float3 N = toWorld * normalize(normalTex.read(px).xyz * 2.0 - 1.0);
+    const float3 N = gbufNormal(normalTex.read(px));
 
     // the strongest lamps here that cast shadows, strongest first
     const int keep = clamp(u.lamps, 0, 4);
@@ -129,7 +129,8 @@ kernel void lampShadowSmooth(
     const uint2 size = uint2(depthTex.get_width(), depthTex.get_height());
     const uint2 px = blockPixel(block, u.frame, size);
     const float3 P = ssrViewPos(depthTex.read(px).x, (float2(px) + 0.5) / float2(size), camera.invProjection);
-    const float3 N = normalize(normalTex.read(px).xyz * 2.0 - 1.0);
+    const float3 facing = gbufNormal(normalTex.read(px));   // (the world's; the places here are the view's)
+    const float3 N = (camera.view * float4(facing, 0.0)).xyz;
     const float thick = 0.01 + 0.004 * length(P);   // how far off the surface's plane still counts as on it (m)
     const uint slots[4] = {own.x & 0xFFFFu, own.x >> 16u, own.y & 0xFFFFu, own.y >> 16u};
     float sum[4] = {0.0, 0.0, 0.0, 0.0}, weight[4] = {0.0, 0.0, 0.0, 0.0};
@@ -141,9 +142,9 @@ kernel void lampShadowSmooth(
             if (all(theirs == 0xFFFFFFFFu)) continue;
             const uint2 q = blockPixel(uint2(at), u.frame, size);
             const float3 Q = ssrViewPos(depthTex.read(q).x, (float2(q) + 0.5) / float2(size), camera.invProjection);
-            const float3 M = normalize(normalTex.read(q).xyz * 2.0 - 1.0);
+            const float3 M = gbufNormal(normalTex.read(q));
             const float w = exp(-0.3 * float(x * x + y * y)) * saturate(2.0 - abs(dot(N, Q - P)) / thick) *
-                            smoothstep(0.7, 0.95, dot(N, M));
+                            smoothstep(0.7, 0.95, dot(facing, M));
             if (w <= 0.0) continue;
             const uint near[4] = {theirs.x & 0xFFFFu, theirs.x >> 16u, theirs.y & 0xFFFFu, theirs.y >> 16u};
             for (int j = 0; j < 4; ++j) {

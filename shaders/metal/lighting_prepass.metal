@@ -109,7 +109,7 @@ PrepassOut prepassSurface(PrepassData in, constant CameraUniforms& camera, const
     // the surface's own normal, turned to the viewer (a leaf shows both its faces)
     float3 n = normalize(in.worldNormal);
     if (dot(n, camera.cameraPosition - in.worldPosition) < 0.0) n = -n;
-    out.viewNormal = float4(normalize((camera.view * float4(n, 0.0)).xyz) * 0.5 + 0.5, 1.0);
+    out.surface = prepassEncode(n, (in.textureFlags & 8u) != 0u, in.origin);
     // How far this point moved on the screen since last frame: the camera's motion and its own. With both still, the two
     // are worked from equal matrices and one point, so it is exactly zero.
     const float4 now = camera.viewProjectionNoJitter * float4(in.worldPosition, 1.0);

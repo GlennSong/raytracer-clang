@@ -1,6 +1,6 @@
 // Post-processing helpers shared across the post stack: view-space position
 // reconstruction, reverse-Z linearization, and the bilateral depth edge-stop.
-// Used by SSR, GTAO *and* the composite pass, so it precedes all three.
+// Used by the lamps' shadows, GTAO, the depth of field *and* the composite pass, so it precedes them all.
 
 // Reconstruct view-space position from NDC depth and screen UV. invProjection is
 // the inverse of the reverse-Z projection (ADR-0034 Phase 0), so this unprojects
@@ -18,7 +18,7 @@ float linearizeReverseZ(float z, float near, float far) {
     return near * far / (near + z * (far - near));
 }
 
-// Bilateral depth edge-stop for the SSR/AO blurs. Compares depths in linear eye
+// Bilateral depth edge-stop for the clouds' upsample. Compares depths in linear eye
 // space (so it's reverse-Z-correct) and as a *relative* difference, so a single
 // sigma behaves the same near and far — the old kernels compared raw NDC depth
 // with a fixed sigma tuned for the forward-Z distribution, which under reverse-Z

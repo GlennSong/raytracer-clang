@@ -310,23 +310,8 @@ fragment float4 fragmentComposite(
                                    gbufNormal(normalTexture.read(at)), camera, params, lightData);
     }
 
-    // BLOOM, mixed BEFORE exposure and as a LERP, not an add.
-    //
-    // Both of those are corrections. The bloom pyramid is built from the
-    // scene-referred colour target, so mixing it after `*= exposure` made bloom
-    // the one term in the frame that ignored the camera — at the exposure 0.5
-    // the city levels author, its relative weight was doubled. And an ADD can
-    // only ever put more light in the frame: with the bright pass dead (see
-    // post_bloom.metal) that was the whole image added on top of itself.
-    //
-    // A lerp is what a lens actually does: some fraction of the light arriving
-    // at each pixel is scattered off it into a halo, and that light LEAVES the
-    // pixel it came from. `intensity` is therefore a scatter fraction — a few
-    // percent — not a gain.
-    if (params.bloomEnabled != 0) {
-        float3 bloom = bloomTexture.sample(smp, in.uv).rgb;
-        hdrColor = mix(hdrColor, bloom, saturate(params.bloomIntensity));
-    }
+    // The bloom, added in the light's own units, before what is left of the exposure (as shaders/vulkan/composite.frag has it)
+    if (params.bloomEnabled != 0) hdrColor += bloomTexture.sample(smp, in.uv).rgb * params.bloomIntensity;
 
     // What is left of the camera's exposure: the scene passes draw with it
     // already in (LightUniforms::preExposure, ADR-0366), so this is 1 unless

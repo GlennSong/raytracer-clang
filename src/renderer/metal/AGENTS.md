@@ -59,11 +59,11 @@ the whole graph in one command buffer:
    far leaves: depth, then lit where Equal) → water → transparent (back-to-front) → overlays → wireframe.
    After it, the clouds, the exposure's count, and `reduceOcclusion`: the depth in 16 px tiles, which `readOcclusion`
    hands to the CPU's culling at the start of a later frame (`occlusionDepth()`; not in a headset).
-5. **Post at the drawn size** — SSR (ray-march → bilateral blur), the reflections by rays (`traceReflections`), then
+5. **Post at the drawn size** — SSR, the reflections by rays (`traceReflections`), then
    `upscaleInputs`.
 6. **MetalFX** (`encodeScaler`) → `upscaledTexture`, the window's size. Skipped in debug views and wireframe, and where
    the GPU has none; `postImage` is then `sceneColorTexture`.
-7. **Post compute at the window's size** — bloom (downsample pyramid → upsample) → DOF, both of `postImage`.
+7. **Post compute at the window's size** — bloom (bright pass → blur across, down) → DOF, both of `postImage`.
 8. **Composite** (`fragmentComposite`) → drawable (BGRA8Unorm): tone map
    (ACES/AgX) + grade, apply SSR (unless MetalFX already had it) and bloom, draw sky for far-plane pixels, debug
    views.
@@ -80,8 +80,8 @@ Geometry (render): `opaquePipeline`, `terrainPipeline`, `transparentPipeline`,
 `equirectBakePipeline`, `compositePipeline`, `lensWarpPipeline`, `shadowPipeline`,
 `shadowInstancedPipeline`, `shadowCutPipeline`, `terrainShadowPipeline`.
 Compute: `irradiancePipeline`, `brdfLUTPipeline`, `prefilterPipeline`,
-`ssrPipeline`+`ssrBlurH/V`, `aoPipeline`+`aoBlurH/V`+`aoTemporalPipeline`,
-`upscaleInputsPipeline`, `bloomDownsamplePipeline`+`bloomUpsamplePipeline`, `dofPipeline`.
+`ssrPipeline`, `aoPipeline`+`aoBlurPipeline`+`aoTemporalPipeline`,
+`upscaleInputsPipeline`, `bloomBrightPipeline`+`bloomBlurPipeline`, `dofPipeline`.
 
 ## Resources & handles
 
@@ -186,8 +186,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 - **The panes that mirror the real room** (`windowsDue`, `windowPass`; ADR-0649): the viewer's own near panes are drawn a
   second time into a G-buffer and depth of their own, and `traceReflections` runs again on those. After the clouds, which
   would cover it. Their rules go in `CameraUniforms::rays` of a copy, w 2.
-- **`viewNormalTexture` holds two things in turn:** view-space normals from the prepass (the ambient occlusion and the
-  lamps' shadows read those), then the lit pass's G-buffer, world-space (SSR, the rays, the composite).
+- **`viewNormalTexture` holds two things in turn,** both with world normals: the prepass's `prepassEncode` (the ambient
+  occlusion and the lamps' shadows read that), then the lit pass's `gbufEncode` (SSR, the rays, the composite).
 - **The lamps' shadows** (`traceLampShadows`, `lamp_shadow.metal`; ADR-0667): a half-size mask between the prepass and
   the lit pass, up to 4 lamps a texel by their place in the clustered list. Only the prepassed lit stages read it
   (fragment texture 23); `noLampShadows`, one texel, stands in when nothing was traced. `view 21` shows it.
@@ -259,11 +259,11 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `lighting_surface.metal` | `SurfaceMaterial`/`SurfaceGeometry`, `shadeSurface` — the shared body both fragment entry points call. Needs `surfaces.metal` |
 | `lighting_entry.metal` | `vertexMain`/`terrainVertexMain`/`vertexWater`/`vertexMainInstanced`; `fragmentMain`(+`Instanced`), and their `Prepassed` twins, which test depth before they shade |
 | `lighting_prepass.metal` | `prepassVertexTerrain`/`prepassVertexInstanced`, `fragmentPrepass`(+`Cut`), `fragmentFoliageDepthInstanced`. Their positions come from the lit stages' own bodies, so Equal is exact |
-| `post_common.metal` | `ssrViewPos` (unproject), `linearizeReverseZ`, `bilateralDepthWeight`. Shared by SSR, AO **and** composite — must precede all three |
-| `post_ssr.metal` | `ssrRayMarch`, `ssrBlurH`/`ssrBlurV` |
-| `post_ao.metal` | `aoCoordToGBuffer`, `gtaoCompute`, `aoBlurH`/`aoBlurV`, `aoTemporal` |
+| `post_common.metal` | `ssrViewPos` (unproject), `linearizeReverseZ`, `bilateralDepthWeight` (the clouds'). Shared by the lamps' shadows, AO, DOF **and** composite — must precede them all |
+| `post_ssr.metal` | `ssrRayMarch` |
+| `post_ao.metal` | `aoCoordToGBuffer`, `gtaoCompute`, `aoBlur`, `aoTemporal`. After `lamp_shadow` (`gradientNoise`) |
 | `post_upscale.metal` | `upscaleInputs`: the colour, motion and reactive mask MetalFX is given |
-| `post_bloom.metal` | `bloomDownsample`, `bloomUpsample` |
+| `post_bloom.metal` | `bloomBright`, `bloomBlur` |
 | `post_composite.metal` | `applyGrade`, `tonemapACES`/`tonemapAgX`, `vertexComposite`/`fragmentComposite` |
 | `ray_hit.metal` | `RayWorld`: what a ray meets, its colour, glow and light, and how much of the sun gets to it. After `rain`, `lamp_shadow` |
 | `probes_shown.metal` | `overlay probes`: a disc a probe |

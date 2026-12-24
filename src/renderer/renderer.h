@@ -1563,11 +1563,8 @@ public:
     struct BloomParams {
         float threshold = 1.0f;   // scene-referred radiance a pixel must exceed to bloom
         float knee      = 0.5f;   // soft shoulder around the threshold (no popping)
-        // SCATTER FRACTION, not a gain: the composite lerps the frame toward the
-        // blurred bright pass by this much, so 0.05 = "5% of the light at this
-        // pixel arrived via the halo". Was 0.3 while the bright pass was dead
-        // and the mix was additive, which is why everything blew out. Real
-        // lenses scatter a few percent; film/game references sit at 0.02-0.10.
+        // how much of the blurred bright pass is added to the picture. Real lenses
+        // scatter a few percent; film/game references sit at 0.02-0.10.
         float intensity = 0.05f;
     } bloomParams;
 
@@ -1610,8 +1607,8 @@ public:
     // Ambient occlusion tuning (the `ssao.*` settings keys). Vulkan (GTAO, ADR-0651):
     // radius is how far (m) a surface looks for what hides its sky, intensity the
     // share of the computed occlusion applied (1 = all), directions the slices
-    // round each pixel, steps the samples along each side of a slice; bias and
-    // temporal are Metal's only. aoFloor is the WebGPU interim (its composite
+    // round each pixel, steps the samples along each side of a slice, and Metal
+    // the same; temporal is Metal's only and bias WebGPU's. aoFloor is the WebGPU interim (its composite
     // still multiplies the whole frame by the AO); Vulkan and Metal have no floor.
     struct SSAOParams {
         float radius    = 1.5f;
