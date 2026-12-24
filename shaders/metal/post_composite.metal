@@ -136,8 +136,11 @@ fragment float4 fragmentComposite(
     device const LightUniforms& lightData [[buffer(4)]],
     sampler smp [[sampler(0)]]
 ) {
-    // Read depth at this fragment's pixel position (no sampler needed)
-    float depth = depthTex.read(uint2(in.position.xy));
+    // The scene may have been drawn smaller than this target (upscaling): its depth and normals are read where this
+    // pixel lies in it. (sceneColor is already the target's size when an upscaler ran, and is stretched when none did)
+    const uint2 drawn = uint2(depthTex.get_width(), depthTex.get_height());
+    const uint2 at = min(uint2(in.uv * float2(drawn)), drawn - 1);
+    float depth = depthTex.read(at);
 
     // --- Debug visualization modes ---
     if (params.debugView == 1) {
@@ -164,7 +167,7 @@ fragment float4 fragmentComposite(
     }
     if (params.debugView == 4) {
         // View-space normals visualization
-        float3 n = normalTexture.read(uint2(in.position.xy)).xyz;
+        float3 n = normalTexture.read(at).xyz;
         if (depth <= 0.0)
             return encodeForTarget(float3(0.5, 0.5, 1.0), params.targetEncodesSRGB, false);
         return encodeForTarget(n, params.targetEncodesSRGB, false);
@@ -191,7 +194,7 @@ fragment float4 fragmentComposite(
         // red marks a flipped normal or a shown back-face. Brightness = |N·V|.
         if (depth <= 0.0)
             return encodeForTarget(float3(0.0), params.targetEncodesSRGB, false);
-        float3 n = normalize(normalTexture.read(uint2(in.position.xy)).xyz * 2.0 - 1.0);
+        float3 n = normalize(normalTexture.read(at).xyz * 2.0 - 1.0);
         float3 viewPos = ssrViewPos(depth, in.uv, camera.invProjection);
         float ndv = dot(n, normalize(-viewPos));   // V points to the camera (origin)
         return encodeForTarget(ndv >= 0.0 ? float3(0.0, ndv, 0.0) : float3(-ndv, 0.0, 0.0),
@@ -217,16 +220,13 @@ fragment float4 fragmentComposite(
         // workaround (dfc88fc) for a then-misoriented skybox/bake path, kept
         // after the bake was fixed, and the duplicated ray math broke under XR
         // projections (NaN far-plane unproject; device-only black sky). One
-        // sky, one code path — skip AO/SSR, which are geometry effects.
+        // sky, one code path — skip SSR, which is a geometry effect.
         hdrColor = sceneColor.sample(smp, in.uv).rgb;
     } else {
         float4 hdr = sceneColor.sample(smp, in.uv);
 
-        // Apply ambient occlusion if enabled
-        if (params.ssaoEnabled != 0) {
-            float ao = aoTexture.sample(smp, in.uv).r;
-            hdr.rgb *= max(ao, params.aoFloor);
-        }
+        // (No ambient occlusion here: the lit pass took it, from the light it belongs to. This once darkened the whole
+        // pixel by it, the sun and the lamps included.)
 
         // Blend SSR reflections if enabled
         if (params.ssrEnabled != 0) {

@@ -92,3 +92,25 @@ TEST_CASE(taa_camera_cut_is_a_jump_or_a_new_lens) {
     b.fovDegrees = 40.0f;           // a zoom
     CHECK(taaCameraCut(a, b, 25.0));
 }
+
+TEST_CASE(upscale_presets_say_how_big_the_scene_is_drawn) {
+    CHECK(upscaleRenderSide(1920, 0) == 1920);   // (native)
+    CHECK(upscaleRenderSide(1920, 1) == 1280);   // (quality: two thirds)
+    CHECK(upscaleRenderSide(1920, 3) == 960);    // (performance: half)
+    CHECK(upscaleRenderSide(1920, 4) == upscaleRenderSide(1920, 1));
+    CHECK(upscaleRenderSide(1920, 7) == 1920);   // (DLAA)
+    CHECK(upscaleRenderSide(1, 3) >= 1);
+}
+
+TEST_CASE(upscale_jitter_has_eight_points_for_each_window_pixel) {
+    double ax, ay, bx, by;
+    upscaleJitterPixels(3, 1920, 1920, ax, ay);   // at the window's size it is the resolve's own jitter
+    taaJitterPixels(3, bx, by);
+    CHECK(ax == bx && ay == by);
+    upscaleJitterPixels(0, 960, 1920, ax, ay);    // at half size it repeats after 32 frames, not before
+    for (uint64_t f = 1; f <= 32; ++f) {
+        upscaleJitterPixels(f, 960, 1920, bx, by);
+        CHECK(bx > -0.5 && bx < 0.5 && by > -0.5 && by < 0.5);
+        CHECK((ax == bx && ay == by) == (f == 32));
+    }
+}

@@ -35,9 +35,8 @@ void main() {
     const float d = texelFetch(depthTex, q, 0).r;
     vec2 m = texelFetch(motionTex, q, 0).rg;
     if (m.x >= 1000.0) {
-        bool behind;
-        const vec2 prev = cameraPrevUv(uv, d, pc.reproject, pc.p.xy, behind);
-        m = behind ? vec2(0.0) : uv - prev;
+        const vec3 prev = cameraPrevUv(uv, d, pc.reproject, pc.p.xy);
+        m = prev.z > 0.5 ? vec2(0.0) : uv - prev.xy;
     }
     float nearest = 0.0;   // (open sky: all nine at the far plane, so a silhouette against the sky keeps its history)
     for (int y = -1; y <= 1; ++y)

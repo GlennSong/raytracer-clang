@@ -11,6 +11,13 @@ float dofCocRadius(float linZ, constant DOFUniforms& dof) {
     return min(cocMeters * dof.cocScale * 0.5, dof.maxCocPixels);
 }
 
+// The texel of `tex` that lies under pixel p of a picture this big: the depth is the size the scene was drawn at, which
+// upscaling makes smaller than the picture.
+uint2 texelUnder(texture2d<float, access::read> tex, int2 p, uint2 size) {
+    const uint2 texels = uint2(tex.get_width(), tex.get_height());
+    return min(uint2((float2(p) + 0.5) / float2(size) * float2(texels)), texels - 1);
+}
+
 // Depth of field: single-pass scatter-as-gather on the HDR scene color, before
 // composite. Sky pixels (reverse-Z depth <= 0) sit at far-plane CoC and their
 // blur IS visible — the composite passes the scene image through for sky, so
@@ -26,10 +33,11 @@ kernel void dofGather(
     uint2 size = uint2(output.get_width(), output.get_height());
     if (gid.x >= size.x || gid.y >= size.y) return;
 
-    float4 center = sceneColor.read(gid);
+    float4 center = sceneColor.read(texelUnder(sceneColor, int2(gid), size));
     float near = camera.nearPlane;
     float far = camera.farPlane;
-    float centerCoc = dofCocRadius(linearizeReverseZ(depthTex.read(gid).x, near, far), dof);
+    float centerCoc = dofCocRadius(
+        linearizeReverseZ(depthTex.read(texelUnder(depthTex, int2(gid), size)).x, near, far), dof);
 
     // In focus — passthrough (sub-pixel blur radius)
     if (centerCoc < 0.5) {
@@ -53,11 +61,11 @@ kernel void dofGather(
                            int2(0), int2(size) - 1);
 
         float sampleCoc = dofCocRadius(
-            linearizeReverseZ(depthTex.read(uint2(coord)).x, near, far), dof);
+            linearizeReverseZ(depthTex.read(texelUnder(depthTex, coord, size)).x, near, far), dof);
         // Full weight when the sample's blur circle covers this pixel, soft
         // 1px transition below that.
         float w = saturate(sampleCoc - tapDist + 1.0);
-        sum += sceneColor.read(uint2(coord)).rgb * w;
+        sum += sceneColor.read(texelUnder(sceneColor, coord, size)).rgb * w;
         weightSum += w;
     }
 

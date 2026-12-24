@@ -15,6 +15,7 @@
 #if TARGET_OS_OSX
 #import <QuartzCore/CAMetalLayer.h>
 #import <AppKit/AppKit.h>
+#import <MetalFX/MetalFX.h>     // Apple's temporal upscaler and anti-aliasing (a headset's two eyes do without)
 #elif TARGET_OS_VISION
 #import <CompositorServices/CompositorServices.h>
 #import <ARKit/ARKit.h>
@@ -30,6 +31,7 @@
 #include "../luminance_meter.h"      // the brightness histogram's bins and its reading (ADR-0368)
 #include "../physical_sky_params.h"  // what the physical sky's passes are given (ADR-0367)
 #include "../cloud_noise.h"   // Perlin-Worley 3D noise bake (volumetric clouds)
+#include "../temporal_aa.h"   // the jitter, the reprojection, a camera cut, the upscaling presets (ADR-0661, 0664)
 
 #include <atomic>
 #include <memory>
@@ -72,11 +74,6 @@ static constexpr uint32_t MAX_INSTANCES = 4096;
 // cascade can't reuse the region an earlier cascade's draws still reference) —
 // size it for the summed caster count across all cascades, not just one.
 static constexpr uint32_t SHADOW_MAX_INSTANCES = 16384;
-
-// Foliage (alpha-cut) instances are rendered twice in the main pass — depth
-// prepass then lit — from one buffer filled once, so both reads see the same
-// transforms. Sized for the frustum-visible foliage instances.
-static constexpr uint32_t FOLIAGE_MAX_INSTANCES = 8192;
 
 // Dynamic per-frame GPU buffers (instance transforms) are ring-buffered this
 // many deep so the CPU writing frame N+1 never stomps data the GPU is still
@@ -792,6 +789,33 @@ static simd_float4x4 inverseTranspose(simd_float4x4 m) {
     return simd_transpose(simd_inverse(m));
 }
 
+// Which of a material's maps the shaders read (the bits of textureFlags)
+static uint32_t textureFlagsOf(const RenderMaterial& mat) {
+    uint32_t tf = 0;
+    if (mat.albedoMap.valid())            tf |= 1u;
+    if (mat.metallicRoughnessMap.valid()) tf |= 2u;
+    if (mat.normalMap.valid())            tf |= 4u;
+    if (mat.aoMap.valid())                tf |= 8u;
+    if (mat.emissiveMap.valid())          tf |= 16u;
+    // The sea's rings carry the sea's maps in these three slots (metres, and the wind): the water reads them by
+    // DrawUniforms::seaMap and seaRings, and they are no roughness, occlusion or glow.
+    if (mat.flags & RenderMaterial::FLAG_CAMERA_GRID) tf &= ~(2u | 8u | 16u);
+    return tf;
+}
+
+// How far water leaves the upscaler's history for the new frame, before the reactive pull (as Vulkan's water blend)
+static constexpr float WATER_REACTIVE = 0.35f;
+
+// Is a scaler wanted: to make a smaller picture bigger, or to smooth one the window's own size (RT_TAA=0: not for that)
+static bool wantsScaler(int upscaleMode, bool temporalAA) {
+    static const bool taaOff = [] { const char* e = std::getenv("RT_TAA"); return e && e[0] == '0'; }();
+    return upscaleMode > 0 || (temporalAA && !taaOff);
+}
+
+static MTLCullMode cullModeOf(const RenderMaterial& mat) {
+    return (mat.flags & RenderMaterial::FLAG_TWO_SIDED) ? MTLCullModeNone : MTLCullModeBack;
+}
+
 // Threadgroup count covering `threads` (ceiling division). All compute
 // dispatches go through dispatchThreadgroups: — dispatchThreads: (non-uniform
 // threadgroups) is unsupported on visionOS-class GPU families, so kernels must
@@ -813,20 +837,23 @@ struct MetalRenderer::Impl {
     // WATER: blended over its bed like glass, but it writes depth and its normal: it is what the reflections start from
     id<MTLRenderPipelineState> waterPipeline;
     id<MTLDepthStencilState> depthStateWater;         // reverse-Z: GreaterEqual (the far sea lies ON the far plane), write
-    id<MTLRenderPipelineState> foliageDepthPipeline;   // alpha-cut depth prepass (perf)
-    id<MTLRenderPipelineState> foliageLitPipeline;     // foliage lit w/ early depth test
+    // THE DEPTH PREPASS (ADR-0651, lighting_prepass.metal): solid instances, those with something to cut, the ground
+    id<MTLRenderPipelineState> prepassSolidPipeline, prepassCutPipeline, prepassTerrainPipeline;
+    // ...and the lit pass over it, the depth tested before the shading (depthStateEqual)
+    id<MTLRenderPipelineState> litInstancedPipeline, litTerrainPipeline;
+    id<MTLRenderPipelineState> foliageDepthPipeline;   // depth alone, inside the lit pass: what the prepass left out
     id<MTLDepthStencilState> depthStateOpaque;        // reverse-Z: Greater, write
-    id<MTLDepthStencilState> depthStateFoliageLit;    // reverse-Z: Equal, no write (prepass)
+    id<MTLDepthStencilState> depthStateEqual;         // reverse-Z: Equal, no write (the depth is already there)
     id<MTLDepthStencilState> depthStateTransparent;   // reverse-Z: Greater, no write
     id<MTLDepthStencilState> depthStateWireOverlay;   // reverse-Z: GreaterEqual, no write
     id<MTLDepthStencilState> depthStateOverlay;       // Always pass, no write (debug gizmos on top)
     id<MTLDepthStencilState> depthStateOpaqueForwardZ; // probe bake: Less, write
     id<MTLBuffer> instanceBuffers[MAX_FRAMES_IN_FLIGHT];  // ring; see frameIndex
     id<MTLBuffer> shadowInstanceBuffers[MAX_FRAMES_IN_FLIGHT];  // ring; shadow caster models
-    id<MTLBuffer> foliageInstanceBuffers[MAX_FRAMES_IN_FLIGHT]; // ring; foliage prepass+lit
+    id<MTLBuffer> lastModelBuffers[MAX_FRAMES_IN_FLIGHT]; // ring; where the frame's movers stood last frame
+    std::vector<simd_float4x4> lastModels;                // ...as they are queued (DrawCall::lastModel)
     uint32_t maxInstances = MAX_INSTANCES;                // live capacities; see
     uint32_t shadowMaxInstances = SHADOW_MAX_INSTANCES;   // setInstanceCapacities
-    uint32_t foliageMaxInstances = FOLIAGE_MAX_INSTANCES;
     uint64_t lastOverflowWarnFrame = 0;                   // rate-limits the log
     int frameIndex = 0;                                   // advances each beginFrame
     uint64_t frameCount = 0;                              // monotonic; drives SSAO jitter
@@ -1039,17 +1066,55 @@ struct MetalRenderer::Impl {
     id<MTLTexture> dofTexture;         // RGBA16Float — DOF gather output
     LensParams currentLens;
 
-    // Screen-space ambient occlusion (SSAO/GTAO)
-    id<MTLTexture> aoTexture;          // R16Float — half-res AO result
-    id<MTLTexture> aoBlurTemp;         // R16Float — half-res blur ping-pong / temporal out
-    id<MTLTexture> aoHistory;          // R16Float — half-res previous frame's resolved AO
+    // Screen-space ambient occlusion (SSAO/GTAO), each RG16Float at half size: r the share of the sky seen, g how far
+    // away the surface it was worked out for is
+    id<MTLTexture> aoTexture;          // the result
+    id<MTLTexture> aoBlurTemp;         // blur ping-pong / temporal out
+    id<MTLTexture> aoHistory;          // previous frame's resolved AO
     id<MTLComputePipelineState> aoPipeline;
     id<MTLComputePipelineState> aoBlurHPipeline;
     id<MTLComputePipelineState> aoBlurVPipeline;
     id<MTLComputePipelineState> aoTemporalPipeline;   // reprojected history blend
-    simd_float4x4 aoCurrViewProjection; // this frame's VP (inverse drives recon)
-    simd_float4x4 aoPrevViewProjection; // last frame's VP (reproject into history)
-    bool aoHistoryValid;                // false until the first resolve / after resize
+    bool aoHistoryValid = false;        // false until the first resolve / after resize
+    // Work it out from the prepass, before the lit pass; returns the picture the lit pass reads.
+    id<MTLTexture> drawAmbientOcclusion(const SSAOParams& params, bool keepHistory);
+
+    // THE CAMERA FROM FRAME TO FRAME. setCamera's matrices are steady; jitterCamera puts this frame's nudge
+    // into the ones that draw the picture and read its depth. The shadows, the clouds and everything that compares
+    // two frames keep the steady ones: jitter there would make shadows swim and smear the clouds' own history.
+    simd_float4x4 steadyProjection, steadyInvProjection, steadyInvViewProjection;
+    Mat4 steadyViewProjection;          // CameraUniforms::viewProjectionNoJitter, in double
+    CameraUniforms lastCamera;          // the frame before's, whole: its place and its wind (the prepass's motion)
+    Mat4 lastViewProjection;
+    CameraState lastFrameState;
+    bool lastCameraValid = false;
+    void jitterCamera(double jitterX, double jitterY);   // in render pixels, x right and y down; 0, 0: steady
+
+    // The prepass's motion target (RG16Float): how far each pixel's surface moved on the screen since last frame
+    id<MTLTexture> motionTexture;
+
+    // THE UPSCALER (MetalFX, ADR-0791): the scene is drawn at framebufferWidth x Height, a little to one side each
+    // frame, and Apple's scaler builds the window-sized picture from it and the frames before. At the same size it is
+    // the anti-aliasing. Not there (a Mac or a virtual one without it): the scene is drawn at the window's size.
+    id<MTLComputePipelineState> upscaleInputsPipeline;
+    id<MTLTexture> upscaleColor, upscaleMotion, upscaleReactive;   // what it is given (post_upscale.metal)
+    id<MTLTexture> upscaledTexture;     // what it makes, the window's size
+    int upscaleModeAsked = 0;           // Renderer::upscaleMode, as the targets were last made for
+    bool scalerAsked = false;           // ...and whether any scaler was wanted
+    uint64_t jitterPhase = 0;
+    bool scalerFresh = true;            // its history is to be forgotten: the next frame starts it anew
+    bool createScaler();                // for the present sizes; false: this machine has none
+    void encodeScaler(double jitterX, double jitterY);
+    bool scalerWorks = false;           // this machine has one (initialize asks; a failure to make it takes it back)
+#if TARGET_OS_OSX
+    id<MTLFXTemporalScaler> scaler;
+    bool hasScaler() const { return scaler != nil; }
+    void dropScaler() { scaler = nil; upscaleColor = upscaleMotion = upscaleReactive = upscaledTexture = nil; }
+#else
+    bool hasScaler() const { return false; }
+    void dropScaler() {}
+#endif
+    id<MTLSamplerState> makeMaterialSampler(float mipBias);
 
     // Reflection probes (cubemap-based IBL)
     id<MTLTexture> probeCubemapArray;      // texturecube_array, RGBA16Float
@@ -1121,15 +1186,38 @@ struct MetalRenderer::Impl {
     MTLRenderPassDescriptor* compositePassDesc; // composite pass (LDR drawable)
     bool imguiInitialized = false;
 
-    int framebufferWidth = 0;
+    int framebufferWidth = 0;      // the size the scene is drawn at...
     int framebufferHeight = 0;
+    int displayWidth = 0;          // ...and the window's, which the upscaler builds: they are one without upscaling
+    int displayHeight = 0;
 
     struct DrawCall {
         MeshHandle meshHandle;
-        Mat4 transform;
+        Mat4 transform;           // (its bottom row plain: what rode there is rowData)
         RenderMaterial material;
         DrawUniforms draw;        // drawUniformsOf(material)
         float distanceToCamera;
+        float rowData[3];         // an instance's own data (toSimdModel, above)
+        uint32_t lastModel = 0;   // 1 + where it stood last frame, in lastModels; 0: it has not moved
+        bool inPrepass = false;
+
+        GPUInstanceData instance() const {
+            GPUInstanceData inst = {};
+            inst.model = toSimdModel(transform);
+            inst.normalMatrix = inverseTranspose(inst.model);
+            inst.albedo = {static_cast<float>(material.albedo.x), static_cast<float>(material.albedo.y),
+                           static_cast<float>(material.albedo.z), 0};
+            inst.metallic = material.metallic;
+            inst.roughness = material.roughness;
+            inst.opacity = material.opacity;
+            inst.flags = material.flags;
+            inst.emission = {static_cast<float>(material.emission.x), static_cast<float>(material.emission.y),
+                             static_cast<float>(material.emission.z), 0};
+            inst.textureFlags = textureFlagsOf(material);
+            for (int k = 0; k < 3; ++k) inst.rowData[k] = rowData[k];
+            inst.lastModel = lastModel;
+            return inst;
+        }
 
         // One instanced draw takes one mesh and one set of bands (two LOD tiers of a cell mid-crossfade share a mesh)
         bool batchesWith(const DrawCall& o) const {
@@ -1142,6 +1230,32 @@ struct MetalRenderer::Impl {
         }
     };
 
+    void queue(MeshHandle handle, const Mat4& transform, const Mat4* lastTransform, const RenderMaterial& material);
+
+    // THE FRAME'S OPAQUE BATCHES, made once (layOutOpaque) and drawn by each pass that wants them: their instances stand
+    // in the instance ring from its start, and every pass reads the same ones.
+    enum class DepthBy {
+        PREPASS,   // near: the prepass wrote its depth, and it is lit where that is equal
+        CUT_PASS,  // it has holes and is not in the prepass (grass, far leaves): its depth first, then lit the same way
+        ITSELF     // lit and depth-tested in one go
+    };
+    struct OpaqueBatch {
+        const GPUMesh* mesh;
+        const DrawCall* first;   // its material and its bands, for all of it
+        uint32_t offset, count;  // its instances
+        DepthBy depth;
+        bool cuts() const {
+            return (first->material.flags & (RenderMaterial::FLAG_ALPHA_TEST | RenderMaterial::FLAG_LOD_BAND |
+                                             RenderMaterial::FLAG_IMPOSTOR_VIEWS)) != 0;
+        }
+    };
+    std::vector<OpaqueBatch> opaqueBatches;
+    // How far the prepass draws (m): the occlusion has faded out past it
+    static constexpr float PREPASS_REACH = SSAOParams::FADE_FAR;
+    bool withinPrepass(const BoundingSphere& bounds, const Mat4& transform) const;
+    uint32_t layOutOpaque(bool prepass, bool cutPass);   // returns how many instances it wrote
+    void drawPrepass(const CameraUniforms& last, RenderStats& stats);
+
     std::vector<DrawCall> opaqueDrawCalls;
     std::vector<DrawCall> transparentDrawCalls;
     std::vector<DrawCall> waterDrawCalls;     // the sea, pools, rivers and lakes: after the ground, before the glass
@@ -1153,8 +1267,13 @@ struct MetalRenderer::Impl {
         RenderMaterial material;
         float morphStart;
         float morphEnd;
+        bool inPrepass = false;
     };
     std::vector<TerrainDrawCall> terrainDrawCalls;
+
+    void bindMaterialTextures(id<MTLRenderCommandEncoder> encoder, const RenderMaterial& mat);
+    void drawBatch(id<MTLRenderCommandEncoder> encoder, const OpaqueBatch& batch);
+    void drawTerrainNode(id<MTLRenderCommandEncoder> encoder, const TerrainDrawCall& node, const GPUMesh& mesh);
 
     // The level's baked ground maps (setTerrainNormalMap, setTerrainSurfaceMaps), and where they lie. Every lit
     // encoder binds them, whatever it draws: the lit fragment stages name their slots.
@@ -1273,6 +1392,10 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     if (std::getenv("RT_NO_SSR"))    ssrEnabled = false;
     if (std::getenv("RT_NO_PROBES")) reflectionProbesEnabled = false;
     if (std::getenv("RT_NO_CLOUDS")) volumetricCloudsEnabled = false;
+    if (const char* u = std::getenv("RT_UPSCALE")) {   // (the upscaler's preset at start: ADR-0664)
+        const int m = upscaleModeFromName(u);
+        if (m >= 0) upscaleMode = m;
+    }
     // (Content-layer gates are parsed in RenderSystem, where the RenderLayer
     //  enum lives — the renderer treats hiddenLayers as an opaque mask.)
 
@@ -1315,13 +1438,17 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/material_features.metal",// triplanar, variation, top layer, bark blend
         @"shaders/metal/impostor_views.metal",   // far trees from their baked views
         @"shaders/metal/glass.metal",            // panes (after lighting_brdf: distanceAttenuation)
+        @"shaders/vulkan/occlusion_common.glsl", // how much of the light from all round a corner keeps
         @"shaders/metal/lighting_surface.metal", // shadeSurface (needs surfaces.metal)
         @"shaders/metal/lighting_entry.metal",   // vertex/fragment entry points
+        @"shaders/metal/lighting_prepass.metal", // the depth prepass (needs the entry points' vertex stages)
 
         // --- post stack --- (post_common first: SSR, AO *and* composite use it)
         @"shaders/metal/post_common.metal",   // unproject, linearize, bilateral
         @"shaders/metal/post_ssr.metal",      // ray march + separable blur
         @"shaders/metal/post_ao.metal",       // GTAO + blurs + temporal reproject
+        @"shaders/vulkan/taa_common.glsl",    // the camera's own motion at a pixel
+        @"shaders/metal/post_upscale.metal",  // what MetalFX is given
         @"shaders/metal/post_bloom.metal",    // downsample/upsample pyramid
         @"shaders/metal/post_composite.metal",// tone map + grade → drawable
         @"shaders/metal/post_lens.metal",     // DOF gather + distortion/CA/vignette
@@ -1403,36 +1530,57 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         return false;
     }
 
-    // Foliage depth-prepass + lit pipelines (perf — alpha-cut overdraw). Both
-    // reuse vertexMainInstanced (same depth as the lit pass, so the Equal test in
-    // the lit stage is exact). The lit fragment carries [[early_fragment_tests]].
-    // A missing function just leaves the pointers nil and the renderer falls back
-    // to the legacy single-pass foliage path (depthPrepassEnabled has no effect).
+    // The lit pass over a depth that is already there: the same vertex stages (so the Equal test is exact), and a
+    // fragment stage that tests before it shades. And depth alone, for the holed things the prepass leaves out.
     {
-        id<MTLFunction> foliageDepthFunc =
-            [library newFunctionWithName:@"fragmentFoliageDepthInstanced"];
-        id<MTLFunction> foliageLitFunc =
-            [library newFunctionWithName:@"fragmentMainInstancedFoliage"];
-        if (foliageDepthFunc && foliageLitFunc) {
-            // Lit variant: same MRT, normal color writes.
-            pipelineDesc.vertexFunction = vertexInstancedFunc;
-            pipelineDesc.fragmentFunction = foliageLitFunc;
-            impl->foliageLitPipeline =
-                [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc error:&error];
-            if (!impl->foliageLitPipeline) NSLog(@"Foliage lit pipeline error: %@", error);
+        pipelineDesc.fragmentFunction = [library newFunctionWithName:@"fragmentMainInstancedPrepassed"];
+        impl->litInstancedPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc error:&error];
+        if (!impl->litInstancedPipeline) NSLog(@"Prepassed lit pipeline error: %@", error);
 
-            // Depth-only variant: void fragment, disable color writes on both MRT
-            // attachments. Restore the write mask afterward for the pipelines below.
-            pipelineDesc.fragmentFunction = foliageDepthFunc;
-            pipelineDesc.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
-            pipelineDesc.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
-            impl->foliageDepthPipeline =
-                [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc error:&error];
-            if (!impl->foliageDepthPipeline) NSLog(@"Foliage depth pipeline error: %@", error);
-            pipelineDesc.colorAttachments[0].writeMask = MTLColorWriteMaskAll;
-            pipelineDesc.colorAttachments[1].writeMask = MTLColorWriteMaskAll;
-        }
+        pipelineDesc.fragmentFunction = [library newFunctionWithName:@"fragmentFoliageDepthInstanced"];
+        pipelineDesc.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+        pipelineDesc.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
+        impl->foliageDepthPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc error:&error];
+        if (!impl->foliageDepthPipeline) NSLog(@"Foliage depth pipeline error: %@", error);
+        pipelineDesc.colorAttachments[0].writeMask = MTLColorWriteMaskAll;
+        pipelineDesc.colorAttachments[1].writeMask = MTLColorWriteMaskAll;
+
+        pipelineDesc.vertexFunction = terrainVertexFunc;
+        pipelineDesc.fragmentFunction = [library newFunctionWithName:@"fragmentMainPrepassed"];
+        impl->litTerrainPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc error:&error];
+        if (!impl->litTerrainPipeline) NSLog(@"Prepassed terrain pipeline error: %@", error);
     }
+
+    // THE DEPTH PREPASS (ADR-0651, lighting_prepass.metal): depth, the surface's normal, and its motion on the screen.
+    // Any of its pipelines missing: no prepass, and no ambient occlusion, which reads it.
+    {
+        const auto prepassPipeline = [&](NSString* vertexStage, NSString* fragmentStage) {
+            MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
+            d.vertexFunction = [library newFunctionWithName:vertexStage];
+            d.fragmentFunction = [library newFunctionWithName:fragmentStage];
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            d.colorAttachments[1].pixelFormat = MTLPixelFormatRG16Float;
+            d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            NSError* why = nil;
+            id<MTLRenderPipelineState> made = [impl->device newRenderPipelineStateWithDescriptor:d error:&why];
+            if (!made) NSLog(@"Depth prepass pipeline error (%@): %@", vertexStage, why);
+            return made;
+        };
+        impl->prepassSolidPipeline = prepassPipeline(@"prepassVertexInstanced", @"fragmentPrepass");
+        impl->prepassCutPipeline = prepassPipeline(@"prepassVertexInstanced", @"fragmentPrepassCut");
+        impl->prepassTerrainPipeline = prepassPipeline(@"prepassVertexTerrain", @"fragmentPrepass");
+    }
+
+    // What MetalFX is given (post_upscale.metal)
+    if (id<MTLFunction> inputs = [library newFunctionWithName:@"upscaleInputs"]) {
+        impl->upscaleInputsPipeline = [impl->device newComputePipelineStateWithFunction:inputs error:&error];
+        if (!impl->upscaleInputsPipeline) NSLog(@"Upscaler inputs pipeline error: %@", error);
+    }
+#if TARGET_OS_OSX
+    impl->scalerWorks = impl->upscaleInputsPipeline && [MTLFXTemporalScalerDescriptor supportsDevice:impl->device];
+    if (!impl->scalerWorks)
+        NSLog(@"[upscale] no MetalFX on this GPU: the scene is drawn at the window's size, with no anti-aliasing");
+#endif
 
     // Transparent pipeline (alpha blending)
     pipelineDesc.vertexFunction = vertexFunc;
@@ -1440,7 +1588,10 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     pipelineDesc.colorAttachments[0].blendingEnabled = YES;
     pipelineDesc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
     pipelineDesc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-    pipelineDesc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+    // THE REACTIVE MASK (ADR-0663), in the picture's alpha: the opaque scene and the sky write 1, and each layer of glass
+    // or particles over it multiplies it by (1 - its own alpha), so 1 - alpha is how much of a pixel is something the
+    // upscaler's history cannot follow
+    pipelineDesc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
     pipelineDesc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 
     // (a pane writes no normal, as it writes no depth: the occlusion and the reflections are the surface's behind it)
@@ -1448,14 +1599,18 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     impl->transparentPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc
                                                                              error:&error];
 
-    // Water: the same blend through its own vertex stage, and its normal with its depth
+    // Water: the same blend through its own vertex stage, and its normal with its depth. It marks the reactive mask by a
+    // fixed share (the blend colour's alpha, WATER_REACTIVE), not its own alpha: its waves move with no motion written,
+    // but a near-opaque sea would otherwise lose all its history and shimmer.
     pipelineDesc.colorAttachments[1].writeMask = MTLColorWriteMaskAll;
+    pipelineDesc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusBlendAlpha;
     pipelineDesc.vertexFunction = [library newFunctionWithName:@"vertexWater"];
     impl->waterPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc error:&error];
     if (!impl->waterPipeline) {
         NSLog(@"Water pipeline error: %@", error);
         return false;
     }
+    pipelineDesc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 
     // Transparent instanced pipeline
     pipelineDesc.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
@@ -1706,17 +1861,6 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         impl->mipClampSampler = [impl->device newSamplerStateWithDescriptor:sampDesc];
     }
 
-    // Linear wrap sampler (for material textures)
-    {
-        MTLSamplerDescriptor* sampDesc = [[MTLSamplerDescriptor alloc] init];
-        sampDesc.minFilter = MTLSamplerMinMagFilterLinear;
-        sampDesc.magFilter = MTLSamplerMinMagFilterLinear;
-        sampDesc.mipFilter = MTLSamplerMipFilterLinear;
-        sampDesc.sAddressMode = MTLSamplerAddressModeRepeat;
-        sampDesc.tAddressMode = MTLSamplerAddressModeRepeat;
-        impl->linearWrapSampler = [impl->device newSamplerStateWithDescriptor:sampDesc];
-    }
-
     // Equirectangular environment sampler: wrap horizontally (longitude is
     // periodic), clamp vertically (poles), linear filtering (ADR-0016).
     {
@@ -1923,9 +2067,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         impl->shadowInstanceBuffers[i] =
             [impl->device newBufferWithLength:impl->shadowMaxInstances * sizeof(GPUInstanceData)
                                      options:MTLResourceStorageModeShared];
-        impl->foliageInstanceBuffers[i] =
-            [impl->device newBufferWithLength:impl->foliageMaxInstances * sizeof(GPUInstanceData)
-                                     options:MTLResourceStorageModeShared];
+        impl->lastModelBuffers[i] = [impl->device newBufferWithLength:256 * sizeof(simd_float4x4)   // (grown as needed)
+                                                              options:MTLResourceStorageModeShared];
     }
 
     // Light uniform buffers (exceed the setBytes 4KB limit with 32 lights), one
@@ -2029,11 +2172,11 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     depthDesc.depthWriteEnabled = NO;
     impl->depthStateTransparent = [impl->device newDepthStencilStateWithDescriptor:depthDesc];
 
-    // Foliage lit pass (depth prepass on): only the fragment whose depth equals
-    // the prepass-written nearest leaf passes; no write (the prepass owns depth).
+    // Lit over a depth that is already there: only the fragment whose depth equals
+    // the nearest surface's passes; no write (the depth's own pass owns it).
     depthDesc.depthCompareFunction = MTLCompareFunctionEqual;
     depthDesc.depthWriteEnabled = NO;
-    impl->depthStateFoliageLit = [impl->device newDepthStencilStateWithDescriptor:depthDesc];
+    impl->depthStateEqual = [impl->device newDepthStencilStateWithDescriptor:depthDesc];
     depthDesc.depthCompareFunction = MTLCompareFunctionGreater;  // restore for the states below
 
     // Wireframe overlay: draw edges that pass an equal-or-nearer depth test
@@ -2068,10 +2211,107 @@ void MetalRenderer::shutdown() {
     impl->device = nil;
 }
 
+// The materials' sampler: linear, wrapping. `mipBias` below 0 reads a sharper mip than the pixels call for: an upscaler
+// makes the picture bigger than it was drawn, and the textures should be as sharp as at that size. Metal has had such a
+// bias since macOS 26; before it there is none, and an upscaled picture's textures are a little softer.
+id<MTLSamplerState> MetalRenderer::Impl::makeMaterialSampler(float mipBias) {
+    MTLSamplerDescriptor* d = [[MTLSamplerDescriptor alloc] init];
+    d.minFilter = MTLSamplerMinMagFilterLinear;
+    d.magFilter = MTLSamplerMinMagFilterLinear;
+    d.mipFilter = MTLSamplerMipFilterLinear;
+    d.sAddressMode = MTLSamplerAddressModeRepeat;
+    d.tAddressMode = MTLSamplerAddressModeRepeat;
+#if TARGET_OS_OSX && defined(__MAC_26_0)
+    if (@available(macOS 26.0, *)) d.lodBias = mipBias;
+#else
+    (void)mipBias;
+#endif
+    return [device newSamplerStateWithDescriptor:d];
+}
+
+// Make MetalFX's scaler for the present sizes, and the pictures it takes and makes.
+bool MetalRenderer::Impl::createScaler() {
+#if TARGET_OS_OSX
+    scaler = nil;
+    scalerFresh = true;
+    MTLFXTemporalScalerDescriptor* d = [[MTLFXTemporalScalerDescriptor alloc] init];
+    d.colorTextureFormat = MTLPixelFormatRGBA16Float;
+    d.depthTextureFormat = MTLPixelFormatDepth32Float;
+    d.motionTextureFormat = MTLPixelFormatRG16Float;
+    d.outputTextureFormat = MTLPixelFormatRGBA16Float;
+    d.inputWidth = static_cast<NSUInteger>(framebufferWidth);
+    d.inputHeight = static_cast<NSUInteger>(framebufferHeight);
+    d.outputWidth = static_cast<NSUInteger>(displayWidth);
+    d.outputHeight = static_cast<NSUInteger>(displayHeight);
+    if (@available(macOS 14.4, *)) {
+        d.reactiveMaskTextureEnabled = YES;
+        d.reactiveMaskTextureFormat = MTLPixelFormatR8Unorm;
+    }
+    scaler = [d newTemporalScalerWithDevice:device];
+    if (!scaler) return false;
+
+    const auto picture = [&](MTLPixelFormat format, int w, int h, MTLTextureUsage usage) {
+        MTLTextureDescriptor* t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                                                     width:static_cast<NSUInteger>(w)
+                                                                                    height:static_cast<NSUInteger>(h)
+                                                                                 mipmapped:NO];
+        t.usage = usage | MTLTextureUsageShaderRead;
+        t.storageMode = MTLStorageModePrivate;
+        return [device newTextureWithDescriptor:t];
+    };
+    const MTLTextureUsage write = MTLTextureUsageShaderWrite;
+    upscaleColor = picture(MTLPixelFormatRGBA16Float, framebufferWidth, framebufferHeight, write | scaler.colorTextureUsage);
+    upscaleMotion = picture(MTLPixelFormatRG16Float, framebufferWidth, framebufferHeight, write | scaler.motionTextureUsage);
+    MTLTextureUsage reactiveUsage = write;
+    if (@available(macOS 14.4, *)) reactiveUsage |= scaler.reactiveTextureUsage;
+    upscaleReactive = picture(MTLPixelFormatR8Unorm, framebufferWidth, framebufferHeight, reactiveUsage);
+    upscaledTexture = picture(MTLPixelFormatRGBA16Float, displayWidth, displayHeight, scaler.outputTextureUsage);
+
+    scaler.colorTexture = upscaleColor;
+    scaler.depthTexture = depthTexture;
+    scaler.motionTexture = upscaleMotion;
+    if (@available(macOS 14.4, *)) scaler.reactiveMaskTexture = upscaleReactive;
+    scaler.outputTexture = upscaledTexture;
+    scaler.inputContentWidth = d.inputWidth;
+    scaler.inputContentHeight = d.inputHeight;
+    scaler.depthReversed = YES;   // (ADR-0034: near is 1)
+    // Ours is where a point is now less where it was, as a share of the screen; MetalFX wants the way back, in pixels
+    scaler.motionVectorScaleX = -static_cast<float>(framebufferWidth);
+    scaler.motionVectorScaleY = -static_cast<float>(framebufferHeight);
+    return true;
+#else
+    return false;
+#endif
+}
+
+// `jitterX`, `jitterY`: how far this frame's picture was moved, in render pixels, y down, as jitterCamera was given it.
+void MetalRenderer::Impl::encodeScaler(double jitterX, double jitterY) {
+#if TARGET_OS_OSX
+    scaler.jitterOffsetX = static_cast<float>(jitterX);
+    scaler.jitterOffsetY = static_cast<float>(jitterY);
+    scaler.reset = scalerFresh;
+    scalerFresh = false;
+    [scaler encodeToCommandBuffer:currentCommandBuffer];
+#else
+    (void)jitterX; (void)jitterY;
+#endif
+}
+
 void MetalRenderer::resize(int width, int height) {
+    const int displayW = width, displayH = height;
+    impl->displayWidth = displayW;
+    impl->displayHeight = displayH;
+    impl->surface->resize(displayW, displayH);
+
+    // THE SIZE THE SCENE IS DRAWN AT (ADR-0664's presets): the window's, unless an upscaler is asked for and can run.
+    // Every target below is that size but the bloom's, the lens's and the focus's, which are of the finished picture.
+    impl->upscaleModeAsked = upscaleMode;
+    impl->scalerAsked = wantsScaler(upscaleMode, temporalAAEnabled);
+    const bool scales = impl->scalerAsked && impl->scalerWorks;
+    width = scales ? upscaleRenderSide(displayW, upscaleMode) : displayW;
+    height = scales ? upscaleRenderSide(displayH, upscaleMode) : displayH;
     impl->framebufferWidth = width;
     impl->framebufferHeight = height;
-    impl->surface->resize(width, height);
 
     MTLTextureDescriptor* depthDesc = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
@@ -2101,6 +2341,8 @@ void MetalRenderer::resize(int width, int height) {
     normalDesc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     normalDesc.storageMode = MTLStorageModePrivate;
     impl->viewNormalTexture = [impl->device newTextureWithDescriptor:normalDesc];
+    normalDesc.pixelFormat = MTLPixelFormatRG16Float;
+    impl->motionTexture = [impl->device newTextureWithDescriptor:normalDesc];   // (the prepass's other target)
 
     // SSR + AO buffer resolution. `postEffectScale` is documented as exactly
     // this knob and is honoured by the WebGPU and web backends, but Metal read
@@ -2122,11 +2364,11 @@ void MetalRenderer::resize(int width, int height) {
     impl->ssrBlurTemp = [impl->device newTextureWithDescriptor:ssrDesc];
 
     // AO textures (half resolution — SSAO is the dominant frame cost at full res;
-    // ¼ the pixels across all four AO passes, upsampled bilinearly in the
-    // composite. The AO kernels map their half-res coords to the full-res
+    // ¼ the pixels across all four AO passes, upsampled by depth in the lit
+    // pass. The AO kernels map their half-res coords to the full-res
     // depth/normal G-buffer.)
     MTLTextureDescriptor* aoDesc = [MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float
                                      width:halfW
                                     height:halfH
                                  mipmapped:NO];
@@ -2142,9 +2384,10 @@ void MetalRenderer::resize(int width, int height) {
     // information the second one lacks — dropping it quarters the pixels every
     // pass in the chain touches, and the visible difference is a slightly softer
     // halo, which is the direction a lens PSF goes anyway.
+    // (of the finished picture, so of the window's size, whatever the scene was drawn at)
     {
-        int mipW = std::max(halfW / 2, 1);
-        int mipH = std::max(halfH / 2, 1);
+        int mipW = std::max(static_cast<int>(displayW * peScale) / 2, 1);
+        int mipH = std::max(static_cast<int>(displayH * peScale) / 2, 1);
         for (int m = 0; m < MetalRenderer::Impl::BLOOM_MIP_COUNT; m++) {
             MTLTextureDescriptor* bloomDesc = [MTLTextureDescriptor
                 texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
@@ -2174,8 +2417,8 @@ void MetalRenderer::resize(int width, int height) {
     {
         MTLTextureDescriptor* postDesc = [MTLTextureDescriptor
             texture2DDescriptorWithPixelFormat:impl->surface->colorPixelFormat()
-                                         width:width
-                                        height:height
+                                         width:displayW
+                                        height:displayH
                                      mipmapped:NO];
         postDesc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         postDesc.storageMode = MTLStorageModePrivate;
@@ -2183,13 +2426,32 @@ void MetalRenderer::resize(int width, int height) {
 
         MTLTextureDescriptor* dofDesc = [MTLTextureDescriptor
             texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
-                                         width:width
-                                        height:height
+                                         width:displayW
+                                        height:displayH
                                      mipmapped:NO];
         dofDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         dofDesc.storageMode = MTLStorageModePrivate;
         impl->dofTexture = [impl->device newTextureWithDescriptor:dofDesc];
     }
+
+    resetTemporalHistory();   // (last frame's pictures were another size)
+    const bool made = scales && impl->createScaler();
+    if (scales && !made) {    // it said it could and could not: draw at the window's size, and do not ask again
+        NSLog(@"[upscale] MetalFX could not be made: the scene is drawn at the window's size, with no anti-aliasing");
+        impl->scalerWorks = false;
+        resize(displayW, displayH);
+        return;
+    }
+    if (!scales) impl->dropScaler();
+    impl->linearWrapSampler = impl->makeMaterialSampler(width < displayW ? upscaleMipBias(width, displayW) : 0.0f);
+    if (made) NSLog(@"[upscale] MetalFX: %dx%d -> %dx%d", width, height, displayW, displayH);
+}
+
+int MetalRenderer::upscaleModeRunning() const {
+    if (!impl->hasScaler()) return 0;
+    // (the DLSS presets are drawn at FSR 2's sizes, and DLAA at the window's: here all of them are MetalFX)
+    const int asked = impl->upscaleModeAsked;
+    return asked == 7 ? 0 : asked > 3 ? asked - 3 : asked;
 }
 
 MeshHandle MetalRenderer::uploadMesh(const RenderMesh& mesh) {
@@ -2982,6 +3244,8 @@ void MetalRenderer::setCloudMap(TextureHandle map, double originX, double origin
 void MetalRenderer::resetTemporalHistory() {
     impl->cloudHistory.valid = false;
     impl->aoHistoryValid = false;
+    impl->lastCameraValid = false;
+    impl->scalerFresh = true;
 }
 
 // At the end of the frame, not in setLights: the weather map can be handed over after the lights are.
@@ -3021,7 +3285,7 @@ void MetalRenderer::Impl::drawClouds(int stepsOverride, const float* flash, bool
             for (int r = 0; r < 4; ++r) out.m[r][c] = m.columns[c][r];
         return out;
     };
-    view.clipFromOffset = wide(cameraUniforms.projection) * wide(turn);
+    view.clipFromOffset = wide(steadyProjection) * wide(turn);   // (they keep a history of their own: no jitter)
     view.eye = vec(cameraUniforms.cameraPosition);
     view.sunDirection = vec(sun.direction);
     view.sunColor = vec(sun.color);
@@ -3348,17 +3612,13 @@ RenderStats MetalRenderer::getRenderStats() const {
 }
 
 void MetalRenderer::setInstanceCapacities(uint32_t instances, uint32_t shadow,
-                                          uint32_t foliage) {
+                                          uint32_t /*foliage*/) {   // (foliage stands in the general ring)
     // Clamp up to the defaults — shrinking buys nothing and risks overflow.
     instances = std::max(instances, MAX_INSTANCES);
     shadow = std::max(shadow, SHADOW_MAX_INSTANCES);
-    foliage = std::max(foliage, FOLIAGE_MAX_INSTANCES);
-    if (instances == impl->maxInstances && shadow == impl->shadowMaxInstances &&
-        foliage == impl->foliageMaxInstances)
-        return;
+    if (instances == impl->maxInstances && shadow == impl->shadowMaxInstances) return;
     impl->maxInstances = instances;
     impl->shadowMaxInstances = shadow;
-    impl->foliageMaxInstances = foliage;
     if (!impl->device) return;  // pre-initialize: initialize() allocates at these sizes
     // In-flight command buffers retain the old ring buffers, so replacing the
     // ivars mid-session is safe; the GPU finishes on the old storage.
@@ -3368,9 +3628,6 @@ void MetalRenderer::setInstanceCapacities(uint32_t instances, uint32_t shadow,
                                       options:MTLResourceStorageModeShared];
         impl->shadowInstanceBuffers[i] =
             [impl->device newBufferWithLength:shadow * sizeof(GPUInstanceData)
-                                     options:MTLResourceStorageModeShared];
-        impl->foliageInstanceBuffers[i] =
-            [impl->device newBufferWithLength:foliage * sizeof(GPUInstanceData)
                                      options:MTLResourceStorageModeShared];
     }
 }
@@ -3384,14 +3641,17 @@ bool MetalRenderer::setPresentSync(bool enabled) {
 }
 
 void MetalRenderer::beginFrame() {
-    // Live postEffectScale changes rebuild the SSR/AO buffers. Without this the
-    // knob would only take effect on the next window resize, which is its own
-    // flavour of "the setting does nothing".
-    if (std::abs(std::clamp(postEffectScale, 0.25f, 1.0f) -
-                 impl->postEffectScaleApplied) > 1e-4f &&
-        impl->framebufferWidth > 0 && impl->framebufferHeight > 0) {
-        resize(impl->framebufferWidth, impl->framebufferHeight);
-    }
+    // Live postEffectScale changes rebuild the SSR/AO buffers, and the upscaler's
+    // and the anti-aliasing's every size. Without this the knobs would only take
+    // effect on the next window resize, which is its own flavour of "the setting
+    // does nothing".
+    const bool postScaleMoved =
+        std::abs(std::clamp(postEffectScale, 0.25f, 1.0f) - impl->postEffectScaleApplied) > 1e-4f;
+    const bool scalerMoved = upscaleMode != impl->upscaleModeAsked ||
+                             wantsScaler(upscaleMode, temporalAAEnabled) != impl->scalerAsked;
+    if ((postScaleMoved || scalerMoved) && impl->displayWidth > 0 && impl->displayHeight > 0)
+        resize(impl->displayWidth, impl->displayHeight);
+    impl->lastModels.clear();
     impl->opaqueDrawCalls.clear();
     impl->transparentDrawCalls.clear();
     impl->waterDrawCalls.clear();
@@ -3409,14 +3669,7 @@ void MetalRenderer::beginFrame() {
     impl->surface->setXrWorldScale(xrWorldScale);
     impl->currentColorTarget = impl->surface->acquire() ? impl->surface->colorTarget() : nil;
 
-    // Keep the offscreen targets the same size as the thing we present to.
-    //
-    // The composite pass reads depth with depthTex.read(in.position.xy) — i.e.
-    // in TARGET pixel coordinates — so if the depth texture is smaller than the
-    // colour target, every fragment past its edge reads out of bounds, gets 0,
-    // and is classified as reverse-Z background. The symptom is a hard-edged
-    // black region exactly at the depth texture's width, which reads as missing
-    // geometry rather than as a sizing bug.
+    // Keep the offscreen targets made for the size of the thing we present to.
     //
     // Desktop never hit this because the window drives both. visionOS has no
     // window: HostedWindow reports a nominal size and the compositor picks the
@@ -3424,8 +3677,8 @@ void MetalRenderer::beginFrame() {
     if (impl->currentColorTarget) {
         int targetWidth = 0, targetHeight = 0;
         if (impl->surface->drawableSize(targetWidth, targetHeight) &&
-            (targetWidth != impl->framebufferWidth ||
-             targetHeight != impl->framebufferHeight)) {
+            (targetWidth != impl->displayWidth ||
+             targetHeight != impl->displayHeight)) {
             resize(targetWidth, targetHeight);
         }
     }
@@ -3553,20 +3806,20 @@ void MetalRenderer::setCamera(const CameraState& camera) {
 
     simd_float4x4 vp = simd_mul(proj, view);
     impl->cameraUniforms.viewProjection = vp;
+    impl->cameraUniforms.viewProjectionNoJitter = vp;
+    impl->steadyViewProjection = projMat * Mat4::lookAt(camera.position, camera.target, camera.up);
+    impl->steadyProjection = proj;
+    impl->steadyInvProjection = invProj;
+    impl->steadyInvViewProjection = simd_mul(invView, invProj);
     impl->cameraUniforms.view = view;
     impl->cameraUniforms.cameraPosition = camPos;
     impl->cameraUniforms._camPad0 = 0;
 
     // Inverse matrices for screen-space effects (SSR, SSAO)
-    impl->cameraUniforms.invViewProjection = simd_mul(invView, invProj);
-    // Roll the view-projection history for temporal AO: this frame's VP (matching
-    // the invViewProjection above) becomes "current"; last frame's becomes "prev".
-    impl->aoPrevViewProjection = impl->aoCurrViewProjection;
-    impl->aoCurrViewProjection = vp;
+    // (endFrame's jitterCamera puts the frame's nudge into these four)
+    impl->cameraUniforms.invViewProjection = impl->steadyInvViewProjection;
     impl->cameraUniforms.projection = proj;
     impl->cameraUniforms.invProjection = invProj;
-    impl->cameraUniforms.screenSize = {static_cast<float>(impl->framebufferWidth),
-                                       static_cast<float>(impl->framebufferHeight)};
     impl->cameraUniforms.nearPlane = static_cast<float>(camera.nearPlane);
     impl->cameraUniforms.farPlane = static_cast<float>(camera.farPlane);
     impl->currentCameraPos = Vec3(camPos.x, camPos.y, camPos.z);
@@ -3585,6 +3838,21 @@ void MetalRenderer::setCamera(const CameraState& camera) {
     impl->cameraUniforms.windAmplitude = 0.12f * std::clamp(speed / 6.0f, 0.25f, 2.6f);
     impl->cameraUniforms.windSpeed = speed;
     impl->cameraUniforms.windGust = windGust;
+}
+
+void MetalRenderer::Impl::jitterCamera(double jitterX, double jitterY) {
+    CameraUniforms& u = cameraUniforms;
+    u.screenSize = {static_cast<float>(framebufferWidth), static_cast<float>(framebufferHeight)};
+    // (2 clip units across the picture; clip y runs up, the picture's down)
+    u.jitter = {static_cast<float>(2.0 * jitterX / std::max(framebufferWidth, 1)),
+                static_cast<float>(-2.0 * jitterY / std::max(framebufferHeight, 1))};
+    simd_float4x4 nudge = matrix_identity_float4x4, back = matrix_identity_float4x4;
+    nudge.columns[3] = simd_make_float4(u.jitter, 0.0f, 1.0f);
+    back.columns[3] = simd_make_float4(-u.jitter, 0.0f, 1.0f);
+    u.viewProjection = simd_mul(nudge, u.viewProjectionNoJitter);
+    u.projection = simd_mul(nudge, steadyProjection);
+    u.invProjection = simd_mul(steadyInvProjection, back);
+    u.invViewProjection = simd_mul(steadyInvViewProjection, back);
 }
 
 static simd_float3 toSimd3(const Vec3& v) {
@@ -4157,6 +4425,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                 [enc setFragmentTexture:impl->defaultVolume atIndex:15];   // (the physical sky's air: never on here)
                 [enc setFragmentTexture:impl->defaultVolume atIndex:16];
                 [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:17];   // (nor the clouds' shadow, which passes)
+                [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:18];   // (nor any occlusion of the scene's)
                 impl->bindGroundMaps(enc);
 
                 // Draw skybox (HDR equirect or procedural — see ADR-0016). Baking
@@ -4285,35 +4554,257 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
     }
 }
 
-void MetalRenderer::drawMesh(MeshHandle handle, const Mat4& transform,
-                              const RenderMaterial& material) {
-    Vec3 meshCenter = transform.transformPoint(Vec3(0, 0, 0));
-    Vec3 diff = meshCenter - impl->currentCameraPos;
-    float dist = static_cast<float>(diff.lengthSquared());
+void MetalRenderer::drawMesh(MeshHandle handle, const Mat4& transform, const RenderMaterial& material) {
+    impl->queue(handle, transform, nullptr, material);
+}
 
-    Impl::DrawCall dc;
+// (each row with its data, which the default would drop: a blade's rank and its ground, a signal's state)
+void MetalRenderer::drawMeshInstanced(MeshHandle handle, const std::vector<Mat4>& transforms,
+                                      const RenderMaterial& material) {
+    for (const Mat4& m : transforms) impl->queue(handle, m, nullptr, material);
+}
+
+// A MOVING DRAW (ADR-0662): where it stood last frame goes with it, for the prepass's motion.
+void MetalRenderer::drawMeshMoving(MeshHandle handle, const Mat4& transform, const Mat4& prevTransform,
+                                   const RenderMaterial& material) {
+    impl->queue(handle, transform, &prevTransform, material);
+}
+
+void MetalRenderer::drawMeshInstancedMoving(MeshHandle handle, const std::vector<Mat4>& transforms,
+                                            const std::vector<Mat4>& prevTransforms, const RenderMaterial& material) {
+    const bool paired = prevTransforms.size() == transforms.size();
+    for (size_t i = 0; i < transforms.size(); ++i)
+        impl->queue(handle, transforms[i], paired ? &prevTransforms[i] : nullptr, material);
+}
+
+void MetalRenderer::Impl::queue(MeshHandle handle, const Mat4& transform, const Mat4* lastTransform,
+                                const RenderMaterial& material) {
+    DrawCall dc;
     dc.meshHandle = handle;
     dc.transform = transform;
+    for (int k = 0; k < 3; ++k) {   // (an instance's data out of the matrix, which would take it for a perspective)
+        dc.rowData[k] = static_cast<float>(transform.m[3][k]);
+        dc.transform.m[3][k] = 0.0;
+    }
     dc.material = material;
     dc.draw = drawUniformsOf(material);
-    dc.distanceToCamera = dist;
+    dc.distanceToCamera =
+        static_cast<float>((dc.transform.transformPoint(Vec3(0, 0, 0)) - currentCameraPos).lengthSquared());
+    if (lastTransform) {
+        lastModels.push_back(toSimdModel(*lastTransform));
+        dc.lastModel = static_cast<uint32_t>(lastModels.size());
+    }
 
     if (material.flags & RenderMaterial::FLAG_OVERLAY) {
         // Debug gizmos must be issued LAST: they pass depth but never write it,
         // so anything drawn after them in the opaque pass — and the terrain /
         // foliage passes, which run later — painted straight over them
         // (device: "the visualization doesn't show for the agents").
-        impl->overlayDrawCalls.push_back(dc);
+        overlayDrawCalls.push_back(dc);
     } else if (material.flags & RenderMaterial::FLAG_SHADOW_ONLY) {
         // Kept with the opaque casters for the shadow pass; endFrame drops it before anything is drawn in colour.
-        if (material.opacity >= 1.0f) impl->opaqueDrawCalls.push_back(dc);
+        if (material.opacity >= 1.0f) opaqueDrawCalls.push_back(dc);
     } else if (material.surface() == RenderMaterial::Surface::Water || material.surface() == RenderMaterial::Surface::River) {
-        impl->waterDrawCalls.push_back(dc);
+        waterDrawCalls.push_back(dc);
     } else if (material.opacity < 1.0f) {
-        impl->transparentDrawCalls.push_back(dc);
+        transparentDrawCalls.push_back(dc);
     } else {
-        impl->opaqueDrawCalls.push_back(dc);
+        opaqueDrawCalls.push_back(dc);
     }
+}
+
+bool MetalRenderer::Impl::withinPrepass(const BoundingSphere& bounds, const Mat4& m) const {
+    const Real scale = std::max({Vec3(m.m[0][0], m.m[1][0], m.m[2][0]).length(),
+                                 Vec3(m.m[0][1], m.m[1][1], m.m[2][1]).length(),
+                                 Vec3(m.m[0][2], m.m[1][2], m.m[2][2]).length()});
+    return (m.transformPoint(bounds.center) - currentCameraPos).length() - bounds.radius * scale < PREPASS_REACH;
+}
+
+// Sort the frame's opaque things into batches and write their instances (OpaqueBatch). Once a frame, whatever the
+// number of eyes: two would overwrite each other's, since the GPU reads the ring only when the whole frame is sent.
+uint32_t MetalRenderer::Impl::layOutOpaque(bool prepass, bool cutPass) {
+    opaqueBatches.clear();
+    for (DrawCall& dc : opaqueDrawCalls) {
+        // Never grass: a lawn's blades would occlude the ground they stand on. Nor what is drawn from the front alone:
+        // it is cut by its bumped normal, which only the lit pass works out.
+        const GPUMesh* mesh = meshes.get(dc.meshHandle);
+        dc.inPrepass = prepass && mesh &&
+                       !(dc.material.flags & (RenderMaterial::FLAG_GRASS | RenderMaterial::FLAG_FRONT_ONLY)) &&
+                       withinPrepass(mesh->bounds, dc.transform);
+    }
+    for (TerrainDrawCall& node : terrainDrawCalls) {   // (a node's mesh stands in the world as it is)
+        const GPUMesh* mesh = meshes.get(node.meshHandle);
+        node.inPrepass = prepass && mesh && withinPrepass(mesh->bounds, Mat4());
+    }
+    // nearest first inside each batch, the prepass's batches before the rest
+    std::sort(opaqueDrawCalls.begin(), opaqueDrawCalls.end(),
+              [](const DrawCall& a, const DrawCall& b) { return a.distanceToCamera < b.distanceToCamera; });
+    std::stable_sort(opaqueDrawCalls.begin(), opaqueDrawCalls.end(), [](const DrawCall& a, const DrawCall& b) {
+        return a.inPrepass != b.inPrepass ? a.inPrepass : DrawCall::byBatch(a, b);
+    });
+
+    GPUInstanceData* out = static_cast<GPUInstanceData*>([instanceBuffers[frameIndex] contents]);
+    uint32_t written = 0;
+    for (size_t i = 0; i < opaqueDrawCalls.size();) {
+        const DrawCall& first = opaqueDrawCalls[i];
+        const GPUMesh* mesh = meshes.get(first.meshHandle);
+        const uint32_t offset = written;
+        for (; i < opaqueDrawCalls.size() && opaqueDrawCalls[i].inPrepass == first.inPrepass &&
+               opaqueDrawCalls[i].batchesWith(first); ++i)
+            if (mesh) out[written++] = opaqueDrawCalls[i].instance();
+        if (!mesh) continue;
+        const bool holed = (first.material.flags & RenderMaterial::FLAG_ALPHA_TEST) != 0;
+        opaqueBatches.push_back({mesh, &first, offset, written - offset,
+                                 first.inPrepass ? DepthBy::PREPASS : cutPass && holed ? DepthBy::CUT_PASS : DepthBy::ITSELF});
+    }
+
+    if (!lastModels.empty()) {
+        const NSUInteger bytes = lastModels.size() * sizeof(simd_float4x4);
+        id<MTLBuffer>& ring = lastModelBuffers[frameIndex];
+        if (ring.length < bytes)
+            ring = [device newBufferWithLength:bytes + bytes / 2 options:MTLResourceStorageModeShared];
+        std::memcpy([ring contents], lastModels.data(), bytes);
+    }
+    return written;
+}
+
+void MetalRenderer::Impl::bindMaterialTextures(id<MTLRenderCommandEncoder> encoder, const RenderMaterial& mat) {
+    [encoder setFragmentTexture:textureOrWhite(mat.albedoMap) atIndex:3];
+    [encoder setFragmentTexture:textureOrWhite(mat.metallicRoughnessMap) atIndex:4];
+    [encoder setFragmentTexture:textureOrWhite(mat.normalMap) atIndex:5];
+    [encoder setFragmentTexture:textureOrWhite(mat.aoMap) atIndex:6];
+    [encoder setFragmentTexture:textureOrWhite(mat.emissiveMap) atIndex:7];
+    [encoder setFragmentSamplerState:linearWrapSampler atIndex:2];
+}
+
+// One batch, whatever the pass: its pipeline, its depth state and the camera are the encoder's already.
+void MetalRenderer::Impl::drawBatch(id<MTLRenderCommandEncoder> encoder, const OpaqueBatch& b) {
+    [encoder setCullMode:cullModeOf(b.first->material)];
+    [encoder setVertexBuffer:b.mesh->vertexBuffer offset:0 atIndex:0];
+    [encoder setVertexBuffer:instanceBuffers[frameIndex] offset:b.offset * sizeof(GPUInstanceData) atIndex:2];
+    [encoder setVertexBytes:&b.first->draw length:sizeof(DrawUniforms) atIndex:3];
+    [encoder setFragmentBytes:&b.first->draw length:sizeof(DrawUniforms) atIndex:9];
+    bindMaterialTextures(encoder, b.first->material);
+    [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                        indexCount:b.mesh->indexCount
+                         indexType:MTLIndexTypeUInt32
+                       indexBuffer:b.mesh->indexBuffer
+                 indexBufferOffset:0
+                     instanceCount:b.count];
+}
+
+void MetalRenderer::Impl::drawTerrainNode(id<MTLRenderCommandEncoder> encoder, const TerrainDrawCall& node,
+                                          const GPUMesh& mesh) {
+    const TerrainUniforms tu = terrainUniformsOf(node.material, node.morphStart, node.morphEnd);
+    [encoder setVertexBuffer:mesh.vertexBuffer offset:0 atIndex:0];
+    [encoder setVertexBytes:&tu length:sizeof(TerrainUniforms) atIndex:2];
+    [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                        indexCount:mesh.indexCount
+                         indexType:MTLIndexTypeUInt32
+                       indexBuffer:mesh.indexBuffer
+                 indexBufferOffset:0];
+}
+
+// THE DEPTH PREPASS (ADR-0651): the near opaque scene and ground, for their depth, their normals and their motion since
+// `last`, the frame before's camera.
+void MetalRenderer::Impl::drawPrepass(const CameraUniforms& last, RenderStats& stats) {
+    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = viewNormalTexture;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0.5, 0.5, 1.0, 0.0);
+    pass.colorAttachments[1].texture = motionTexture;
+    pass.colorAttachments[1].clearColor = MTLClearColorMake(RT_NO_MOTION, 0.0, 0.0, 0.0);
+    for (int i = 0; i < 2; ++i) {
+        pass.colorAttachments[i].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[i].storeAction = MTLStoreActionStore;
+    }
+    pass.depthAttachment.texture = depthTexture;
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.storeAction = MTLStoreActionStore;
+    pass.depthAttachment.clearDepth = 0.0;   // reverse-Z: far
+
+    id<MTLRenderCommandEncoder> enc = [currentCommandBuffer renderCommandEncoderWithDescriptor:pass];
+    [enc setFrontFacingWinding:MTLWindingClockwise];
+    [enc setDepthStencilState:depthStateOpaque];
+    [enc setVertexBytes:&cameraUniforms length:sizeof(CameraUniforms) atIndex:1];
+    [enc setVertexBytes:&last length:sizeof(CameraUniforms) atIndex:4];
+    [enc setVertexBuffer:lastModelBuffers[frameIndex] offset:0 atIndex:5];
+    [enc setFragmentBytes:&cameraUniforms length:sizeof(CameraUniforms) atIndex:1];
+    [enc setFragmentBytes:&last length:sizeof(CameraUniforms) atIndex:2];
+    for (const OpaqueBatch& b : opaqueBatches) {
+        if (b.depth != DepthBy::PREPASS) break;   // (they come first)
+        [enc setRenderPipelineState:(b.cuts() ? prepassCutPipeline : prepassSolidPipeline)];
+        drawBatch(enc, b);
+        stats.prepassDraws++;
+    }
+    [enc setRenderPipelineState:prepassTerrainPipeline];
+    [enc setCullMode:MTLCullModeBack];
+    for (const TerrainDrawCall& node : terrainDrawCalls) {
+        if (!node.inPrepass) continue;
+        drawTerrainNode(enc, node, *meshes.get(node.meshHandle));
+        stats.prepassDraws++;
+    }
+    [enc endEncoding];
+}
+
+// THE AMBIENT OCCLUSION, at half size (see aoTexture): how much of the sky each point sees past what stands round it, in
+// the prepass's depth and normals. `keepHistory` is off with a headset's two eyes: there is one history, and each eye
+// would read the other's.
+id<MTLTexture> MetalRenderer::Impl::drawAmbientOcclusion(const SSAOParams& params, bool keepHistory) {
+    const MTLSize group = MTLSizeMake(8, 8, 1);
+    const MTLSize groups = threadgroupsCovering(MTLSizeMake(aoTexture.width, aoTexture.height, 1), group);
+    id<MTLComputeCommandEncoder> enc = [currentCommandBuffer computeCommandEncoder];
+    [enc setBytes:&cameraUniforms length:sizeof(CameraUniforms) atIndex:0];
+
+    // Per-frame rotation by the golden angle: successive frames sample
+    // well-distributed directions the temporal resolve averages, so a low
+    // direction count reads banding-free once it converges (~10 frames).
+    const float frameRotation = static_cast<float>(frameCount & 1023u) * 2.39996323f;
+    const SSAOUniforms aoP = {params.radius, params.intensity, params.bias, params.directions, params.steps,
+                              frameRotation, SSAOParams::FADE_NEAR, SSAOParams::FADE_FAR};
+    [enc setComputePipelineState:aoPipeline];
+    [enc setTexture:depthTexture atIndex:0];
+    [enc setTexture:aoTexture atIndex:1];
+    [enc setTexture:viewNormalTexture atIndex:2];   // real normals (no depth recon)
+    [enc setBytes:&aoP length:sizeof(aoP) atIndex:1];
+    [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
+
+    if (aoBlurHPipeline && aoBlurVPipeline) {
+        const auto blur = [&](id<MTLComputePipelineState> pipeline, id<MTLTexture> from, id<MTLTexture> to) {
+            [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+            [enc setComputePipelineState:pipeline];
+            [enc setTexture:from atIndex:0];
+            [enc setTexture:depthTexture atIndex:1];
+            [enc setTexture:to atIndex:2];
+            [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
+        };
+        blur(aoBlurHPipeline, aoTexture, aoBlurTemp);
+        blur(aoBlurVPipeline, aoBlurTemp, aoTexture);
+    }
+
+    // Blend in last frame's, read where each point was then: it stills the flicker of leaves. Written to aoBlurTemp, so
+    // that nothing it reads is what it writes, and kept for the next frame.
+    if (!aoTemporalPipeline || !keepHistory) {
+        [enc endEncoding];
+        return aoTexture;
+    }
+    AOTemporalUniforms tP = {};
+    tP.prevViewProjection = lastCamera.viewProjectionNoJitter;
+    tP.alpha = aoHistoryValid && lastCameraValid ? params.temporal : 0.0f;
+    [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+    [enc setComputePipelineState:aoTemporalPipeline];
+    [enc setTexture:aoTexture atIndex:0];
+    [enc setTexture:depthTexture atIndex:1];
+    [enc setTexture:aoHistory atIndex:2];
+    [enc setTexture:aoBlurTemp atIndex:3];
+    [enc setBytes:&tP length:sizeof(tP) atIndex:1];
+    [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
+    [enc endEncoding];
+    aoHistoryValid = true;
+
+    id<MTLBlitCommandEncoder> keep = [currentCommandBuffer blitCommandEncoder];
+    [keep copyFromTexture:aoBlurTemp toTexture:aoHistory];
+    [keep endEncoding];
+    return aoBlurTemp;
 }
 
 void MetalRenderer::drawTerrain(MeshHandle handle, const RenderMaterial& material,
@@ -4337,6 +4828,7 @@ static void applyXrCameraMatrices(CameraUniforms& u, Vec3& camPosOut,
     u.view = view;
     u.projection = proj;
     u.viewProjection = simd_mul(proj, view);
+    u.viewProjectionNoJitter = u.viewProjection;   // (a headset's eyes are never jittered)
     u.invProjection = simd_inverse(proj);
     u.invViewProjection = simd_mul(worldFromEye, u.invProjection);
     u.cameraPosition =
@@ -4355,6 +4847,15 @@ void MetalRenderer::endFrame() {
 
     // Declared ahead of the shadow pass: overflow counters accumulate there too.
     RenderStats stats;
+
+    // THE FRAME'S CAMERA: a cut (a teleport, another lens) starts every history afresh; then this frame's nudge, if
+    // MetalFX is to build the picture. (A debug view and the wireframe show the scene as it was drawn, stretched.)
+    if (impl->lastCameraValid && taaCameraCut(impl->lastFrameState, impl->lastCameraState, 25.0)) resetTemporalHistory();
+    const bool scaled = impl->hasScaler() && debugView == 0 && wireframe == 0;
+    double jitterX = 0.0, jitterY = 0.0;   // in render pixels, x right, y down
+    if (scaled) upscaleJitterPixels(impl->jitterPhase++, impl->framebufferWidth, impl->displayWidth, jitterX, jitterY);
+    else impl->scalerFresh = true;         // (back on later: it starts afresh, not from a stale picture)
+    impl->jitterCamera(jitterX, jitterY);
 
     // Scattering sky (cinematic-sky): refresh the LUTs + sky cube/IBL if the
     // cache key changed. Committed BEFORE the probe bake below, so a bake this
@@ -4376,8 +4877,7 @@ void MetalRenderer::endFrame() {
     const size_t frameDraws = impl->opaqueDrawCalls.size() + impl->transparentDrawCalls.size() +
                               impl->overlayDrawCalls.size();
     if (frameDraws > impl->maxInstances)
-        setInstanceCapacities(static_cast<uint32_t>(frameDraws + frameDraws / 2), impl->shadowMaxInstances,
-                              impl->foliageMaxInstances);
+        setInstanceCapacities(static_cast<uint32_t>(frameDraws + frameDraws / 2), impl->shadowMaxInstances, 0);
 
     impl->currentCommandBuffer = [impl->commandQueue commandBuffer];
 
@@ -4589,6 +5089,14 @@ void MetalRenderer::endFrame() {
                        }),
         impl->opaqueDrawCalls.end());
 
+    // The opaque things, for every pass below. (The depth prepass, ADR-0651; RT_NO_PREPASS=1 the A/B: no prepass, and
+    // then no ambient occlusion, which is worked out from it)
+    static const bool noPrepass = [] { const char* e = std::getenv("RT_NO_PREPASS"); return e && e[0] == '1'; }();
+    const bool depthFirst = depthPrepassEnabled && !noPrepass && impl->litInstancedPipeline;
+    const bool prepass = depthFirst && wireframe != 1 && impl->prepassSolidPipeline && impl->prepassCutPipeline &&
+                         impl->prepassTerrainPipeline && impl->litTerrainPipeline;
+    const uint32_t opaqueInstances = impl->layOutOpaque(prepass, depthFirst && impl->foliageDepthPipeline);
+
     // --- Per-view render loop -------------------------------------------
     // XR surfaces render the entire view-dependent pipeline (scene color,
     // atmosphere, post, composite) once per eye, each pass reading the
@@ -4606,9 +5114,11 @@ void MetalRenderer::endFrame() {
             : simd_make_float3(static_cast<float>(impl->lastCameraState.position.x),
                                static_cast<float>(impl->lastCameraState.position.y),
                                static_cast<float>(impl->lastCameraState.position.z));
-        if (impl->surface->xrViewCamera(viewPass, hint, worldFromEye, xrProj))
+        if (impl->surface->xrViewCamera(viewPass, hint, worldFromEye, xrProj)) {
             applyXrCameraMatrices(impl->cameraUniforms, impl->currentCameraPos,
                                   worldFromEye, xrProj);
+            impl->steadyProjection = xrProj;
+        }
     }
 
     // The physical sky's pictures, before anything reads them: the dome is the same for both eyes, the air is not
@@ -4616,6 +5126,24 @@ void MetalRenderer::endFrame() {
         if (viewPass == 0) impl->drawPhysicalSky();
         impl->drawPhysicalAir();
     }
+
+    // --- The depth prepass, and the ambient occlusion from it, which the lit pass takes from its indirect light ---
+    const bool oneView = xrViewsToRender <= 1;
+    id<MTLTexture> sceneOcclusion = impl->defaultWhiteTexture;   // (white: none)
+    if (prepass) {
+        impl->drawPrepass(oneView && impl->lastCameraValid ? impl->lastCamera : impl->cameraUniforms, stats);
+        if (ssaoEnabled && impl->aoPipeline && impl->aoTexture)
+            sceneOcclusion = impl->drawAmbientOcclusion(ssaoParams, oneView);
+    } else if (scaled) {   // no motion drawn, and the upscaler must be told so: the camera's alone, everywhere
+        MTLRenderPassDescriptor* none = [MTLRenderPassDescriptor renderPassDescriptor];
+        none.colorAttachments[0].texture = impl->motionTexture;
+        none.colorAttachments[0].loadAction = MTLLoadActionClear;
+        none.colorAttachments[0].storeAction = MTLStoreActionStore;
+        none.colorAttachments[0].clearColor = MTLClearColorMake(RT_NO_MOTION, 0.0, 0.0, 0.0);
+        [[impl->currentCommandBuffer renderCommandEncoderWithDescriptor:none] endEncoding];
+    }
+    if (sceneOcclusion == impl->defaultWhiteTexture) impl->aoHistoryValid = false;
+    impl->currentPassDesc.depthAttachment.loadAction = prepass ? MTLLoadActionLoad : MTLLoadActionClear;
 
     // --- Main color pass ---
     impl->currentEncoder = [impl->currentCommandBuffer
@@ -4690,6 +5218,7 @@ void MetalRenderer::endFrame() {
         [impl->currentEncoder setFragmentTexture:(impl->physicalOn ? impl->physicalAirThrough : impl->defaultVolume)
                                          atIndex:16];
         [impl->currentEncoder setFragmentTexture:(impl->cloudMapTexture ?: impl->defaultWhiteTexture) atIndex:17];
+        [impl->currentEncoder setFragmentTexture:sceneOcclusion atIndex:18];
         [impl->currentEncoder setFragmentBytes:&litEnv length:sizeof(litEnv) atIndex:8];
         [impl->currentEncoder setFragmentTexture:pre atIndex:8];
         [impl->currentEncoder setFragmentTexture:irr atIndex:9];
@@ -4747,47 +5276,6 @@ void MetalRenderer::endFrame() {
         [impl->currentEncoder setCullMode:MTLCullModeBack];
     }
 
-    auto computeTextureFlags = [&](const RenderMaterial& mat) -> uint32_t {
-        uint32_t tf = 0;
-        if (mat.albedoMap.valid())            tf |= 1u;
-        if (mat.metallicRoughnessMap.valid()) tf |= 2u;
-        if (mat.normalMap.valid())            tf |= 4u;
-        if (mat.aoMap.valid())                tf |= 8u;
-        if (mat.emissiveMap.valid())          tf |= 16u;
-        // The sea's rings carry the sea's maps in these three slots (metres, and the wind): the water reads them by
-        // DrawUniforms::seaMap and seaRings, and they are no roughness, occlusion or glow.
-        if (mat.flags & RenderMaterial::FLAG_CAMERA_GRID) tf &= ~(2u | 8u | 16u);
-        return tf;
-    };
-
-    auto bindMaterialTextures = [&](const RenderMaterial& mat, uint32_t) {
-        [impl->currentEncoder setFragmentTexture:impl->textureOrWhite(mat.albedoMap) atIndex:3];
-        [impl->currentEncoder setFragmentTexture:impl->textureOrWhite(mat.metallicRoughnessMap) atIndex:4];
-        [impl->currentEncoder setFragmentTexture:impl->textureOrWhite(mat.normalMap) atIndex:5];
-        [impl->currentEncoder setFragmentTexture:impl->textureOrWhite(mat.aoMap) atIndex:6];
-        [impl->currentEncoder setFragmentTexture:impl->textureOrWhite(mat.emissiveMap) atIndex:7];
-        [impl->currentEncoder setFragmentSamplerState:impl->linearWrapSampler atIndex:2];
-    };
-
-    auto fillInstanceData = [&](const Impl::DrawCall& dc) -> GPUInstanceData {
-        GPUInstanceData inst;
-        inst.model = toSimdModel(dc.transform);
-        inst.normalMatrix = inverseTranspose(inst.model);
-        inst.albedo = {static_cast<float>(dc.material.albedo.x),
-                       static_cast<float>(dc.material.albedo.y),
-                       static_cast<float>(dc.material.albedo.z), 0};
-        inst.metallic = dc.material.metallic;
-        inst.roughness = dc.material.roughness;
-        inst.opacity = dc.material.opacity;
-        inst.flags = dc.material.flags;
-        inst.emission = {static_cast<float>(dc.material.emission.x),
-                         static_cast<float>(dc.material.emission.y),
-                         static_cast<float>(dc.material.emission.z), 0};
-        inst.textureFlags = computeTextureFlags(dc.material);
-        for (int k = 0; k < 3; ++k) inst.rowData[k] = static_cast<float>(dc.transform.m[3][k]);
-        return inst;
-    };
-
     auto issueSingleDraw = [&](const Impl::DrawCall& dc) {
         const GPUMesh* mesh = impl->meshes.get(dc.meshHandle);
         if (!mesh) return;
@@ -4796,7 +5284,7 @@ void MetalRenderer::endFrame() {
         modelUniforms.model = toSimdModel(dc.transform);
         modelUniforms.normalMatrix = inverseTranspose(modelUniforms.model);
 
-        uint32_t tf = computeTextureFlags(dc.material);
+        uint32_t tf = textureFlagsOf(dc.material);
         MaterialUniforms matUniforms;
         matUniforms.albedo = {static_cast<float>(dc.material.albedo.x),
                               static_cast<float>(dc.material.albedo.y),
@@ -4810,7 +5298,7 @@ void MetalRenderer::endFrame() {
                                 static_cast<float>(dc.material.emission.y),
                                 static_cast<float>(dc.material.emission.z)};
 
-        bindMaterialTextures(dc.material, tf);
+        impl->bindMaterialTextures(impl->currentEncoder, dc.material);
 
         [impl->currentEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
         [impl->currentEncoder setVertexBytes:&impl->cameraUniforms
@@ -4840,13 +5328,12 @@ void MetalRenderer::endFrame() {
     // command buffer executes — a pass that restarted at 0 CLOBBERED the
     // instances of the passes before it (device: the debug wedges rendered
     // as big flickering blocks — those were the overlay pass overwriting
-    // the opaque pass's instance transforms).
-    uint32_t instanceOffset = 0;
+    // the opaque pass's instance transforms). The opaque batches stand first.
+    uint32_t instanceOffset = opaqueInstances;
     auto issuePass = [&](std::vector<Impl::DrawCall>& drawCalls,
                          id<MTLRenderPipelineState> singlePipeline,
                          id<MTLRenderPipelineState> instancedPipeline,
-                         id<MTLDepthStencilState> depthState,
-                         bool skipFoliage) {
+                         id<MTLDepthStencilState> depthState) {
         if (drawCalls.empty()) return;
 
         [impl->currentEncoder setDepthStencilState:depthState];
@@ -4881,15 +5368,7 @@ void MetalRenderer::endFrame() {
             // instance buffer — it is set per BATCH. Safe because batches are
             // grouped by mesh and a mesh carries one material, and cheap: a
             // handful of state changes per frame rather than per triangle.
-            [impl->currentEncoder setCullMode:
-                (int(drawCalls[batchStart].material.flags) & RenderMaterial::FLAG_TWO_SIDED)
-                    ? MTLCullModeNone : MTLCullModeBack];
-
-            // Alpha-cut foliage is drawn by the depth-prepass path (issueFoliage)
-            // when enabled — skip it here so it isn't also drawn single-pass.
-            if (skipFoliage &&
-                (int(drawCalls[batchStart].material.flags) & RenderMaterial::FLAG_ALPHA_TEST))
-                continue;
+            [impl->currentEncoder setCullMode:cullModeOf(drawCalls[batchStart].material)];
 
             if (batchSize == 1 && !(drawCalls[batchStart].material.flags & kInstancedOnlyFlags)) {
                 [impl->currentEncoder setRenderPipelineState:singlePipeline];
@@ -4906,8 +5385,7 @@ void MetalRenderer::endFrame() {
             }
 
             for (size_t j = batchStart; j < batchStart + batchSize; j++)
-                instanceBuf[instanceOffset + (j - batchStart)] =
-                    fillInstanceData(drawCalls[j]);
+                instanceBuf[instanceOffset + (j - batchStart)] = drawCalls[j].instance();
 
             [impl->currentEncoder setRenderPipelineState:instancedPipeline];
             [impl->currentEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
@@ -4925,8 +5403,7 @@ void MetalRenderer::endFrame() {
             [impl->currentEncoder setFragmentBuffer:impl->lightBufferCurrent()
                                              offset:0 atIndex:4];
 
-            bindMaterialTextures(drawCalls[batchStart].material,
-                                computeTextureFlags(drawCalls[batchStart].material));
+            impl->bindMaterialTextures(impl->currentEncoder, drawCalls[batchStart].material);
 
             [impl->currentEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                                              indexCount:mesh->indexCount
@@ -4942,105 +5419,53 @@ void MetalRenderer::endFrame() {
         }
     };
 
-    // Foliage depth prepass + lit (perf). Called after solids + terrain have
-    // populated depth/color, so leaves occlude correctly and the shaded
-    // background shows through their alpha-cut holes. opaqueDrawCalls is already
-    // mesh-sorted (issuePass sorted it), so foliage batches are contiguous. All
-    // foliage goes through the instanced path (a lone tree is instanceCount 1).
-    auto issueFoliage = [&]() {
-        if (!impl->foliageDepthPipeline || !impl->foliageLitPipeline) return;
-
-        id<MTLBuffer> fBuf = impl->foliageInstanceBuffers[impl->frameIndex];
-        GPUInstanceData* fData = static_cast<GPUInstanceData*>([fBuf contents]);
-        uint32_t fOff = 0;
-
-        struct FoliageBatch { const GPUMesh* mesh; RenderMaterial material; DrawUniforms draw;
-                              uint32_t offset; uint32_t count; };
-        std::vector<FoliageBatch> batches;
-        auto& dcs = impl->opaqueDrawCalls;
-
-        // Phase 1 — depth-only prepass: write the nearest leaf depth per pixel
-        // (Greater + write), alpha-cut so silhouette holes don't write depth.
-        [impl->currentEncoder setRenderPipelineState:impl->foliageDepthPipeline];
-        [impl->currentEncoder setDepthStencilState:impl->depthStateOpaque];
-        size_t i = 0;
-        while (i < dcs.size()) {
-            MeshHandle bm = dcs[i].meshHandle;
-            size_t start = i;
-            while (i < dcs.size() && dcs[i].batchesWith(dcs[start])) i++;
-            if (!(int(dcs[start].material.flags) & RenderMaterial::FLAG_ALPHA_TEST)) continue;
-
-            const GPUMesh* mesh = impl->meshes.get(bm);
-            if (!mesh) continue;
-            if (fOff >= impl->foliageMaxInstances) {
-                stats.foliageOverflow += static_cast<uint32_t>(i - start);  // DROPPED
-                continue;
-            }
-
-            uint32_t offset = fOff;
-            uint32_t count = 0;
-            for (size_t j = start; j < i; j++) {
-                if (fOff >= impl->foliageMaxInstances) {
-                    stats.foliageOverflow++;  // DROPPED
-                    continue;
-                }
-                fData[fOff++] = fillInstanceData(dcs[j]);
-                count++;
-            }
-            batches.push_back({mesh, dcs[start].material, dcs[start].draw, offset, count});
-            // (cull mode is the encoder's: without this the leaves took whatever the last solid batch had set)
-            [impl->currentEncoder setCullMode:(dcs[start].material.flags & RenderMaterial::FLAG_TWO_SIDED)
-                                                  ? MTLCullModeNone : MTLCullModeBack];
-
-            [impl->currentEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
-            [impl->currentEncoder setVertexBytes:&impl->cameraUniforms
-                                          length:sizeof(CameraUniforms) atIndex:1];
-            [impl->currentEncoder setVertexBuffer:fBuf
-                                           offset:offset * sizeof(GPUInstanceData) atIndex:2];
-            [impl->currentEncoder setVertexBytes:&dcs[start].draw length:sizeof(DrawUniforms) atIndex:3];
-            [impl->currentEncoder setFragmentBytes:&dcs[start].draw length:sizeof(DrawUniforms) atIndex:9];
-            [impl->currentEncoder setFragmentBytes:&impl->cameraUniforms
-                                            length:sizeof(CameraUniforms) atIndex:1];
-            bindMaterialTextures(dcs[start].material, 0);  // albedo (tex 3) + sampler 2 for the cut
-            [impl->currentEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                                             indexCount:mesh->indexCount
-                                              indexType:MTLIndexTypeUInt32
-                                            indexBuffer:mesh->indexBuffer
-                                      indexBufferOffset:0
-                                          instanceCount:count];
-        }
-
-        if (batches.empty()) return;
-
-        // Phase 2 — lit: Equal/no-write + early depth tests, so only the front-most
-        // leaf per pixel is shaded. Shadow/probe/IBL bindings from the top of the
-        // main pass are still live; bind camera + lights + material per batch.
-        [impl->currentEncoder setRenderPipelineState:impl->foliageLitPipeline];
-        [impl->currentEncoder setDepthStencilState:impl->depthStateFoliageLit];
-        for (const auto& b : batches) {
-            [impl->currentEncoder setVertexBuffer:b.mesh->vertexBuffer offset:0 atIndex:0];
-            [impl->currentEncoder setVertexBytes:&impl->cameraUniforms
-                                          length:sizeof(CameraUniforms) atIndex:1];
-            [impl->currentEncoder setVertexBuffer:fBuf
-                                           offset:b.offset * sizeof(GPUInstanceData) atIndex:2];
-            [impl->currentEncoder setVertexBytes:&b.draw length:sizeof(DrawUniforms) atIndex:3];
-            [impl->currentEncoder setFragmentBytes:&b.draw length:sizeof(DrawUniforms) atIndex:9];
-            [impl->currentEncoder setCullMode:(b.material.flags & RenderMaterial::FLAG_TWO_SIDED)
-                                                  ? MTLCullModeNone : MTLCullModeBack];
-            [impl->currentEncoder setFragmentBytes:&impl->cameraUniforms
-                                            length:sizeof(CameraUniforms) atIndex:1];
-            [impl->currentEncoder setFragmentBuffer:impl->lightBufferCurrent() offset:0 atIndex:4];
-            bindMaterialTextures(b.material, computeTextureFlags(b.material));
-            [impl->currentEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                                             indexCount:b.mesh->indexCount
-                                              indexType:MTLIndexTypeUInt32
-                                            indexBuffer:b.mesh->indexBuffer
-                                      indexBufferOffset:0
-                                          instanceCount:b.count];
+    // The opaque batches that get their depth in one way, lit (or, `lit` false, their depth alone). The camera and the
+    // lights are bound for all of them just before.
+    using DepthBy = Impl::DepthBy;
+    auto issueOpaque = [&](DepthBy depth, id<MTLRenderPipelineState> pipeline, id<MTLDepthStencilState> depthState,
+                           bool lit = true) {
+        [impl->currentEncoder setRenderPipelineState:pipeline];
+        [impl->currentEncoder setDepthStencilState:depthState];
+        for (const Impl::OpaqueBatch& b : impl->opaqueBatches) {
+            if (b.depth != depth) continue;
+            impl->drawBatch(impl->currentEncoder, b);
+            if (!lit) continue;
             stats.drawCalls++;
             stats.instancedDrawCalls++;
             stats.totalInstances += b.count;
             stats.trianglesDrawn += (b.mesh->indexCount / 3) * b.count;
+        }
+    };
+
+    // CDLOD terrain nodes (ADR-0036), lit: those the prepass drew, or the others. Each node is a world-space mesh (no
+    // model matrix); the vertex shader morphs it by camera distance using the per-node band in TerrainUniforms.
+    auto issueTerrain = [&](bool prepassed) {
+        [impl->currentEncoder setRenderPipelineState:(prepassed ? impl->litTerrainPipeline : impl->terrainPipeline)];
+        [impl->currentEncoder setDepthStencilState:(prepassed ? impl->depthStateEqual : impl->depthStateOpaque)];
+        [impl->currentEncoder setCullMode:MTLCullModeBack];
+        for (const auto& tdc : impl->terrainDrawCalls) {
+            const GPUMesh* mesh = impl->meshes.get(tdc.meshHandle);
+            if (!mesh || tdc.inPrepass != prepassed) continue;
+
+            MaterialUniforms matU;
+            matU.albedo = {static_cast<float>(tdc.material.albedo.x),
+                           static_cast<float>(tdc.material.albedo.y),
+                           static_cast<float>(tdc.material.albedo.z)};
+            matU.metallic = tdc.material.metallic;
+            matU.roughness = tdc.material.roughness;
+            matU.opacity = tdc.material.opacity;
+            matU.flags = tdc.material.flags | RenderMaterial::FLAG_TERRAIN;   // (lit by the ground's maps far off)
+            matU.textureFlags = textureFlagsOf(tdc.material);
+            matU.emission = {static_cast<float>(tdc.material.emission.x),
+                             static_cast<float>(tdc.material.emission.y),
+                             static_cast<float>(tdc.material.emission.z)};
+            impl->bindMaterialTextures(impl->currentEncoder, tdc.material);
+            [impl->currentEncoder setFragmentBytes:&matU length:sizeof(MaterialUniforms) atIndex:3];
+            const DrawUniforms du = drawUniformsOf(tdc.material);
+            [impl->currentEncoder setFragmentBytes:&du length:sizeof(du) atIndex:9];
+            impl->drawTerrainNode(impl->currentEncoder, tdc, *mesh);
+            stats.drawCalls++;
+            stats.trianglesDrawn += mesh->indexCount / 3;
         }
     };
 
@@ -5052,69 +5477,23 @@ void MetalRenderer::endFrame() {
     [impl->currentEncoder setTriangleFillMode:
         (wireframe == 1 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill)];
 
-    // Sort each pass by distance first, then issuePass stable-sorts by mesh.
-    std::sort(impl->opaqueDrawCalls.begin(), impl->opaqueDrawCalls.end(),
-              [](const Impl::DrawCall& a, const Impl::DrawCall& b) {
-                  return a.distanceToCamera < b.distanceToCamera;
-              });
-
-    issuePass(impl->opaqueDrawCalls, impl->opaquePipeline,
-              impl->opaqueInstancedPipeline, impl->depthStateOpaque,
-              /*skipFoliage=*/depthPrepassEnabled);
-
-    // CDLOD terrain nodes (ADR-0036). Opaque, so drawn here with the morph pipeline,
-    // reusing the shadow/probe/IBL/light bindings already set on this encoder. Each
-    // node is a world-space mesh (no model matrix); the vertex shader morphs it by
-    // camera distance using the per-node band in TerrainUniforms.
-    if (impl->terrainPipeline && !impl->terrainDrawCalls.empty()) {
-        [impl->currentEncoder setRenderPipelineState:impl->terrainPipeline];
-        [impl->currentEncoder setDepthStencilState:impl->depthStateOpaque];
-        for (const auto& tdc : impl->terrainDrawCalls) {
-            const GPUMesh* mesh = impl->meshes.get(tdc.meshHandle);
-            if (!mesh) continue;
-
-            uint32_t tf = computeTextureFlags(tdc.material);
-            MaterialUniforms matU;
-            matU.albedo = {static_cast<float>(tdc.material.albedo.x),
-                           static_cast<float>(tdc.material.albedo.y),
-                           static_cast<float>(tdc.material.albedo.z)};
-            matU.metallic = tdc.material.metallic;
-            matU.roughness = tdc.material.roughness;
-            matU.opacity = tdc.material.opacity;
-            matU.flags = tdc.material.flags | RenderMaterial::FLAG_TERRAIN;   // (lit by the ground's maps far off)
-            matU.textureFlags = tf;
-            matU.emission = {static_cast<float>(tdc.material.emission.x),
-                             static_cast<float>(tdc.material.emission.y),
-                             static_cast<float>(tdc.material.emission.z)};
-            bindMaterialTextures(tdc.material, tf);
-
-            const TerrainUniforms tu = terrainUniformsOf(tdc.material, tdc.morphStart, tdc.morphEnd);
-            [impl->currentEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
-            [impl->currentEncoder setVertexBytes:&impl->cameraUniforms
-                                          length:sizeof(CameraUniforms) atIndex:1];
-            [impl->currentEncoder setVertexBytes:&tu
-                                          length:sizeof(TerrainUniforms) atIndex:2];
-            [impl->currentEncoder setFragmentBytes:&impl->cameraUniforms
-                                            length:sizeof(CameraUniforms) atIndex:1];
-            [impl->currentEncoder setFragmentBytes:&matU
-                                            length:sizeof(MaterialUniforms) atIndex:3];
-            const DrawUniforms du = drawUniformsOf(tdc.material);
-            [impl->currentEncoder setFragmentBytes:&du length:sizeof(du) atIndex:9];
-            [impl->currentEncoder setFragmentBuffer:impl->lightBufferCurrent() offset:0 atIndex:4];
-            [impl->currentEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                                             indexCount:mesh->indexCount
-                                              indexType:MTLIndexTypeUInt32
-                                            indexBuffer:mesh->indexBuffer
-                                      indexBufferOffset:0];
-            stats.drawCalls++;
-            stats.trianglesDrawn += mesh->indexCount / 3;
-        }
+    [impl->currentEncoder setVertexBytes:&impl->cameraUniforms length:sizeof(CameraUniforms) atIndex:1];
+    [impl->currentEncoder setFragmentBytes:&impl->cameraUniforms length:sizeof(CameraUniforms) atIndex:1];
+    [impl->currentEncoder setFragmentBuffer:impl->lightBufferCurrent() offset:0 atIndex:4];
+    // What the prepass drew first, each pixel lit once; then what settles its own depth, behind it
+    if (prepass) {
+        issueOpaque(DepthBy::PREPASS, impl->litInstancedPipeline, impl->depthStateEqual);
+        issueTerrain(true);
     }
-
-    // Alpha-cut foliage: depth prepass + early-Z lit pass (kills leaf overdraw).
-    // Drawn here, after solids + terrain, so leaves occlude against them and the
-    // shaded background shows through alpha holes. Off -> drawn in issuePass above.
-    if (depthPrepassEnabled) issueFoliage();
+    issueOpaque(DepthBy::ITSELF, impl->opaqueInstancedPipeline, impl->depthStateOpaque);
+    if (impl->terrainPipeline) issueTerrain(false);
+    // The leaves the prepass left out, after all that so they hide behind it: their depth first, then each pixel's
+    // nearest leaf lit
+    if (depthFirst && impl->foliageDepthPipeline) {
+        issueOpaque(DepthBy::CUT_PASS, impl->foliageDepthPipeline, impl->depthStateOpaque, /*lit=*/false);
+        issueOpaque(DepthBy::CUT_PASS, impl->litInstancedPipeline, impl->depthStateEqual);
+    }
+    [impl->currentEncoder setCullMode:MTLCullModeBack];
 
     // Water, over the bed drawn above and under any glass. Both sides (a swimmer looks up at it); each body is one
     // mesh, so each is one plain draw. The vertex stage reads the sea's maps too, to lift its waves.
@@ -5122,6 +5501,7 @@ void MetalRenderer::endFrame() {
         [impl->currentEncoder setRenderPipelineState:impl->waterPipeline];
         [impl->currentEncoder setDepthStencilState:impl->depthStateWater];
         [impl->currentEncoder setCullMode:MTLCullModeNone];
+        [impl->currentEncoder setBlendColorRed:0.0f green:0.0f blue:0.0f alpha:WATER_REACTIVE];
         for (const auto& dc : impl->waterDrawCalls) {
             [impl->currentEncoder setVertexBytes:&dc.draw length:sizeof(DrawUniforms) atIndex:3];
             [impl->currentEncoder setVertexTexture:impl->textureOrWhite(dc.material.aoMap) atIndex:0];
@@ -5138,8 +5518,7 @@ void MetalRenderer::endFrame() {
               });
 
     issuePass(impl->transparentDrawCalls, impl->transparentPipeline,
-              impl->transparentInstancedPipeline, impl->depthStateTransparent,
-              /*skipFoliage=*/false);
+              impl->transparentInstancedPipeline, impl->depthStateTransparent);
 
     // Debug-gizmo overlays LAST (device: agent widgets weren't drawn over the
     // world): they pass depth without writing it, so they only stay visible if
@@ -5150,8 +5529,7 @@ void MetalRenderer::endFrame() {
                   return a.distanceToCamera > b.distanceToCamera;
               });
     issuePass(impl->overlayDrawCalls, impl->opaquePipeline,
-              impl->opaqueInstancedPipeline, impl->depthStateOverlay,
-              /*skipFoliage=*/false);
+              impl->opaqueInstancedPipeline, impl->depthStateOverlay);
 
     // Wireframe overlay (mode 2): re-draw opaque geometry as lines on top of the
     // shaded image. Non-instanced (issueSingleDraw uses model bytes, not the
@@ -5169,17 +5547,15 @@ void MetalRenderer::endFrame() {
         impl->cameraUniforms.wireColor.w = 0.0f;
     }
 
-    if (stats.instanceOverflow || stats.shadowOverflow || stats.foliageOverflow) {
-        // Loud, not fatal: shadow/foliage overflow DROPS geometry. Rate-limited
+    if (stats.instanceOverflow || stats.shadowOverflow) {
+        // Loud, not fatal: shadow overflow DROPS geometry. Rate-limited
         // so a sustained overflow doesn't flood the log.
         if (impl->frameCount - impl->lastOverflowWarnFrame >= 120) {
             impl->lastOverflowWarnFrame = impl->frameCount;
             NSLog(@"Instance capacity overflow (raise setInstanceCapacities): "
-                  @"general %u spilled to per-draw (cap %u), shadow %u DROPPED "
-                  @"(cap %u), foliage %u DROPPED (cap %u)",
+                  @"general %u spilled to per-draw (cap %u), shadow %u DROPPED (cap %u)",
                   stats.instanceOverflow, impl->maxInstances,
-                  stats.shadowOverflow, impl->shadowMaxInstances,
-                  stats.foliageOverflow, impl->foliageMaxInstances);
+                  stats.shadowOverflow, impl->shadowMaxInstances);
         }
     }
     stats.meshUploadsTotal = impl->meshUploadsTotal;
@@ -5267,103 +5643,19 @@ void MetalRenderer::endFrame() {
                   && impl->dofPipeline && impl->dofTexture
                   && debugView == 0;
 
-    // --- Post-processing compute passes (single encoder) ---
-    // Batching SSAO, SSR, and bloom into one compute encoder eliminates
-    // per-encoder CPU overhead (~15 encoder create/destroy → 1).
-    bool needsCompute = (impl->aoPipeline && impl->aoTexture && ssaoEnabled)
-                     || (impl->ssrPipeline && impl->ssrTexture
-                         && (ssrEnabled || debugView == 2))
-                     || (bloomEnabled && impl->bloomDownsamplePipeline
-                         && impl->bloomUpsamplePipeline && impl->bloomMips[0])
-                     || dofActive;
-
-    // When temporal AO runs, the resolved result lands in aoBlurTemp (so the
-    // current/history reads don't alias the output); the composite samples that
-    // instead of aoTexture, and we blit it into aoHistory for next frame.
-    bool aoResolvedInBlurTemp = false;
-
-    if (needsCompute) {
+    // --- Post-processing compute: what works at the size the scene was drawn (the reflections, then what the upscaler
+    // is given), the upscaler, and what works on its picture (bloom, focus) ---
+    // Run SSR when enabled, or whenever the SSR debug view is active so its
+    // per-pixel diagnostic (see ssrRayMarch) renders even with SSR toggled off.
+    const bool ssrDebug = (debugView == 2);
+    const bool ssrRuns = impl->ssrPipeline && impl->ssrTexture && (ssrEnabled || ssrDebug);
+    const MTLSize group = MTLSizeMake(8, 8, 1);
+    if (ssrRuns || scaled) {
         id<MTLComputeCommandEncoder> enc = [impl->currentCommandBuffer computeCommandEncoder];
-        MTLSize group = MTLSizeMake(8, 8, 1);
-
-        // --- SSAO (half resolution; see aoTexture allocation) ---
-        if (impl->aoPipeline && impl->aoTexture && ssaoEnabled) {
-            MTLSize aoGrid = MTLSizeMake(impl->aoTexture.width, impl->aoTexture.height, 1);
-
-            [enc setComputePipelineState:impl->aoPipeline];
-            [enc setTexture:impl->depthTexture atIndex:0];
-            [enc setTexture:impl->aoTexture atIndex:1];
-            [enc setTexture:impl->viewNormalTexture atIndex:2];   // real normals (no depth recon)
-            [enc setBytes:&impl->cameraUniforms length:sizeof(CameraUniforms) atIndex:0];
-            // Per-frame rotation by the golden angle: successive frames sample
-            // well-distributed directions the temporal resolve averages, so a low
-            // direction count reads banding-free once it converges (~10 frames).
-            float aoFrameRotation =
-                static_cast<float>(impl->frameCount & 1023u) * 2.39996323f;
-            SSAOUniforms aoP = {
-                ssaoParams.radius, ssaoParams.intensity, ssaoParams.bias,
-                ssaoParams.directions, ssaoParams.steps, aoFrameRotation,
-                SSAOParams::FADE_NEAR, SSAOParams::FADE_FAR
-            };
-            [enc setBytes:&aoP length:sizeof(aoP) atIndex:1];
-            [enc dispatchThreadgroups:threadgroupsCovering(aoGrid, group)
-                threadsPerThreadgroup:group];
-
-            if (impl->aoBlurHPipeline && impl->aoBlurVPipeline && impl->aoBlurTemp) {
-                [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
-                [enc setComputePipelineState:impl->aoBlurHPipeline];
-                [enc setTexture:impl->aoTexture atIndex:0];
-                [enc setTexture:impl->depthTexture atIndex:1];
-                [enc setTexture:impl->aoBlurTemp atIndex:2];
-                [enc setBytes:&impl->cameraUniforms length:sizeof(CameraUniforms) atIndex:0];
-                [enc dispatchThreadgroups:threadgroupsCovering(aoGrid, group)
-                    threadsPerThreadgroup:group];
-
-                [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
-                [enc setComputePipelineState:impl->aoBlurVPipeline];
-                [enc setTexture:impl->aoBlurTemp atIndex:0];
-                [enc setTexture:impl->depthTexture atIndex:1];
-                [enc setTexture:impl->aoTexture atIndex:2];
-                [enc setBytes:&impl->cameraUniforms length:sizeof(CameraUniforms) atIndex:0];
-                [enc dispatchThreadgroups:threadgroupsCovering(aoGrid, group)
-                    threadsPerThreadgroup:group];
-            }
-
-            // --- Temporal resolve: blend in reprojected history AO ---
-            // Stabilizes foliage flicker (G-buffer aliasing). Reads the current
-            // (blurred) AO from aoTexture + history from aoHistory, writes the
-            // resolved AO to aoBlurTemp.
-            if (impl->aoTemporalPipeline && impl->aoHistory && impl->aoBlurTemp) {
-                [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
-                [enc setComputePipelineState:impl->aoTemporalPipeline];
-                [enc setTexture:impl->aoTexture atIndex:0];      // current (blurred)
-                [enc setTexture:impl->depthTexture atIndex:1];
-                [enc setTexture:impl->aoHistory atIndex:2];      // last frame's resolved
-                [enc setTexture:impl->aoBlurTemp atIndex:3];     // resolved out
-                [enc setBytes:&impl->cameraUniforms length:sizeof(CameraUniforms) atIndex:0];
-                AOTemporalUniforms tP = {};
-                tP.prevViewProjection = impl->aoPrevViewProjection;
-                // Temporal history is single-view; with per-eye rendering the
-                // history would belong to the other eye. Disable blending (not
-                // the pass) until history goes per-view.
-                tP.alpha = (impl->aoHistoryValid && xrViewsToRender <= 1)
-                    ? ssaoParams.temporal : 0.0f;
-                [enc setBytes:&tP length:sizeof(tP) atIndex:1];
-                [enc dispatchThreadgroups:threadgroupsCovering(aoGrid, group)
-                    threadsPerThreadgroup:group];
-                aoResolvedInBlurTemp = true;
-                impl->aoHistoryValid = true;
-            }
-        }
 
         // --- SSR ---
-        // Run SSR when enabled, or whenever the SSR debug view is active so its
-        // per-pixel diagnostic (see ssrRayMarch) renders even with SSR toggled off.
-        bool ssrDebug = (debugView == 2);
-        if (impl->ssrPipeline && impl->ssrTexture && (ssrEnabled || ssrDebug)) {
-            int halfW = std::max(impl->framebufferWidth / 2, 1);
-            int halfH = std::max(impl->framebufferHeight / 2, 1);
-            MTLSize ssrGrid = MTLSizeMake(halfW, halfH, 1);
+        if (ssrRuns) {
+            MTLSize ssrGrid = MTLSizeMake(impl->ssrTexture.width, impl->ssrTexture.height, 1);
 
             [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
             [enc setComputePipelineState:impl->ssrPipeline];
@@ -5404,15 +5696,57 @@ void MetalRenderer::endFrame() {
             }
         }
 
-        // --- Bloom ---
-        if (bloomEnabled && impl->bloomDownsamplePipeline && impl->bloomUpsamplePipeline
-            && impl->bloomMips[0]) {
+        // --- What MetalFX is given (post_upscale.metal) ---
+        if (scaled) {
+            UpscaleInputUniforms up = {};
+            // (a point's place on last frame's picture from its place on this one; both with y running down, as the
+            //  shared shader text has it, where the matrices' runs up: turned over on the way in and the way out)
+            up.reproject = matrix_identity_float4x4;
+            if (impl->lastCameraValid) {
+                const Mat4 back = taaReprojection(impl->lastViewProjection, impl->steadyViewProjection);
+                for (int c = 0; c < 4; ++c)
+                    for (int r = 0; r < 4; ++r)
+                        up.reproject.columns[c][r] = static_cast<float>((r == 1) != (c == 1) ? -back.m[r][c] : back.m[r][c]);
+            }
+            up.jitter = {static_cast<float>(2.0 * jitterX / impl->framebufferWidth),
+                         static_cast<float>(2.0 * jitterY / impl->framebufferHeight)};
+            up.reactivePull = (taaGuards & 1) ? taaGuardPulls()[0] : 0.0f;
+            up.skyPull = (taaGuards & 2) ? taaGuardPulls()[1] : 0.0f;
+            up.ssrStrength = ssrRuns ? ssrParams.blendStrength : 0.0f;
             [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+            [enc setComputePipelineState:impl->upscaleInputsPipeline];
+            [enc setTexture:impl->sceneColorTexture atIndex:0];
+            [enc setTexture:impl->depthTexture atIndex:1];
+            [enc setTexture:impl->motionTexture atIndex:2];
+            [enc setTexture:impl->ssrTexture atIndex:3];
+            [enc setTexture:impl->upscaleColor atIndex:4];
+            [enc setTexture:impl->upscaleMotion atIndex:5];
+            [enc setTexture:impl->upscaleReactive atIndex:6];
+            [enc setBytes:&up length:sizeof(up) atIndex:0];
+            const MTLSize renderGrid = MTLSizeMake(impl->framebufferWidth, impl->framebufferHeight, 1);
+            [enc dispatchThreadgroups:threadgroupsCovering(renderGrid, group) threadsPerThreadgroup:group];
+        }
+        [enc endEncoding];
+    }
 
+    // The scene as everything after this takes it: MetalFX's, of the window's size, or as it was drawn
+    id<MTLTexture> postImage = impl->sceneColorTexture;
+    if (scaled) {
+        impl->encodeScaler(jitterX, jitterY);
+        postImage = impl->upscaledTexture;
+    }
+
+    const bool bloomRuns = bloomEnabled && impl->bloomDownsamplePipeline && impl->bloomUpsamplePipeline &&
+                           impl->bloomMips[0];
+    if (bloomRuns || dofActive) {
+        id<MTLComputeCommandEncoder> enc = [impl->currentCommandBuffer computeCommandEncoder];
+
+        // --- Bloom ---
+        if (bloomRuns) {
             // Downsample chain: scene → mip0 → mip1 → ... → mip[N-1]
             for (int m = 0; m < MetalRenderer::Impl::BLOOM_MIP_COUNT; m++) {
                 if (m > 0) [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
-                id<MTLTexture> src = (m == 0) ? impl->sceneColorTexture : impl->bloomMips[m - 1];
+                id<MTLTexture> src = (m == 0) ? postImage : impl->bloomMips[m - 1];
                 id<MTLTexture> dst = impl->bloomMips[m];
 
                 const float exposed = impl->lightUniforms.preExposure;   // (the bright pass, in the picture's units)
@@ -5467,7 +5801,7 @@ void MetalRenderer::endFrame() {
         if (dofActive) {
             [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
             [enc setComputePipelineState:impl->dofPipeline];
-            [enc setTexture:impl->sceneColorTexture atIndex:0];
+            [enc setTexture:postImage atIndex:0];
             [enc setTexture:impl->depthTexture atIndex:1];
             [enc setTexture:impl->dofTexture atIndex:2];
             [enc setBytes:&impl->cameraUniforms length:sizeof(CameraUniforms) atIndex:0];
@@ -5476,25 +5810,17 @@ void MetalRenderer::endFrame() {
                 static_cast<float>(lens.focalLength / 1000.0),    // mm → meters
                 static_cast<float>(lens.apertureDiameter()),
                 // Sensor-plane meters → pixels (sensorHeight is mm)
-                static_cast<float>(impl->framebufferHeight * 1000.0 / lens.sensorHeight),
+                static_cast<float>(impl->displayHeight * 1000.0 / lens.sensorHeight),
                 16.0f,   // max CoC radius in pixels — matches the 24-tap budget
                 {}
             };
             [enc setBytes:&dofP length:sizeof(dofP) atIndex:1];
-            MTLSize dofGrid = MTLSizeMake(impl->framebufferWidth,
-                                          impl->framebufferHeight, 1);
+            MTLSize dofGrid = MTLSizeMake(impl->displayWidth, impl->displayHeight, 1);
             [enc dispatchThreadgroups:threadgroupsCovering(dofGrid, group)
                 threadsPerThreadgroup:group];
         }
 
         [enc endEncoding];
-
-        // Save this frame's resolved AO as next frame's temporal history.
-        if (aoResolvedInBlurTemp && impl->aoHistory && xrViewsToRender <= 1) {
-            id<MTLBlitCommandEncoder> aoBlit = [impl->currentCommandBuffer blitCommandEncoder];
-            [aoBlit copyFromTexture:impl->aoBlurTemp toTexture:impl->aoHistory];
-            [aoBlit endEncoding];
-        }
     }
 
     // --- Composite pass: tone map HDR scene to LDR drawable ---
@@ -5537,13 +5863,9 @@ void MetalRenderer::endFrame() {
             renderCommandEncoderWithDescriptor:compositeDesc];
         if (haveXrTarget) [compEncoder setViewport:xrViewport];
         [compEncoder setRenderPipelineState:impl->compositePipeline];
-        [compEncoder setFragmentTexture:(dofActive ? impl->dofTexture
-                                                   : impl->sceneColorTexture)
-                                atIndex:0];
+        [compEncoder setFragmentTexture:(dofActive ? impl->dofTexture : postImage) atIndex:0];
         [compEncoder setFragmentTexture:impl->ssrTexture atIndex:1];
-        [compEncoder setFragmentTexture:(aoResolvedInBlurTemp ? impl->aoBlurTemp
-                                                              : impl->aoTexture)
-                                atIndex:2];
+        [compEncoder setFragmentTexture:sceneOcclusion atIndex:2];   // (for its debug view)
         [compEncoder setFragmentTexture:impl->depthTexture atIndex:3];
         [compEncoder setFragmentTexture:impl->viewNormalTexture atIndex:4];
         if (bloomEnabled && impl->bloomUpsampleMips[0]) {
@@ -5574,8 +5896,7 @@ void MetalRenderer::endFrame() {
                 lastAo = ao; lastSsr = sr; lastBloom = bl; lastProbes = pr;
             }
         }
-        compositeParams.ssaoEnabled = ssaoEnabled ? 1 : 0;
-        compositeParams.ssrEnabled = ssrEnabled ? 1 : 0;
+        compositeParams.ssrEnabled = ssrEnabled && !scaled ? 1 : 0;   // (upscaled: it is in the picture already)
         compositeParams.debugView = debugView;
         compositeParams.ssrBlendStrength = ssrParams.blendStrength;
         compositeParams.bloomEnabled = bloomEnabled ? 1 : 0;
@@ -5585,7 +5906,6 @@ void MetalRenderer::endFrame() {
         // composite passes sky pixels through from the scene target. That is the
         // one-sky rule; `envMode` here was the second, redundant sky path and is
         // gone with it.)
-        compositeParams.aoFloor = ssaoParams.aoFloor;
         compositeParams.tonemapOp = tonemapOperator;
         compositeParams.gradeContrast = gradeParams.contrast;
         compositeParams.gradeSaturation = gradeParams.saturation;
@@ -5620,8 +5940,8 @@ void MetalRenderer::endFrame() {
                 static_cast<float>(lens.distortionK2),
                 static_cast<float>(lens.chromaticAberration),
                 static_cast<float>(lens.vignette),
-                impl->framebufferHeight > 0
-                    ? static_cast<float>(impl->framebufferWidth) / impl->framebufferHeight
+                impl->displayHeight > 0
+                    ? static_cast<float>(impl->displayWidth) / impl->displayHeight
                     : 1.0f,
                 {}
             };
@@ -5696,6 +6016,11 @@ void MetalRenderer::endFrame() {
         }
     }
     }  // --- end per-view render loop ---
+
+    impl->lastCamera = impl->cameraUniforms;
+    impl->lastViewProjection = impl->steadyViewProjection;
+    impl->lastFrameState = impl->lastCameraState;
+    impl->lastCameraValid = true;
 
     // Headless frame capture — copy the composited drawable before present,
     // then write it out once the GPU finishes. Two arms, different timing:

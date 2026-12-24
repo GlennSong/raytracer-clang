@@ -2258,12 +2258,8 @@ bool VulkanRenderer::Impl::createSwapchain() {
     vkGetSwapchainImagesKHR(device, swapchain, &imageCount, swapchainImages.data());
     swapchainFormat = chosen.format;
     swapchainExtent = extent;
-    // (ADR-0664: FSR 2's ratios -- quality 1.5, balanced 1.7, performance 2 -- the plan's 67 / 58 / 50 %; ADR-0665:
-    //  DLSS's quality, balanced and performance at the same shares, DLAA at the window's size)
-    static const float kRenderShare[8] = {1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f};
-    const float share = kRenderShare[std::clamp(upscaleMode, 0, 7)];
-    renderExtent = {std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(extent.width) * share))),
-                    std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(extent.height) * share)))};
+    renderExtent = {static_cast<uint32_t>(upscaleRenderSide(static_cast<int>(extent.width), upscaleMode)),
+                    static_cast<uint32_t>(upscaleRenderSide(static_cast<int>(extent.height), upscaleMode))};
     return true;
 }
 
@@ -4285,19 +4281,6 @@ void VulkanRenderer::Impl::recordSsr(VkCommandBuffer cmd) {
 // The resolve's push: x the new frame's weight in the blend, y 1 when the history is valid, z 1 to mix the screen-space
 // reflection in first (as the composite would), w the history's rescale (this frame's pre-exposure over last frame's)
 struct TaaPush { float p[8]; };   // (taa.frag's p and q)
-
-// THE GUARDS' PULLS (ADR-0663): how far the reactive mask, the open sky and disocclusion pull a pixel toward the new
-// frame -- one table for the resolve and for FSR 2's reactive input (ADR-0664). RT_TAA_REACTIVE / _SKY / _DISOCC tune.
-static const std::array<float, 3>& taaGuardPulls() {
-    static const std::array<float, 3> pulls = [] {
-        auto envPull = [](const char* name, float dflt) {
-            const char* e = std::getenv(name);
-            return e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 1.0f) : dflt;
-        };
-        return std::array<float, 3>{envPull("RT_TAA_REACTIVE", 0.6f), envPull("RT_TAA_SKY", 0.5f), envPull("RT_TAA_DISOCC", 0.8f)};
-    }();
-    return pulls;
-}
 
 void VulkanRenderer::Impl::destroyTaaTargets() {
     for (int h = 0; h < 2; ++h) {
@@ -9205,8 +9188,7 @@ static VkDescriptorType fsrInputsBindingType(uint32_t binding) {
 // relief: g.taaJitter.w). RT_FSR_LODBIAS sets another bias for the A/B.
 float VulkanRenderer::Impl::upscaleLodBias() const {
     if (upscaleMode == 0) return 0.0f;
-    if (const char* e = std::getenv("RT_FSR_LODBIAS")) return static_cast<float>(std::atof(e));
-    return static_cast<float>(std::log2(static_cast<double>(renderExtent.width) / std::max(1u, swapchainExtent.width)) - 1.0);
+    return upscaleMipBias(static_cast<int>(renderExtent.width), static_cast<int>(swapchainExtent.width));
 }
 
 // THE UPSCALER (ADR-0664): the screen's textures' sampler with the render size's LOD bias, and -- upscaling -- FSR 2's or
@@ -13449,11 +13431,8 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     }
 #endif
     if (impl->dlssFrame) {   // (DLSS: a Halton sequence as long as FSR 2's rule, 8 x (display / render)^2, ADR-0665)
-        const double ratio = static_cast<double>(impl->swapchainExtent.width) / std::max(1u, impl->renderExtent.width);
-        const uint64_t phases = static_cast<uint64_t>(std::max(8.0, std::ceil(8.0 * ratio * ratio)));
-        const uint32_t i = static_cast<uint32_t>(impl->dlssPhase % phases) + 1u;
-        jx = haltonRadicalInverse(i, 2) - 0.5;
-        jy = haltonRadicalInverse(i, 3) - 0.5;
+        upscaleJitterPixels(impl->dlssPhase, static_cast<int>(impl->renderExtent.width),
+                            static_cast<int>(impl->swapchainExtent.width), jx, jy);
         impl->fsrJitterPx[0] = static_cast<float>(jx);
         impl->fsrJitterPx[1] = static_cast<float>(jy);
     }

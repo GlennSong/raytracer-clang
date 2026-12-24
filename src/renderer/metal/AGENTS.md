@@ -46,32 +46,36 @@ the whole graph in one command buffer:
    depth-only into `shadowMap` (Depth32Float 2D array, 2048²×4). Conservative
    sphere cull per cascade; `shadowInstancedPipeline` + `terrainShadowPipeline`,
    and `shadowCutPipeline` (the only one with a fragment stage) for leaf cards.
-3. **Main color pass** — single encoder, MRT into `sceneColorTexture`
-   (RGBA16Float HDR) + `viewNormalTexture` (RGBA8Unorm, for SSR/SSAO), depth
-   `depthTexture` (**reverse-Z**, clear 0, test Greater). Sub-stages in order:
-   skybox → opaque (sorted, then mesh-batched/instanced) → terrain (CDLOD morph)
-   → foliage (depth prepass then early-Z lit, if `depthPrepassEnabled`) →
-   transparent (back-to-front) → wireframe overlay.
-4. **Post compute** — one compute encoder: SSAO (GTAO → bilateral blur →
-   temporal reproject) → SSR (ray-march → bilateral blur) → bloom (downsample
-   pyramid → upsample) → DOF. All half-res RGBA16Float/R16Float targets.
-5. **Composite** (`fragmentComposite`) → drawable (BGRA8Unorm): tone map
-   (ACES/AgX) + grade, apply AO/SSR/bloom, draw sky for far-plane pixels, debug
+3. **Depth prepass** (`drawPrepass`) — the opaque batches and terrain nodes within 350 m: depth, `viewNormalTexture` and
+   `motionTexture` (RG16Float, how far each pixel moved since last frame). Then **ambient occlusion**
+   (`drawAmbientOcclusion`: GTAO → blur → temporal), which the lit pass reads at texture 18.
+4. **Main color pass** — single encoder, MRT into `sceneColorTexture`
+   (RGBA16Float HDR) + `viewNormalTexture` (RGBA8Unorm, for SSR), depth
+   `depthTexture` (**reverse-Z**, far 0, test Greater), kept from the prepass. Sub-stages in order: skybox → what the
+   prepass drew (depth Equal, no write) → the rest of the opaque batches and terrain → the holed ones left over (grass,
+   far leaves: depth, then lit where Equal) → water → transparent (back-to-front) → overlays → wireframe.
+5. **Post compute at the drawn size** — SSR (ray-march → bilateral blur), then `upscaleInputs`.
+6. **MetalFX** (`encodeScaler`) → `upscaledTexture`, the window's size. Skipped in debug views and wireframe, and where
+   the GPU has none; `postImage` is then `sceneColorTexture`.
+7. **Post compute at the window's size** — bloom (downsample pyramid → upsample) → DOF, both of `postImage`.
+8. **Composite** (`fragmentComposite`) → drawable (BGRA8Unorm): tone map
+   (ACES/AgX) + grade, apply SSR (unless MetalFX already had it) and bloom, draw sky for far-plane pixels, debug
    views.
-6. **Lens warp** (`fragmentLensWarp`) → drawable, if lens effects active: Brown
+9. **Lens warp** (`fragmentLensWarp`) → drawable, if lens effects active: Brown
    distortion + chromatic aberration + vignette over `postLDRTexture`.
-7. **ImGui** render (if `RT_ENABLE_IMGUI`), then `presentDrawable` + `commit`.
+10. **ImGui** render (if `RT_ENABLE_IMGUI`), then `presentDrawable` + `commit`.
 
 ## Pipelines (built in `initialize`)
 
 Geometry (render): `opaquePipeline`, `terrainPipeline`, `transparentPipeline`,
 `opaqueInstancedPipeline`, `transparentInstancedPipeline`, `foliageDepthPipeline`
-(no color), `foliageLitPipeline` (early-Z), `skyboxPipeline`,
+(no color), `prepassSolidPipeline`/`prepassCutPipeline`/`prepassTerrainPipeline`, `litInstancedPipeline`/
+`litTerrainPipeline` (over a depth already there: early-Z, Equal), `skyboxPipeline`,
 `equirectBakePipeline`, `compositePipeline`, `lensWarpPipeline`, `shadowPipeline`,
 `shadowInstancedPipeline`, `shadowCutPipeline`, `terrainShadowPipeline`.
 Compute: `irradiancePipeline`, `brdfLUTPipeline`, `prefilterPipeline`,
 `ssrPipeline`+`ssrBlurH/V`, `aoPipeline`+`aoBlurH/V`+`aoTemporalPipeline`,
-`bloomDownsamplePipeline`+`bloomUpsamplePipeline`, `dofPipeline`.
+`upscaleInputsPipeline`, `bloomDownsamplePipeline`+`bloomUpsamplePipeline`, `dofPipeline`.
 
 ## Resources & handles
 
@@ -84,9 +88,12 @@ Compute: `irradiancePipeline`, `brdfLUTPipeline`, `prefilterPipeline`,
   (equirect → 1024² cube) → `bakeEnvironmentIBL` (prefiltered 128²×5 mips +
   irradiance 32²). `brdfLUT` (256² RG16Float) is computed once at init.
 - **Instancing** uses 3-deep ring buffers (`instanceBuffers`,
-  `shadowInstanceBuffers`, `foliageInstanceBuffers`) indexed by `frameIndex`.
-  Caps: 4096 opaque / 16384 shadow / 8192 foliage; overflow falls back to
-  single-draw.
+  `shadowInstanceBuffers`, `lastModelBuffers`) indexed by `frameIndex`.
+  `layOutOpaque` writes the opaque instances ONCE a frame, at the ring's start; the prepass and the lit pass draw the
+  same `opaqueBatches`, and glass and overlays follow in the ring. The first ring grows to the frame; a shadow
+  overflow drops casters and says so.
+- **Two sizes.** `framebufferWidth/Height` is what the scene is drawn at, `displayWidth/Height` the window's. They differ
+  only while MetalFX enlarges. A pass that reads depth or normals beside `postImage` goes by uv, not by pixel.
 
 ## Uniform binding map (the GPU data flow)
 
@@ -107,8 +114,13 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   is GreaterEqual because the far sea is held on the far plane, where the cleared depth is also 0. The sea's three maps
   sit in the material's occlusion, metallic-roughness and emissive slots; the vertex stage reads them as well (vertex
   textures 0 to 2) to lift the waves. `DrawUniforms::sea*` say where they lie. Reflection probes do not draw water.
-- **Six Vulkan files are Metal's too:** `surfaces.glsl`, `sea_waves.glsl`, `sea_caps.glsl`, `atmosphere_common.glsl`,
-  `sky_common.glsl` and `clouds_march.glsl` are in the module list as they are, after `glsl_shared.metal`. Do not copy a
+- **The jitter** (`jitterCamera`, at the top of `endFrame`) is in `CameraUniforms::viewProjection`, `projection` and
+  their inverses, and nowhere else. Whatever compares two frames, or must not swim (shadows, clouds, the occlusion's
+  history), uses `viewProjectionNoJitter` or the `steady*` matrices.
+- **The scene's alpha is MetalFX's reactive mask:** 1 is "trust the history", less is glass, water or a sprite over it.
+  A new blended pipeline must blend alpha as `transparentPipeline` does (source Zero, destination OneMinusSourceAlpha).
+- **Eight Vulkan files are Metal's too:** `surfaces.glsl`, `sea_waves.glsl`, `sea_caps.glsl`, `atmosphere_common.glsl`,
+  `sky_common.glsl`, `clouds_march.glsl`, `occlusion_common.glsl` and `taa_common.glsl` are in the module list as they are, after `glsl_shared.metal`. Do not copy a
   function out of them; the CPU's swimmer reads the sea's text as well.
 - **The clouds** (`Impl::drawClouds`): `clouds_open.metal` opens a struct, `clouds_march.glsl` fills it and the first line
   of `clouds.metal` closes it, so the three stay together and in that order. Their numbers come from
@@ -180,10 +192,12 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `impostor_views.metal` | A far tree from its baked views: `impostorCard`, `impostorSample`, `impostorCut`, `impostorSelfShadow`. Before `lighting_surface` |
 | `glass.metal` | `glassPane` (the filter), `glassReflectance`, and what the viewer's own windows mirror: `inViewerBox`, `roomRadiance`, `ceilingPanels`. After `lighting_brdf` |
 | `lighting_surface.metal` | `SurfaceMaterial`/`SurfaceGeometry`, `shadeSurface` — the shared body both fragment entry points call. Needs `surfaces.metal` |
-| `lighting_entry.metal` | `vertexMain`/`terrainVertexMain`/`vertexWater`/`vertexMainInstanced`; `fragmentMain`(+`Instanced`); foliage depth/lit variants |
+| `lighting_entry.metal` | `vertexMain`/`terrainVertexMain`/`vertexWater`/`vertexMainInstanced`; `fragmentMain`(+`Instanced`), and their `Prepassed` twins, which test depth before they shade |
+| `lighting_prepass.metal` | `prepassVertexTerrain`/`prepassVertexInstanced`, `fragmentPrepass`(+`Cut`), `fragmentFoliageDepthInstanced`. Their positions come from the lit stages' own bodies, so Equal is exact |
 | `post_common.metal` | `ssrViewPos` (unproject), `linearizeReverseZ`, `bilateralDepthWeight`. Shared by SSR, AO **and** composite — must precede all three |
 | `post_ssr.metal` | `ssrRayMarch`, `ssrBlurH`/`ssrBlurV` |
 | `post_ao.metal` | `aoCoordToGBuffer`, `gtaoCompute`, `aoBlurH`/`aoBlurV`, `aoTemporal` |
+| `post_upscale.metal` | `upscaleInputs`: the colour, motion and reactive mask MetalFX is given |
 | `post_bloom.metal` | `bloomDownsample`, `bloomUpsample` |
 | `post_composite.metal` | `applyGrade`, `tonemapACES`/`tonemapAgX`, `vertexComposite`/`fragmentComposite` |
 | `post_lens.metal` | `dofCocRadius`, `dofGather`, `fragmentLensWarp` |

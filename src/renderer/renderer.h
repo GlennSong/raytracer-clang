@@ -1454,16 +1454,17 @@ public:
     // draws those things depth-Equal with no write, so each pixel is shaded once
     // (alpha-cut foliage's overdraw included), and the ambient occlusion is
     // computed from it before the lighting, which applies it to indirect light
-    // only. Vulkan: the near opaque scene (within the AO's reach) and the terrain;
-    // off = no prepass and no ambient occlusion. Metal: foliage only (its seed;
-    // the rest is owed). RT_NO_PREPASS=1 turns it off for an A/B.
+    // only. Vulkan and Metal: the near opaque scene (within the AO's reach) and the
+    // terrain; off = no prepass and no ambient occlusion. WebGPU has none.
+    // RT_NO_PREPASS=1 turns it off for an A/B.
     bool depthPrepassEnabled = true;
 
     // TEMPORAL ANTI-ALIASING (ADR-0661). The camera is shifted by a fraction of
     // a pixel each frame and each frame is blended into the ones before it (the
     // history), clamped to what the new frame shows round each pixel, so edges
-    // are smooth and thin things stop shimmering. Vulkan only (Metal and WebGPU:
-    // ignored). Off for the debug views and the wireframe. RT_TAA=0 turns it
+    // are smooth and thin things stop shimmering. Vulkan by its own resolve, Metal
+    // by Apple's MetalFX where the GPU has it (WebGPU: ignored). Off for the
+    // debug views and the wireframe. RT_TAA=0 turns it
     // off for good (the A/B); `overlay taa on|off` and the Debug window's
     // checkbox switch it live.
     bool temporalAAEnabled = true;
@@ -1481,7 +1482,8 @@ public:
     // 3 performance (50 %); DLSS (NVIDIA's, RTX GPUs, a build with the fetched SDK): 4 dlss-quality, 5 dlss-balanced,
     // 6 dlss-performance at the same shares, 7 dlaa (DLSS's anti-aliasing at 100 %). `upscale <name>` live;
     // RT_UPSCALE=<name> at start. Where DLSS cannot run its presets fall back to FSR 2 at the same size (DLAA to
-    // native); a backend without an upscaler stays native. This field keeps what was asked for.
+    // native). On Metal every preset is Apple's MetalFX, at the same shares; a backend or a GPU without an upscaler
+    // stays native. This field keeps what was asked for.
     int upscaleMode = 0;
     static int upscaleModeFromName(const std::string& name) {   // (a name or 0-7; -1: neither)
         static const char* const names[8] = {"native", "quality", "balanced", "performance",
@@ -1609,13 +1611,13 @@ public:
     // radius is how far (m) a surface looks for what hides its sky, intensity the
     // share of the computed occlusion applied (1 = all), directions the slices
     // round each pixel, steps the samples along each side of a slice; bias and
-    // temporal are Metal's only. aoFloor is the Metal and WebGPU interim (their
-    // composite still multiplies the whole frame by the AO); Vulkan has no floor.
+    // temporal are Metal's only. aoFloor is the WebGPU interim (its composite
+    // still multiplies the whole frame by the AO); Vulkan and Metal have no floor.
     struct SSAOParams {
         float radius    = 1.5f;
         float intensity = 0.8f;
         float bias      = 0.05f;
-        float aoFloor   = 0.15f;   // (Metal, WebGPU) darkest the composite AO multiply can go
+        float aoFloor   = 0.15f;   // (WebGPU) darkest the composite AO multiply can go
         int directions  = 4;       // angular samples -> less banding (live-tunable)
         int steps       = 5;       // radial samples -> smoother (live-tunable)
         float temporal  = 0.9f;    // history blend weight: higher = steadier but

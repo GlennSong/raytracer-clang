@@ -1,5 +1,7 @@
 // --- Vertex/fragment entry points ---
 
+// The ground's and the instances' vertex stages are plain functions with an entry point each for the lit pass and for the
+// depth prepass (lighting_prepass.metal): one body, so the two passes put every point at exactly the same depth.
 vertex VertexOut vertexMain(
     const device Vertex* vertices [[buffer(0)]],
     constant CameraUniforms& camera [[buffer(1)]],
@@ -23,12 +25,8 @@ vertex VertexOut vertexMain(
 // grid's normal (ADR-0204). Morph by camera distance so a node has already matched
 // the coarser silhouette by the time its parent takes over (no pop, no crack). The
 // output is the same VertexOut as vertexMain, so it feeds the shared lit fragment.
-vertex VertexOut terrainVertexMain(
-    const device Vertex* vertices [[buffer(0)]],
-    constant CameraUniforms& camera [[buffer(1)]],
-    constant TerrainUniforms& terrain [[buffer(2)]],
-    uint vid [[vertex_id]]
-) {
+VertexOut terrainVertex(const device Vertex* vertices, constant CameraUniforms& camera, constant TerrainUniforms& terrain,
+                        uint vid) {
     float3 pos = float3(vertices[vid].position);
     float3 morphTarget = float3(vertices[vid].tangent);
     float dist = distance(camera.cameraPosition, pos);
@@ -47,6 +45,15 @@ vertex VertexOut terrainVertexMain(
     out.vertexColor = vertices[vid].color;
     out.origin = float3(0.0);
     return out;
+}
+
+vertex VertexOut terrainVertexMain(
+    const device Vertex* vertices [[buffer(0)]],
+    constant CameraUniforms& camera [[buffer(1)]],
+    constant TerrainUniforms& terrain [[buffer(2)]],
+    uint vid [[vertex_id]]
+) {
+    return terrainVertex(vertices, camera, terrain, vid);
 }
 
 // WATER: the sea, a pool, a river, a lake. Its tangent goes on as it is (a river's is the way it flows, and may be
@@ -119,15 +126,8 @@ float2 windSway(float3 w, float baseY, bool grass, constant CameraUniforms& came
 }
 
 // The instanced stage. Its grass, wind, signal and lamp rules follow shaders/vulkan/mesh.vert at 3a19d8b.
-vertex FragmentData vertexMainInstanced(
-    const device Vertex* vertices [[buffer(0)]],
-    constant CameraUniforms& camera [[buffer(1)]],
-    const device GPUInstanceData* instances [[buffer(2)]],
-    constant DrawUniforms& draw [[buffer(3)]],
-    uint vid [[vertex_id]],
-    uint iid [[instance_id]]
-) {
-    GPUInstanceData inst = instances[iid];
+FragmentData instancedVertex(const device Vertex* vertices, constant CameraUniforms& camera, GPUInstanceData inst,
+                             constant DrawUniforms& draw, uint vid) {
     FragmentData out;
     const float3 local = float3(vertices[vid].position);
     const float3 origin = inst.model[3].xyz;
@@ -248,198 +248,107 @@ vertex FragmentData vertexMainInstanced(
     return out;
 }
 
-fragment GBufferOut fragmentMain(
-    VertexOut in [[stage_in]],
+vertex FragmentData vertexMainInstanced(
+    const device Vertex* vertices [[buffer(0)]],
     constant CameraUniforms& camera [[buffer(1)]],
-    constant MaterialUniforms& material [[buffer(3)]],
-    device const LightUniforms& lightData [[buffer(4)]],
-    constant ShadowUniforms& shadowData [[buffer(5)]],
-    constant ProbeUniforms& probeParams [[buffer(6)]],
-    device const GPUReflectionProbe* probes [[buffer(7)]],
-    constant EnvUniforms& env [[buffer(8)]],
-    constant DrawUniforms& draw [[buffer(9)]],
-    depth2d_array<float> shadowMap [[texture(0)]],
-    texturecube_array<float> cubemapArray [[texture(1)]],
-    texture2d<float> brdfLUT [[texture(2)]],
-    texture2d<float> albedoMap [[texture(3)]],
-    texture2d<float> metalRoughMap [[texture(4)]],
-    texture2d<float> normalMap [[texture(5)]],
-    texture2d<float> aoMap [[texture(6)]],
-    texture2d<float> emissiveMap [[texture(7)]],
-    texturecube<float> prefilteredEnv [[texture(8)]],
-    texturecube<float> irradianceEnv [[texture(9)]],
-    texture3d<float> airLight [[texture(15)]],
-    texture3d<float> airThrough [[texture(16)]],
-    texture2d<float> cloudMap [[texture(17)]],
-    constant GroundUniforms& ground [[buffer(10)]],
-    texture2d<float> groundNormalMap [[texture(12)]],
-    texture2d<float> groundCoverMap [[texture(13)]],
-    texture2d<float> groundMacroMap [[texture(14)]],
-    sampler shadowSampler [[sampler(0)]],
-    sampler envSampler [[sampler(1)]],
-    sampler texSampler [[sampler(2)]]
+    const device GPUInstanceData* instances [[buffer(2)]],
+    constant DrawUniforms& draw [[buffer(3)]],
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]]
 ) {
-    // Wireframe pass: lines bypass shading and draw the flat override colour.
-    if (camera.wireColor.w > 0.5) {
-        GBufferOut wf; wf.color = float4(camera.wireColor.rgb, 1.0);
-        wf.viewNormal = float4(0.0, 0.0, 1.0, 0.0); return wf;
-    }
-    SurfaceGeometry geom = {in.worldPosition, in.worldNormal,
-                            in.worldTangent, in.texcoord, in.vertexColor,
-                            in.position.xy, float2(0.0), in.origin};
+    return instancedVertex(vertices, camera, instances[iid], draw, vid);
+}
+
+// What every lit fragment stage is bound, whatever it draws, and the same handed on to shadeSurface.
+#define LIT_BINDINGS                                      \
+    constant CameraUniforms& camera [[buffer(1)]],        \
+    device const LightUniforms& lightData [[buffer(4)]],  \
+    constant ShadowUniforms& shadowData [[buffer(5)]],    \
+    constant ProbeUniforms& probeParams [[buffer(6)]],    \
+    device const GPUReflectionProbe* probes [[buffer(7)]],\
+    constant EnvUniforms& env [[buffer(8)]],              \
+    constant DrawUniforms& draw [[buffer(9)]],            \
+    constant GroundUniforms& ground [[buffer(10)]],       \
+    depth2d_array<float> shadowMap [[texture(0)]],        \
+    texturecube_array<float> cubemapArray [[texture(1)]], \
+    texture2d<float> brdfLUT [[texture(2)]],              \
+    texture2d<float> albedoMap [[texture(3)]],            \
+    texture2d<float> metalRoughMap [[texture(4)]],        \
+    texture2d<float> normalMap [[texture(5)]],            \
+    texture2d<float> aoMap [[texture(6)]],                \
+    texture2d<float> emissiveMap [[texture(7)]],          \
+    texturecube<float> prefilteredEnv [[texture(8)]],     \
+    texturecube<float> irradianceEnv [[texture(9)]],      \
+    texture2d<float> groundNormalMap [[texture(12)]],     \
+    texture2d<float> groundCoverMap [[texture(13)]],      \
+    texture2d<float> groundMacroMap [[texture(14)]],      \
+    texture3d<float> airLight [[texture(15)]],            \
+    texture3d<float> airThrough [[texture(16)]],          \
+    texture2d<float> cloudMap [[texture(17)]],            \
+    texture2d<float> occlusionMap [[texture(18)]],        \
+    sampler shadowSampler [[sampler(0)]],                 \
+    sampler envSampler [[sampler(1)]],                    \
+    sampler texSampler [[sampler(2)]]
+#define LIT_ARGUMENTS                                                                                            \
+    draw, camera, lightData, shadowData, probeParams, probes, env, ground, groundNormalMap, groundCoverMap,      \
+    groundMacroMap, shadowMap, cubemapArray, brdfLUT, albedoMap, metalRoughMap, normalMap, aoMap, emissiveMap,   \
+    prefilteredEnv, irradianceEnv, airLight, airThrough, cloudMap, occlusionMap, shadowSampler, envSampler, texSampler
+
+// Wireframe lines bypass shading and draw the flat override colour.
+GBufferOut wireLine(constant CameraUniforms& camera) {
+    GBufferOut wf;
+    wf.color = float4(camera.wireColor.rgb, 1.0);
+    wf.viewNormal = float4(0.0, 0.0, 1.0, 0.0);
+    return wf;
+}
+
+SurfaceGeometry geometryOf(VertexOut in) {
+    return SurfaceGeometry{in.worldPosition, in.worldNormal, in.worldTangent, in.texcoord, in.vertexColor,
+                           in.position.xy, float2(0.0), in.origin};
+}
+SurfaceMaterial materialOf(VertexOut in, constant MaterialUniforms& material) {
     // Per-vertex tint (default white) modulates the material albedo — this is
     // the procedural coloration channel (e.g. terrain grass/rock by height/slope).
     // (a river's vertex colour is its speed, fade and depth, not a tint)
     const bool untinted = (material.flags & MaterialFlag_EmissiveVertexTint) != 0u ||
                           ((material.flags >> 8) & 0xFFu) == RT_SURFACE_RIVER;
-    SurfaceMaterial mat = {untinted ? material.albedo : material.albedo * in.vertexColor, material.metallic,
-                           material.roughness, material.opacity,
-                           material.flags, material.emission,
+    return SurfaceMaterial{untinted ? material.albedo : material.albedo * in.vertexColor, material.metallic,
+                           material.roughness, material.opacity, material.flags, material.emission,
                            material.textureFlags};
-    return shadeSurface(geom, mat, draw, camera, lightData, shadowData,
-                        probeParams, probes, env,
-                        ground, groundNormalMap, groundCoverMap, groundMacroMap,
-                        shadowMap, cubemapArray, brdfLUT,
-                        albedoMap, metalRoughMap, normalMap, aoMap,
-                        emissiveMap, prefilteredEnv, irradianceEnv,
-                        airLight, airThrough, cloudMap,
-                        shadowSampler, envSampler, texSampler);
 }
-
-fragment GBufferOut fragmentMainInstanced(
-    FragmentData in [[stage_in]],
-    constant GroundUniforms& ground [[buffer(10)]],
-    texture2d<float> groundNormalMap [[texture(12)]],
-    texture2d<float> groundCoverMap [[texture(13)]],
-    texture2d<float> groundMacroMap [[texture(14)]],
-    constant CameraUniforms& camera [[buffer(1)]],
-    device const LightUniforms& lightData [[buffer(4)]],
-    constant ShadowUniforms& shadowData [[buffer(5)]],
-    constant ProbeUniforms& probeParams [[buffer(6)]],
-    device const GPUReflectionProbe* probes [[buffer(7)]],
-    constant EnvUniforms& env [[buffer(8)]],
-    constant DrawUniforms& draw [[buffer(9)]],
-    depth2d_array<float> shadowMap [[texture(0)]],
-    texturecube_array<float> cubemapArray [[texture(1)]],
-    texture2d<float> brdfLUT [[texture(2)]],
-    texture2d<float> albedoMap [[texture(3)]],
-    texture2d<float> metalRoughMap [[texture(4)]],
-    texture2d<float> normalMap [[texture(5)]],
-    texture2d<float> aoMap [[texture(6)]],
-    texture2d<float> emissiveMap [[texture(7)]],
-    texturecube<float> prefilteredEnv [[texture(8)]],
-    texturecube<float> irradianceEnv [[texture(9)]],
-    texture3d<float> airLight [[texture(15)]],
-    texture3d<float> airThrough [[texture(16)]],
-    texture2d<float> cloudMap [[texture(17)]],
-    sampler shadowSampler [[sampler(0)]],
-    sampler envSampler [[sampler(1)]],
-    sampler texSampler [[sampler(2)]]
-) {
-    if (camera.wireColor.w > 0.5) {                 // wireframe lines: flat colour
-        GBufferOut wf; wf.color = float4(camera.wireColor.rgb, 1.0);
-        wf.viewNormal = float4(0.0, 0.0, 1.0, 0.0); return wf;
-    }
-    SurfaceGeometry geom = {in.worldPosition, in.worldNormal,
-                            in.worldTangent, in.texcoord, in.vertexColor,
-                            in.position.xy, in.groundXZ, in.origin};
-    SurfaceMaterial mat = {((in.flags & MaterialFlag_EmissiveVertexTint) ? in.albedo : in.albedo * in.vertexColor), in.metallic, in.roughness,
+SurfaceGeometry geometryOf(FragmentData in) {
+    return SurfaceGeometry{in.worldPosition, in.worldNormal, in.worldTangent, in.texcoord, in.vertexColor,
+                           in.position.xy, in.groundXZ, in.origin};
+}
+SurfaceMaterial materialOf(FragmentData in) {
+    const bool untinted = (in.flags & MaterialFlag_EmissiveVertexTint) != 0u;
+    return SurfaceMaterial{untinted ? in.albedo : in.albedo * in.vertexColor, in.metallic, in.roughness,
                            in.opacity, in.flags, in.emission, in.textureFlags};
-    return shadeSurface(geom, mat, draw, camera, lightData, shadowData,
-                        probeParams, probes, env,
-                        ground, groundNormalMap, groundCoverMap, groundMacroMap,
-                        shadowMap, cubemapArray, brdfLUT,
-                        albedoMap, metalRoughMap, normalMap, aoMap,
-                        emissiveMap, prefilteredEnv, irradianceEnv,
-                        airLight, airThrough, cloudMap,
-                        shadowSampler, envSampler, texSampler);
 }
 
-// --- Foliage depth prepass (perf) ---
-// Alpha-cut foliage is shaded by fragmentMainInstanced, which calls
-// discard_fragment() — that forces LATE depth testing, so every overlapping leaf
-// card close-up runs the full lit shader (severe overdraw). Splitting foliage
-// into a depth prepass + an early-depth-tested lit pass shades each pixel once.
-//
-// Prepass: depth-only (returns void), does only the leaf alpha cut so silhouette
-// holes don't write depth. Reuses vertexMainInstanced, so the depth it writes
-// matches the lit pass bit-for-bit (same wind sway) and the Equal test is exact.
-fragment void fragmentFoliageDepthInstanced(
-    FragmentData in [[stage_in]],
-    constant CameraUniforms& camera [[buffer(1)]],
-    constant DrawUniforms& draw [[buffer(9)]],
-    texture2d<float> albedoMap [[texture(3)]],
-    texture2d<float> normalMap [[texture(5)]],
-    sampler texSampler [[sampler(2)]]
-) {
-    // (the same cuts as the lit pass, by the same functions: a pixel cut in one and not the other is a hole)
-    const float3 posDx = dfdx(in.worldPosition), posDy = dfdy(in.worldPosition);
-    const float3 faceN = cross(posDx, posDy);
-    if (in.flags & MaterialFlag_ImpostorViews) {
-        const ImpostorCard card = impostorCard(in.origin, in.worldTangent, in.texcoord, in.groundXZ);
-        if (impostorCut(impostorSample(card, albedoMap, normalMap, texSampler, in.worldPosition, posDx, posDy,
-                                       camera.cameraPosition, false)) < 0.5) discard_fragment();
-    } else if ((in.textureFlags & 1u) && (in.flags & MaterialFlag_AlphaTest)) {
-        const float a = albedoMap.sample(texSampler, in.texcoord).a;
-        const float mip = albedoMap.calculate_clamped_lod(texSampler, in.texcoord);
-        if (leafCut(a, mip, in.flags, in.textureFlags, in.worldNormal, faceN,
-                    camera.cameraPosition - in.worldPosition) < 0.5) discard_fragment();
-    }
-    if (outsideLodBand(in.flags, draw.lodBand, distance(in.worldPosition, camera.cameraPosition), in.position.xy))
-        discard_fragment();
+fragment GBufferOut fragmentMain(VertexOut in [[stage_in]], constant MaterialUniforms& material [[buffer(3)]],
+                                 LIT_BINDINGS) {
+    if (camera.wireColor.w > 0.5) return wireLine(camera);
+    return shadeSurface(geometryOf(in), materialOf(in, material), LIT_ARGUMENTS);
 }
 
-// Lit pass: identical to fragmentMainInstanced, but [[early_fragment_tests]] runs
-// the Equal depth test (against the prepass) BEFORE this expensive shader, so
-// occluded leaves are rejected unshaded. Depth write is off in this pass, so the
-// early test is safe despite the alpha-cut discard inside shadeSurface (the
-// front-most leaf that won the prepass always passes its own alpha test).
+fragment GBufferOut fragmentMainInstanced(FragmentData in [[stage_in]], LIT_BINDINGS) {
+    if (camera.wireColor.w > 0.5) return wireLine(camera);
+    return shadeSurface(geometryOf(in), materialOf(in), LIT_ARGUMENTS);
+}
+
+// THE LIT PASS OVER A DEPTH PREPASS: the same two, but [[early_fragment_tests]] runs the Equal depth test BEFORE this
+// expensive shader, so each pixel is shaded once, by the surface that won the prepass. (shadeSurface can discard, which
+// otherwise puts the test after it.) These draws write no depth, so testing first is safe: what the prepass kept, it
+// kept by the same cuts.
 [[early_fragment_tests]]
-fragment GBufferOut fragmentMainInstancedFoliage(
-    FragmentData in [[stage_in]],
-    constant GroundUniforms& ground [[buffer(10)]],
-    texture2d<float> groundNormalMap [[texture(12)]],
-    texture2d<float> groundCoverMap [[texture(13)]],
-    texture2d<float> groundMacroMap [[texture(14)]],
-    constant CameraUniforms& camera [[buffer(1)]],
-    device const LightUniforms& lightData [[buffer(4)]],
-    constant ShadowUniforms& shadowData [[buffer(5)]],
-    constant ProbeUniforms& probeParams [[buffer(6)]],
-    device const GPUReflectionProbe* probes [[buffer(7)]],
-    constant EnvUniforms& env [[buffer(8)]],
-    constant DrawUniforms& draw [[buffer(9)]],
-    depth2d_array<float> shadowMap [[texture(0)]],
-    texturecube_array<float> cubemapArray [[texture(1)]],
-    texture2d<float> brdfLUT [[texture(2)]],
-    texture2d<float> albedoMap [[texture(3)]],
-    texture2d<float> metalRoughMap [[texture(4)]],
-    texture2d<float> normalMap [[texture(5)]],
-    texture2d<float> aoMap [[texture(6)]],
-    texture2d<float> emissiveMap [[texture(7)]],
-    texturecube<float> prefilteredEnv [[texture(8)]],
-    texturecube<float> irradianceEnv [[texture(9)]],
-    texture3d<float> airLight [[texture(15)]],
-    texture3d<float> airThrough [[texture(16)]],
-    texture2d<float> cloudMap [[texture(17)]],
-    sampler shadowSampler [[sampler(0)]],
-    sampler envSampler [[sampler(1)]],
-    sampler texSampler [[sampler(2)]]
-) {
-    if (camera.wireColor.w > 0.5) {                 // wireframe lines: flat colour
-        GBufferOut wf; wf.color = float4(camera.wireColor.rgb, 1.0);
-        wf.viewNormal = float4(0.0, 0.0, 1.0, 0.0); return wf;
-    }
-    SurfaceGeometry geom = {in.worldPosition, in.worldNormal,
-                            in.worldTangent, in.texcoord, in.vertexColor,
-                            in.position.xy, in.groundXZ, in.origin};
-    SurfaceMaterial mat = {((in.flags & MaterialFlag_EmissiveVertexTint) ? in.albedo : in.albedo * in.vertexColor), in.metallic, in.roughness,
-                           in.opacity, in.flags, in.emission, in.textureFlags};
-    return shadeSurface(geom, mat, draw, camera, lightData, shadowData,
-                        probeParams, probes, env,
-                        ground, groundNormalMap, groundCoverMap, groundMacroMap,
-                        shadowMap, cubemapArray, brdfLUT,
-                        albedoMap, metalRoughMap, normalMap, aoMap,
-                        emissiveMap, prefilteredEnv, irradianceEnv,
-                        airLight, airThrough, cloudMap,
-                        shadowSampler, envSampler, texSampler);
+fragment GBufferOut fragmentMainPrepassed(VertexOut in [[stage_in]], constant MaterialUniforms& material [[buffer(3)]],
+                                          LIT_BINDINGS) {
+    return shadeSurface(geometryOf(in), materialOf(in, material), LIT_ARGUMENTS);
+}
+
+[[early_fragment_tests]]
+fragment GBufferOut fragmentMainInstancedPrepassed(FragmentData in [[stage_in]], LIT_BINDINGS) {
+    if (camera.wireColor.w > 0.5) return wireLine(camera);
+    return shadeSurface(geometryOf(in), materialOf(in), LIT_ARGUMENTS);
 }

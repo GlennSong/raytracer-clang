@@ -7,6 +7,7 @@ typedef float3 vec3;
 typedef float4 vec4;
 typedef int2 ivec2;
 typedef uint2 uvec2;
+typedef float4x4 mat4;
 inline bool2 lessThan(float2 a, float2 b) { return a < b; }
 inline bool2 greaterThan(float2 a, float2 b) { return a > b; }
 inline float mod(float a, float b) { return a - b * floor(a / b); }

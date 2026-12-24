@@ -363,7 +363,8 @@ void Application::registerCameraVerbs() {
                      "window's size -- native 100 % (the engine's own temporal anti-aliasing); FSR 2 (AMD's upscaler) "
                      "quality 67 %, balanced 58 %, performance 50 %; DLSS (NVIDIA's, RTX GPUs, a build with the "
                      "fetched SDK) dlss-quality, dlss-balanced, dlss-performance at the same sizes and dlaa at 100 %. "
-                     "Where DLSS cannot run, its presets fall back to FSR 2 (dlaa to native). With no argument, the "
+                     "Where DLSS cannot run, its presets fall back to FSR 2 (dlaa to native). On a Mac they are all "
+                     "MetalFX, Apple's upscaler, at the same sizes (none where the GPU lacks it). With no argument, the "
                      "preset asked for and the one running. RT_UPSCALE=<name> at start.",
                      [this](const ControlCommand& cmd) -> std::string {
         if (cmd.args.empty()) {

@@ -1,5 +1,5 @@
-// TEMPORAL ANTI-ALIASING, its CPU half (ADR-0661; plan ~/.claude/plans/temporal-aa-upscaling.md). Backend-neutral: the
-// Vulkan renderer uses it today, Metal will when it catches up.
+// TEMPORAL ANTI-ALIASING, its CPU half (ADR-0661; plan ~/.claude/plans/temporal-aa-upscaling.md), and what the upscaler's
+// presets mean (ADR-0664). Backend-neutral: Vulkan's own resolve, FSR 2 and DLSS use it, and so does Metal's MetalFX.
 //
 // What it does: each frame the camera is shifted by a fraction of a pixel (the JITTER), a different shift each frame, so
 // over a few frames every pixel has been sampled at several points inside itself. The resolve pass (taa.frag) blends
@@ -11,8 +11,11 @@
 #include "../rt_math.h"
 #include "renderer.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 namespace engine {
@@ -65,6 +68,47 @@ inline bool taaCameraCut(const CameraState& prev, const CameraState& cur, double
     if (d.x * d.x + d.y * d.y + d.z * d.z > maxMove * maxMove) return true;
     return prev.projection != cur.projection || prev.fovDegrees != cur.fovDegrees || prev.orthoHeight != cur.orthoHeight ||
            prev.nearPlane != cur.nearPlane || prev.farPlane != cur.farPlane;
+}
+
+// THE GUARDS' PULLS (ADR-0663): how far the reactive mask, the open sky and disocclusion pull a pixel toward the new
+// frame -- one table for the resolve and for an upscaler's reactive input. RT_TAA_REACTIVE / _SKY / _DISOCC tune.
+inline const std::array<float, 3>& taaGuardPulls() {
+    static const std::array<float, 3> pulls = [] {
+        auto envPull = [](const char* name, float dflt) {
+            const char* e = std::getenv(name);
+            return e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 1.0f) : dflt;
+        };
+        return std::array<float, 3>{envPull("RT_TAA_REACTIVE", 0.6f), envPull("RT_TAA_SKY", 0.5f), envPull("RT_TAA_DISOCC", 0.8f)};
+    }();
+    return pulls;
+}
+
+// HOW BIG EACH UPSCALING PRESET DRAWS THE SCENE (Renderer::upscaleMode), as a share of the window's side: FSR 2's ratios
+// -- quality 1.5, balanced 1.7, performance 2 (ADR-0664); DLSS's three at the same shares, DLAA at the window's size.
+inline float upscaleRenderShare(int mode) {
+    constexpr float kShare[8] = {1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f};
+    return kShare[std::clamp(mode, 0, 7)];
+}
+// ...one side of it in pixels
+inline int upscaleRenderSide(int displaySide, int mode) {
+    return std::max(1, static_cast<int>(std::lround(static_cast<double>(displaySide) * upscaleRenderShare(mode))));
+}
+
+// The mip bias that keeps the textures as sharp as at the window's size: log2(render / display) - 1, FSR 2's guidance
+// and Apple's for MetalFX alike (-1.58 at quality). RT_FSR_LODBIAS sets another for the A/B.
+inline float upscaleMipBias(int renderSide, int displaySide) {
+    if (const char* e = std::getenv("RT_FSR_LODBIAS")) return static_cast<float>(std::atof(e));
+    return static_cast<float>(std::log2(static_cast<double>(renderSide) / std::max(1, displaySide)) - 1.0);
+}
+
+// An upscaler's jitter, in render pixels: the same Halton points, as many as eight for each window pixel a render pixel
+// covers (8 x (display / render)^2: 8 at the window's size, 18 at quality, 32 at performance).
+inline void upscaleJitterPixels(uint64_t frame, int renderSide, int displaySide, double& x, double& y) {
+    const double ratio = static_cast<double>(displaySide) / std::max(1, renderSide);
+    const uint64_t phases = static_cast<uint64_t>(std::max(8.0, std::ceil(8.0 * ratio * ratio)));
+    const uint32_t i = static_cast<uint32_t>(frame % phases) + 1u;
+    x = haltonRadicalInverse(i, 2) - 0.5;
+    y = haltonRadicalInverse(i, 3) - 0.5;
 }
 
 }  // namespace engine

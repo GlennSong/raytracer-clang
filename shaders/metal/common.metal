@@ -10,8 +10,10 @@ struct Vertex {
     packed_float3 color;      // per-vertex tint (matches engine Vertex::color)
 };
 
+// (invariant, here and in the two below: the depth prepass and the lit pass work the same position out in two pipelines,
+// and the lit one tests EQUAL)
 struct VertexOut {
-    float4 position [[position]];
+    float4 position [[position, invariant]];
     float3 worldPosition;
     float3 worldNormal;
     float3 worldTangent;
@@ -23,7 +25,6 @@ struct VertexOut {
 // VertexOut + per-instance material values carried through interpolation
 // (constant within an instance) for the instanced path.
 struct FragmentData {
-    // (invariant: the foliage prepass and the lit pass run this stage in two pipelines, and the lit one tests EQUAL)
     float4 position [[position, invariant]];
     float3 worldPosition;
     float3 worldNormal;
@@ -41,6 +42,26 @@ struct FragmentData {
     float2 groundXZ [[flat]];   // FLAG_GRASS: the normal of the ground it grows on, x and z
     // FLAG_IMPOSTOR_VIEWS: the same at every corner, for impostorCard() -- origin the tree's centre, worldTangent its
     // window's half width and half height and its yaw, texcoord its block in the atlas, groundXZ one view's size there
+};
+
+// THE DEPTH PREPASS's varyings: what decides the cuts, the surface's normal, and how far the point has come.
+struct PrepassData {
+    float4 position [[position, invariant]];
+    float3 worldPosition;
+    float3 moved;               // where this point stood last frame, less where it stands: exactly 0 for a still one
+    float3 worldNormal;
+    float3 worldTangent;
+    float2 texcoord;
+    float3 origin [[flat]];
+    float2 groundXZ [[flat]];
+    uint flags [[flat]];
+    uint textureFlags [[flat]];
+};
+
+// It writes the normals the ambient occlusion reads, and the motion the temporal passes do.
+struct PrepassOut {
+    float4 viewNormal [[color(0)]];
+    float2 motion [[color(1)]];   // on the screen, uv this frame less last frame's (y down); RT_NO_MOTION: nothing drawn
 };
 
 // Lit passes write HDR color + view-space normals (for SSR).

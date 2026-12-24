@@ -135,8 +135,9 @@ void main() {
     // un-jittered device position and the nearest depth, into last frame's clip
     vec2 uv = (vec2(p) + 0.5) / vec2(gSize);
     const vec2 motion = texelFetch(motionTex, nearestAt, 0).rg;
-    bool camBehind;
-    const vec2 camUv = cameraPrevUv(uv, nearest, g.taaReproject, g.taaJitter.xy, camBehind);   // the camera's motion alone
+    const vec3 cam = cameraPrevUv(uv, nearest, g.taaReproject, g.taaJitter.xy);   // the camera's motion alone
+    const vec2 camUv = cam.xy;
+    const bool camBehind = cam.z > 0.5;
     vec2 prevUv = motion.x < 1000.0 ? uv - motion : camUv;
     const bool behind = motion.x >= 1000.0 && camBehind;
     // its own motion, the camera's taken out (0 for the still world however the camera moves)

@@ -40,6 +40,7 @@ public:
     void setSkyTables(const float* transmittance, int tw, int th, const float* multiScatter, int mw, int mh) override;
     void setCloudMap(TextureHandle map, double originX, double originZ, float extent) override;
     void resetTemporalHistory() override;
+    int upscaleModeRunning() const override;
     bool measuredSceneLuminance(float& log2Units) const override;
     bool measuredSceneHighlight(float& log2Units) const override;
     bool setPresentSync(bool enabled) override;
@@ -52,6 +53,12 @@ public:
     void setLights(const SceneLighting& lighting) override;
     void drawMesh(MeshHandle handle, const Mat4& transform,
                   const RenderMaterial& material) override;
+    void drawMeshInstanced(MeshHandle handle, const std::vector<Mat4>& transforms,
+                           const RenderMaterial& material) override;
+    void drawMeshMoving(MeshHandle handle, const Mat4& transform, const Mat4& prevTransform,
+                        const RenderMaterial& material) override;
+    void drawMeshInstancedMoving(MeshHandle handle, const std::vector<Mat4>& transforms,
+                                 const std::vector<Mat4>& prevTransforms, const RenderMaterial& material) override;
     void setReflectionProbes(const std::vector<ReflectionProbe>& probes) override;
     void setAtmosphere(const AtmosphereRenderParams& atmosphere) override;
     void drawTerrain(MeshHandle handle, const RenderMaterial& material,

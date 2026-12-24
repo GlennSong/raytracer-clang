@@ -50,6 +50,29 @@ float leafCut(float alpha, float mip, uint flags, uint textureFlags, float3 worl
     return alpha;
 }
 
+// THE AMBIENT OCCLUSION AT THIS PIXEL (ADR-0651): computed before the lit pass from the depth prepass (post_ao.metal), at
+// a smaller size: r the share of the sky seen, g how far away the surface it was worked out for is. Read as a bilinear
+// upsample that keeps only the texels found at this surface's own depth: a pane of glass in front of a wall, a blade of
+// grass, a thing past the prepass's reach match none and take none (1). Plain white is "off".
+// Follows shaders/vulkan/mesh.frag sceneOcclusion at cc84070.
+float sceneOcclusion(texture2d<float> map, float2 pixel, float depth, constant CameraUniforms& camera) {
+    if (camera.screenSize.x < 1.0) return 1.0;   // (a reflection probe's bake has no screen)
+    const int2 size = int2(map.get_width(), map.get_height());
+    const float2 p = pixel / camera.screenSize * float2(size) - 0.5;
+    const float2 base = floor(p), f = p - base;
+    float sum = 0.0, wsum = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        const int2 o = int2(k & 1, k >> 1);
+        const float2 t = map.read(uint2(clamp(int2(base) + o, int2(0), size - 1))).rg;
+        const float bilinear = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        // (the same surface: within 3% of the distance, and 5 cm up close)
+        const float same = t.y > 0.0 ? max(0.0, 1.0 - abs(t.y - depth) / (0.03 * depth + 0.05)) : 0.0;
+        sum += t.x * bilinear * same;
+        wsum += bilinear * same;
+    }
+    return wsum > 1e-4 ? sum / wsum : 1.0;
+}
+
 // A TYRE'S TREAD (vehicle_lamps.h kTreadTagBase, ADR-0763): how high the rubber stands, 0 a groove's floor .. 1 the
 // face. a = 0..1 across, p = pitches round, soft = a pixel's own size in each.
 float treadHeight(float a, float p, float2 soft) {
@@ -87,6 +110,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          texture3d<float> airLight,
                          texture3d<float> airThrough,
                          texture2d<float> cloudMap,
+                         texture2d<float> occlusionMap,
                          sampler shadowSampler,
                          sampler envSampler,
                          sampler texSampler) {
@@ -458,6 +482,13 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         envSpecular = (f0 * brdf.x + brdf.y) * prefiltered;
     }
 
+    // THE OCCLUSION OF THE INDIRECT LIGHT (ADR-0651): the material's own baked map and the scene's, on the light from all
+    // round only -- the sky's and the reflections -- never the sun's or a lamp's own beam: a crevice is dark because the
+    // sky can't see into it, not because the sun is dimmer there.
+    const float occlusion = ao * sceneOcclusion(occlusionMap, geom.pixel, viewDepth, camera);
+    const float3 diffuseVisibility = occlusionMultiBounce(occlusion, albedo);
+    envSpecular *= specularOcclusion(NdotV, occlusion, rough);
+
     float3 directLight = evaluateLighting(geom.worldPosition, normal, viewDir,
                                            albedo, mtl, rough,
                                            f0, lightData, directShadow);
@@ -484,7 +515,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     }
 
     float3 ambientDiffuse = albedo * envDiffuse * lightData.ambientTint
-                          * lightData.ambientMultiplier * (1.0 - mtl) * ao;
+                          * lightData.ambientMultiplier * (1.0 - mtl) * diffuseVisibility;
     // (a glow's emission brought into the physical sky's units, ADR-0369; 1 under any other sky)
     float3 color = emit * lightData.skyPhysical3.y + directLight
                  + (ambientDiffuse + envSpecular) * ambientShadow;

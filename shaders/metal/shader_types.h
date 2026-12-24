@@ -50,6 +50,24 @@ struct CameraUniforms {
     // Wireframe line colour override: rgb is the line colour, w>0.5 enables it (the
     // lit fragment then returns this flat colour instead of shading). Set per pass.
     simd_float4   wireColor;
+    // The temporal jitter (temporal_aa.h): every matrix above that ends in clip space has it in, so the picture and its
+    // depth agree. Where a thing IS on the screen, from frame to frame, is asked of this one, which has not.
+    simd_float4x4 viewProjectionNoJitter;
+    simd_float2   jitter;         // what it moved the picture by, in clip units (x right, y up); 0 when off
+    float         _jitterPad[2];
+};
+
+// What the prepass's motion target holds where nothing was drawn (a real motion is under 1 on the screen)
+#define RT_NO_MOTION 30000.0
+
+// The upscaler's inputs (upscaleInputs, post_upscale.metal)
+struct UpscaleInputUniforms {
+    simd_float4x4 reproject;      // this frame's un-jittered clip -> last frame's, device y DOWN the screen as Vulkan's
+    simd_float2   jitter;         // CameraUniforms::jitter, y down likewise
+    float         reactivePull;   // how far glass, water and particles pull a pixel to the new frame (taaGuardPulls)
+    float         skyPull;        // ...and the open sky
+    float         ssrStrength;    // the screen-space reflection's share, mixed in here (0: none)
+    float         _pad[3];
 };
 
 // The material flags the shaders read: RenderMaterial::FLAG_* (renderer.h), which owns them; metal_renderer.mm asserts
@@ -145,6 +163,8 @@ struct GPUInstanceData {
     // What rides the engine transform's bottom row (never a projective row): a vehicle's lit-lamp mask, a signal's
     // state, a grass clump's rank and its ground's normal. `model` carries (0, 0, 0, 1) there.
     float         rowData[3];
+    uint32_t      lastModel;   // the prepass's: 1 + where its last frame's model is in their buffer; 0: it has not moved
+    uint32_t      _instPad[3];
 };
 
 enum GPULightType : int {
@@ -387,7 +407,7 @@ struct SSAOUniforms {
 };
 
 // Temporal AO reprojection (kills foliage flicker from G-buffer aliasing).
-// prevViewProjection reprojects this frame's world position into last frame's
+// prevViewProjection (un-jittered) reprojects this frame's world position into last frame's
 // screen to fetch the history AO; alpha is the history blend weight (0 on the
 // first frame / after a resize, when no valid history exists yet).
 struct AOTemporalUniforms {
@@ -419,14 +439,12 @@ struct CompositeUniforms {
     // (macOS BGRA8Unorm, Vulkan's preferred UNORM swapchain), in hardware for
     // an sRGB one (visionOS — CompositorServices allows nothing else).
     int32_t targetEncodesSRGB;
-    int32_t ssaoEnabled;
-    int32_t ssrEnabled;
+    int32_t ssrEnabled;     // mix the reflection in here (0 too where the upscaler's inputs already have)
     int32_t debugView;      // 0=normal, 1=AO only, 2=SSR only, 3=depth, 4=normals,
                             // 5=shadow factor, 6=albedo (5/6 written by the lit pass)
     float   ssrBlendStrength;
     int32_t bloomEnabled;
     float   bloomIntensity;
-    float   aoFloor;        // darkest the AO multiply can go
     int32_t tonemapOp;      // 0=ACES, 1=AgX (the "view transform" / film curve)
     float   gradeContrast;  // log-space contrast around middle grey (1 = neutral)
     float   gradeSaturation;// saturation around luma (1 = neutral)
