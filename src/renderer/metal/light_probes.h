@@ -157,6 +157,7 @@ public:
         }
         return rounds;
     }
+    NSUInteger inUse() const { return static_cast<NSUInteger>(boxProbes_ + rooms.top()); }   // slots, the boxes' then the rooms'
     NSUInteger countOf(const GiRound& r) const { return static_cast<NSUInteger>(std::min<uint32_t>(r.total, static_cast<uint32_t>(settings_.probesPerFrame))); }
     id<MTLBuffer> state() const { return now_ < 0 ? nil : states_[now_]; }   // as last begun
 

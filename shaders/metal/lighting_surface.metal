@@ -746,7 +746,13 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             // the room behind the viewer: its walls in the day's light, its lamps, the ceiling's panels
             const float3 mirrored = reflect(-viewDir, dot(normal, viewDir) < 0.0 ? -normal : normal);
             const float3 wallsByDay = physical ? indoorSkyFill(lightData) * 0.7 : ambient * 0.35;
-            reflected = reflectance * (wallsByDay + roomRadiance(lightData, lamps, geom.worldPosition) +
+            // (near the camera the rays bring the room itself, window.metal: their share, and what the pane mirrors)
+            const float share = camera.window.x > 0.0
+                                    ? 1.0 - smoothstep(camera.window.x - camera.window.y, camera.window.x, length(toEye))
+                                    : 0.0;
+            rayWeight = share > 0.0 ? reflectance.r : 0.0;
+            if (dot(normal, viewDir) < 0.0) normal = -normal;
+            reflected = (1.0 - share) * reflectance * (wallsByDay + roomRadiance(lightData, lamps, geom.worldPosition) +
                                        ceilingPanels(lightData, geom.worldPosition, mirrored) * lightData.skyPhysical3.y);
         }
         const float4 pane = glassPane(lightData.glass.x, color, alpha, reflected, reflectance);

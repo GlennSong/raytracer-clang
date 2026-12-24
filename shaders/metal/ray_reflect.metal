@@ -3,8 +3,9 @@
 // what it meets, or takes the sky where it leaves. The lit pass took exactly that share of the sky's reflection out
 // (lighting_surface.metal) and wrote its weight in the G-buffer; this puts it back, sharp. Then rayReflectSmooth filters
 // it, and fragmentRayReflect adds it to the scene.
-// Follows shaders/vulkan/rt_reflect.comp, rt_denoise.comp and rt_apply.comp at bda3be99, without the dispatch for the
-// viewer's own window glass (ADR-0649).
+// All three then run again for the viewer's own near panes (ADR-0649): on window.metal's G-buffer and depth, `rays` holding
+// the panes' rules and its w 2.
+// Follows shaders/vulkan/rt_reflect.comp, rt_denoise.comp and rt_apply.comp at bda3be99.
 
 float3 worldAt(constant CameraUniforms& camera, float2 uv, float depth) {
     const float4 w = camera.invViewProjection * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
@@ -109,6 +110,7 @@ kernel void rayReflectSmooth(
     }
     const float3 light = weight > 0.0 ? sum / weight : c.rgb / max(c.a, 1e-3);
     out.write(float4(light * c.a, c.a), at);
+    if (camera.rays.w > 1.5) return;   // (a pane's: the surface behind it keeps its own)
     const float4 ssr = screenSpace.read(at);
     screenSpace.write(float4(ssr.rgb, ssr.a * (1.0 - c.a)), at);
 }

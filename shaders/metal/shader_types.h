@@ -57,6 +57,7 @@ struct CameraUniforms {
     float         _jitterPad[2];
     simd_float4   rays;           // the traced reflections (ray_reflect.metal): x how far from the camera (m), y over how
                                   // much of that they fade, z the roughest surface that has them, w 1 this frame
+    simd_float4   window;         // ...and the viewer's own panes' (window.metal): x how far, y over how much; 0 none
 };
 
 // What the prepass's motion target holds where nothing was drawn (a real motion is under 1 on the screen)
@@ -256,6 +257,13 @@ struct GiState {
     simd_int4   rooms;                 // x the rooms' first slot, y how many in use, z the grids' inset (mm), w how many grids
     struct GiRoomGrid roomGrid[RT_GI_ROOM_GRIDS];
     float       groundH[RT_GI_BOXES * RT_GI_GROUND];
+};
+struct ProbesShown {       // `overlay probes` (probes_shown.metal)
+    simd_float4 pick;          // a point whose probes are ringed in white; w 1: set
+    float       radius;        // a disc's (m)
+    int32_t     shaded;        // 1: by the light it holds, 0: its kind's colour
+    int32_t     pickOnly;      // 1: the point's probes alone
+    int32_t     _shownPad;
 };
 struct GiRound {           // one dispatch of gi_update.metal
     uint32_t first, total;     // its first probe, in the round of all of them

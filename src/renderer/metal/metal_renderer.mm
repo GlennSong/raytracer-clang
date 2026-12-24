@@ -1027,13 +1027,20 @@ struct MetalRenderer::Impl {
     id<MTLTexture> rayReflectRaw, rayReflectOut;
     float rayRoughest = 0.0f;
     bool reflectionsDue(bool wanted) const;
-    void traceReflections(const EnvUniforms& env, id<MTLTexture> sky);
+    void traceReflections(const CameraUniforms& camera, id<MTLTexture> gbuffer, id<MTLTexture> depth, const char* pass, const char* addPass);
+    // ...the room in the viewer's own panes (ADR-0649; window.metal): the panes' own G-buffer and depth, to trace from
+    id<MTLTexture> windowGbuffer, windowDepth;
+    id<MTLRenderPipelineState> windowPipeline, windowInstancedPipeline;
+    float windowNear = 0.0f, windowFade = 0.0f;
+    bool windowsDue() const;
+    id<MTLRenderCommandEncoder> windowPass();
     void createRays(id<MTLLibrary> library);
     void buildRayScene();
     // ...the light probes (ADR-0627; light_probes.h, gi_update.metal). `probesHeld`: they were gathered last, so what reads
     // them may; without them `noProbes` stands in, a state that is all zero.
     LightProbes lightProbes;
     id<MTLComputePipelineState> giPipeline;
+    id<MTLRenderPipelineState> probesShownPipeline;   // `overlay probes`
     id<MTLBuffer> noProbes;
     bool probesHeld = false;
     TextureHandle groundLayers[4];          // the layered ground's (grass, dirt, sand, rock), as last drawn
@@ -1481,6 +1488,10 @@ struct MetalRenderer::Impl {
 
     std::vector<DrawCall> opaqueDrawCalls;
     std::vector<DrawCall> transparentDrawCalls;
+    static bool isPane(const DrawCall& dc) {
+        return dc.material.opacity < 0.999f && (dc.material.flags & RenderMaterial::FLAG_ALPHA_FROM_MAP) == 0 &&
+               dc.material.surface() != RenderMaterial::Surface::RainSheet;
+    }
     std::vector<DrawCall> unseenPanes;   // glass out of the camera's view, for the sun through it alone
     std::vector<DrawCall> waterDrawCalls;     // the sea, pools, rivers and lakes: after the ground, before the glass
     std::vector<DrawCall> overlayDrawCalls;   // FLAG_OVERLAY gizmos, issued last
@@ -1693,6 +1704,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/post_composite.metal",// tone map + grade → drawable
         @"shaders/metal/ray_hit.metal",       // what a ray meets, shaded
         @"shaders/metal/gi_update.metal",    // the light probes, gathered by rays
+        @"shaders/metal/probes_shown.metal", // ...and drawn, a disc each
+        @"shaders/metal/window.metal",       // the real room in the viewer's own panes
         @"shaders/metal/ray_reflect.metal",   // the reflections near the camera, by rays
         @"shaders/metal/post_lens.metal",     // DOF gather + distortion/CA/vignette
         @"shaders/metal/ui.metal",            // the game's UI, over the finished picture
@@ -1827,6 +1840,12 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         NSLog(@"[upscale] no MetalFX on this GPU: the scene is drawn at the window's size, with no anti-aliasing");
 #endif
 
+    // The light probes shown (`overlay probes`): solid discs, with a normal, as a surface has
+    pipelineDesc.vertexFunction = [library newFunctionWithName:@"vertexProbes"];
+    pipelineDesc.fragmentFunction = [library newFunctionWithName:@"fragmentProbes"];
+    impl->probesShownPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc error:&error];
+    if (!impl->probesShownPipeline) NSLog(@"Probes overlay pipeline error: %@", error);
+
     // Transparent pipeline (alpha blending)
     pipelineDesc.vertexFunction = vertexFunc;
     pipelineDesc.fragmentFunction = fragmentFunc;
@@ -1863,6 +1882,20 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     pipelineDesc.fragmentFunction = fragmentInstancedFunc;
     impl->transparentInstancedPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc
                                                                                       error:&error];
+    // The viewer's own panes, for the rays (window.metal): which way each faces, and how deep it lies
+    {
+        MTLRenderPipelineDescriptor* window = [[MTLRenderPipelineDescriptor alloc] init];
+        window.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        window.colorAttachments[1].pixelFormat = MTLPixelFormatR32Float;
+        window.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        window.vertexFunction = vertexFunc;
+        window.fragmentFunction = [library newFunctionWithName:@"fragmentWindow"];
+        impl->windowPipeline = [impl->device newRenderPipelineStateWithDescriptor:window error:&error];
+        window.vertexFunction = vertexInstancedFunc;
+        window.fragmentFunction = [library newFunctionWithName:@"fragmentWindowInstanced"];
+        impl->windowInstancedPipeline = [impl->device newRenderPipelineStateWithDescriptor:window error:&error];
+        if (!impl->windowPipeline || !impl->windowInstancedPipeline) NSLog(@"Window pipeline error: %@", error);
+    }
 
     // Skybox pipeline
     {
@@ -2635,6 +2668,7 @@ void MetalRenderer::resize(int width, int height) {
     impl->aoHistoryValid = false;   // contents undefined until the first resolve
     impl->lampShadowMask = nil;     // (made again at the size, when next wanted)
     impl->rayReflectRaw = nil;
+    impl->windowGbuffer = nil;
 
     // Bloom mip chain. The base is QUARTER-res, not half: bloom is a very
     // low-frequency signal (a wide, soft halo), so the top mip carries almost no
@@ -4029,6 +4063,8 @@ void MetalRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t stat
     impl->rayNear = rules[0];
     impl->rayFade = rules[1];
     impl->rayRoughest = rules[2];
+    impl->windowNear = rules[3];
+    impl->windowFade = rules[4];
     impl->lampShadowCount = std::clamp(static_cast<int>(rules[5]), 0, 4);
     impl->lampShadowShare = std::clamp(rules[6], 0.0f, 1.0f);
     const auto placed = [](const RayNear& from) {
@@ -4199,9 +4235,47 @@ bool MetalRenderer::Impl::reflectionsDue(bool wanted) const {
            physicalOn && rayNear > 0.0f && rayRoughest > 0.0f && rayScene.ready();
 }
 
+// The viewer is inside something with panes of its own, and one is near enough. RT_GLASS_RAYS=0 is the A/B.
+bool MetalRenderer::Impl::windowsDue() const {
+    static const bool off = [] { const char* e = std::getenv("RT_GLASS_RAYS"); return e && std::strcmp(e, "0") == 0; }();
+    return !off && windowPipeline && windowInstancedPipeline && windowNear > 0.0f && lightUniforms.viewerBoxA.w > 0.0f &&
+           lightUniforms.glass.x == 1.0f && std::any_of(transparentDrawCalls.begin(), transparentDrawCalls.end(), isPane);
+}
+
+id<MTLRenderCommandEncoder> MetalRenderer::Impl::windowPass() {
+    if (!windowGbuffer) {
+        MTLTextureDescriptor* t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                    width:depthTexture.width
+                                                                                   height:depthTexture.height
+                                                                                mipmapped:NO];
+        t.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        t.storageMode = MTLStorageModePrivate;
+        windowGbuffer = [device newTextureWithDescriptor:t];
+        t.pixelFormat = MTLPixelFormatR32Float;
+        windowDepth = [device newTextureWithDescriptor:t];
+    }
+    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = windowGbuffer;
+    pass.colorAttachments[1].texture = windowDepth;
+    for (int i = 0; i < 2; ++i) {
+        pass.colorAttachments[i].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[i].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+        pass.colorAttachments[i].storeAction = MTLStoreActionStore;
+    }
+    pass.depthAttachment.texture = depthTexture;   // (tested, not written)
+    pass.depthAttachment.loadAction = MTLLoadActionLoad;
+    pass.depthAttachment.storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc = renderPass("windows", pass);
+    [enc setFrontFacingWinding:MTLWindingClockwise];
+    [enc setCullMode:MTLCullModeBack];
+    return enc;
+}
+
 // Their rays, their smoothing (which holds the screen-space reflections back where they answer), and their light added to
 // the scene.
-void MetalRenderer::Impl::traceReflections(const EnvUniforms& env, id<MTLTexture> sky) {
+void MetalRenderer::Impl::traceReflections(const CameraUniforms& camera, id<MTLTexture> gbuffer, id<MTLTexture> depth, const char* pass,
+                                           const char* addPass) {
+    const EnvUniforms env = {0, 0, static_cast<int32_t>(PhysicalSkySizes::CUBE_ROUGH_MIPS) - 1, 2};
     const NSUInteger w = ssrTexture.width, h = ssrTexture.height;
     if (!rayReflectRaw) {
         MTLTextureDescriptor* t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
@@ -4214,9 +4288,9 @@ void MetalRenderer::Impl::traceReflections(const EnvUniforms& env, id<MTLTexture
         rayReflectOut = [device newTextureWithDescriptor:t];
     }
     const RainUniforms wet = rainAsSeen();
-    id<MTLComputeCommandEncoder> enc = computePass("ray reflections");
+    id<MTLComputeCommandEncoder> enc = computePass(pass);
     [enc setComputePipelineState:rayReflectPipeline];
-    [enc setBytes:&cameraUniforms length:sizeof(cameraUniforms) atIndex:0];
+    [enc setBytes:&camera length:sizeof(camera) atIndex:0];
     [enc setBuffer:lightBufferCurrent() offset:0 atIndex:1];
     [enc setBytes:&clusterUniforms length:sizeof(clusterUniforms) atIndex:2];
     [enc setBuffer:clusterPipeline ? clusterLightRing[lightRingIndex] : lightBufferCurrent() offset:0 atIndex:3];
@@ -4226,13 +4300,13 @@ void MetalRenderer::Impl::traceReflections(const EnvUniforms& env, id<MTLTexture
     rayScene.bindSurfaces(enc, 7);
     [enc setBytes:&wet length:sizeof(wet) atIndex:8];
     [enc setBytes:&env length:sizeof(env) atIndex:9];
-    [enc setTexture:depthTexture atIndex:0];
-    [enc setTexture:viewNormalTexture atIndex:1];
+    [enc setTexture:depth atIndex:0];
+    [enc setTexture:gbuffer atIndex:1];
     [enc setTexture:rayReflectRaw atIndex:2];
     [enc setTexture:(cloudMapTexture ?: defaultWhiteTexture) atIndex:3];
     [enc setTexture:rainMap atIndex:4];
     [enc setTexture:defaultWhiteTexture atIndex:5];
-    [enc setTexture:sky atIndex:6];
+    [enc setTexture:physicalRoughCube atIndex:6];
     [enc setSamplerState:shadowSampler atIndex:0];
     [enc setSamplerState:mipClampSampler atIndex:1];
     const MTLSize group = MTLSizeMake(8, 8, 1);
@@ -4245,14 +4319,14 @@ void MetalRenderer::Impl::traceReflections(const EnvUniforms& env, id<MTLTexture
     [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
     [enc endEncoding];
 
-    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = sceneColorTexture;
-    pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> add = renderPass("ray reflections added", pass);
+    MTLRenderPassDescriptor* over = [MTLRenderPassDescriptor renderPassDescriptor];
+    over.colorAttachments[0].texture = sceneColorTexture;
+    over.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    over.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> add = renderPass(addPass, over);
     [add setRenderPipelineState:rayReflectAddPipeline];
-    [add setFragmentBytes:&cameraUniforms length:sizeof(cameraUniforms) atIndex:0];
-    [add setFragmentTexture:depthTexture atIndex:0];
+    [add setFragmentBytes:&camera length:sizeof(camera) atIndex:0];
+    [add setFragmentTexture:depth atIndex:0];
     [add setFragmentTexture:rayReflectOut atIndex:1];
     [add drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [add endEncoding];
@@ -6579,10 +6653,13 @@ void MetalRenderer::endFrame() {
     const bool lampShadows = prepass && impl->lampShadowsDue(scaled || debugView != 0);
     const bool reflections = impl->reflectionsDue(ssrEnabled && rayTracedReflectionsEnabled && debugView == 0 && wireframe == 0);
     const bool probes = impl->probesDue();
+    const bool windows = reflections && impl->windowsDue();
     if (lampShadows || reflections || probes) impl->buildRayScene();
     if (!probes || !impl->rayScene.hasTop()) impl->probesHeld = false;
     const bool reflectionsTraced = reflections && impl->rayScene.hasTop();
     impl->cameraUniforms.rays = simd_make_float4(impl->rayNear, impl->rayFade, impl->rayRoughest, reflectionsTraced ? 1.0f : 0.0f);
+    const bool windowsTraced = windows && reflectionsTraced;
+    impl->cameraUniforms.window = simd_make_float4(windowsTraced ? impl->windowNear : 0.0f, impl->windowFade, 0.0f, 0.0f);
 
     // --- Per-view render loop -------------------------------------------
     // XR surfaces render the entire view-dependent pipeline (scene color,
@@ -6661,62 +6738,66 @@ void MetalRenderer::endFrame() {
         activeShadowU.shadowMapSize = impl->shadowMapSize;
         activeShadowU.debugShadow = debugView;
     }
-    [impl->currentEncoder setFragmentTexture:impl->shadowMap atIndex:0];
-    [impl->currentEncoder setFragmentSamplerState:impl->shadowSampler atIndex:0];
-    [impl->currentEncoder setFragmentBytes:&activeShadowU
-                                    length:sizeof(ShadowUniforms) atIndex:5];
+    // What every lit draw reads, bound once an encoder: the scene's, then the windows' (window.metal)
+    auto bindLit = [&] {
+        [impl->currentEncoder setFragmentTexture:impl->shadowMap atIndex:0];
+        [impl->currentEncoder setFragmentSamplerState:impl->shadowSampler atIndex:0];
+        [impl->currentEncoder setFragmentBytes:&activeShadowU
+                                        length:sizeof(ShadowUniforms) atIndex:5];
 
-    // Bind reflection probe resources for the entire main pass
-    ProbeUniforms activeProbeUniforms = impl->probeUniforms;
-    if (!reflectionProbesEnabled || impl->physicalOn) {   // (see the bake, above)
-        activeProbeUniforms.probeCount = 0;
-    }
-    [impl->currentEncoder setFragmentBytes:&activeProbeUniforms
-                                    length:sizeof(ProbeUniforms) atIndex:6];
-    [impl->currentEncoder setFragmentBuffer:impl->probeBuffer offset:0 atIndex:7];
-    if (impl->probeCubemapArray) {
-        [impl->currentEncoder setFragmentTexture:impl->probeCubemapArray atIndex:1];
-    }
-    [impl->currentEncoder setFragmentTexture:impl->brdfLUT atIndex:2];
-    [impl->currentEncoder setFragmentSamplerState:impl->mipClampSampler atIndex:1];
-
-    // Image-based lighting (ADR-0017 Phase 3): the prefiltered radiance and
-    // irradiance cubes drive ambient/specular when an HDR is bound; in
-    // procedural mode the shader evaluates the analytic sky instead. The
-    // scattering sky (cinematic-sky) contributes its OWN baked IBL cubes, so
-    // ground bounce and speculars match the LUT backdrop exactly.
-    {
-        bool hasIBL = impl->envPrefilteredCube && impl->envIrradianceCube
-                      && environmentMapEnabled;
-        bool skyIBLActive = !hasIBL && impl->skyActive && impl->skyBaked &&
-                            impl->skyPrefilteredCube && impl->skyIrradianceCube;
-        id<MTLTexture> pre = hasIBL ? impl->envPrefilteredCube
-                          : skyIBLActive ? impl->skyPrefilteredCube
-                                         : impl->defaultCubemap;
-        id<MTLTexture> irr = hasIBL ? impl->envIrradianceCube
-                          : skyIBLActive ? impl->skyIrradianceCube
-                                         : impl->defaultCubemap;
-        EnvUniforms litEnv = {(hasIBL || skyIBLActive) ? 1 : 0, 0,
-                              Impl::ENV_PREFILTER_MIPS - 1, 0};
-        if (impl->physicalOn) {   // (its light on surfaces is in the light uniforms: skySH)
-            pre = impl->physicalRoughCube;
-            litEnv = {0, 0, static_cast<int32_t>(PhysicalSkySizes::CUBE_ROUGH_MIPS) - 1, 2};
+        // Bind reflection probe resources for the entire main pass
+        ProbeUniforms activeProbeUniforms = impl->probeUniforms;
+        if (!reflectionProbesEnabled || impl->physicalOn) {   // (see the bake, above)
+            activeProbeUniforms.probeCount = 0;
         }
-        [impl->currentEncoder setFragmentTexture:(impl->physicalOn ? impl->physicalAirLight : impl->defaultVolume)
-                                         atIndex:15];
-        [impl->currentEncoder setFragmentTexture:(impl->physicalOn ? impl->physicalAirThrough : impl->defaultVolume)
-                                         atIndex:16];
-        [impl->currentEncoder setFragmentTexture:(impl->cloudMapTexture ?: impl->defaultWhiteTexture) atIndex:17];
-        [impl->currentEncoder setFragmentTexture:sceneOcclusion atIndex:18];
-        [impl->currentEncoder setFragmentTexture:(lampsTraced ? impl->lampShadowMask : impl->noLampShadows) atIndex:23];
-        [impl->currentEncoder setFragmentBytes:&litEnv length:sizeof(litEnv) atIndex:8];
-        [impl->currentEncoder setFragmentTexture:pre atIndex:8];
-        [impl->currentEncoder setFragmentTexture:irr atIndex:9];
-    }
-    impl->bindGroundMaps(impl->currentEncoder);
-    impl->bindLampLists(impl->currentEncoder, true);
-    impl->bindProbes(impl->currentEncoder, true);
-    impl->bindRain(impl->currentEncoder, true);
+        [impl->currentEncoder setFragmentBytes:&activeProbeUniforms
+                                        length:sizeof(ProbeUniforms) atIndex:6];
+        [impl->currentEncoder setFragmentBuffer:impl->probeBuffer offset:0 atIndex:7];
+        if (impl->probeCubemapArray) {
+            [impl->currentEncoder setFragmentTexture:impl->probeCubemapArray atIndex:1];
+        }
+        [impl->currentEncoder setFragmentTexture:impl->brdfLUT atIndex:2];
+        [impl->currentEncoder setFragmentSamplerState:impl->mipClampSampler atIndex:1];
+
+        // Image-based lighting (ADR-0017 Phase 3): the prefiltered radiance and
+        // irradiance cubes drive ambient/specular when an HDR is bound; in
+        // procedural mode the shader evaluates the analytic sky instead. The
+        // scattering sky (cinematic-sky) contributes its OWN baked IBL cubes, so
+        // ground bounce and speculars match the LUT backdrop exactly.
+        {
+            bool hasIBL = impl->envPrefilteredCube && impl->envIrradianceCube
+                          && environmentMapEnabled;
+            bool skyIBLActive = !hasIBL && impl->skyActive && impl->skyBaked &&
+                                impl->skyPrefilteredCube && impl->skyIrradianceCube;
+            id<MTLTexture> pre = hasIBL ? impl->envPrefilteredCube
+                              : skyIBLActive ? impl->skyPrefilteredCube
+                                             : impl->defaultCubemap;
+            id<MTLTexture> irr = hasIBL ? impl->envIrradianceCube
+                              : skyIBLActive ? impl->skyIrradianceCube
+                                             : impl->defaultCubemap;
+            EnvUniforms litEnv = {(hasIBL || skyIBLActive) ? 1 : 0, 0,
+                                  Impl::ENV_PREFILTER_MIPS - 1, 0};
+            if (impl->physicalOn) {   // (its light on surfaces is in the light uniforms: skySH)
+                pre = impl->physicalRoughCube;
+                litEnv = {0, 0, static_cast<int32_t>(PhysicalSkySizes::CUBE_ROUGH_MIPS) - 1, 2};
+            }
+            [impl->currentEncoder setFragmentTexture:(impl->physicalOn ? impl->physicalAirLight : impl->defaultVolume)
+                                             atIndex:15];
+            [impl->currentEncoder setFragmentTexture:(impl->physicalOn ? impl->physicalAirThrough : impl->defaultVolume)
+                                             atIndex:16];
+            [impl->currentEncoder setFragmentTexture:(impl->cloudMapTexture ?: impl->defaultWhiteTexture) atIndex:17];
+            [impl->currentEncoder setFragmentTexture:sceneOcclusion atIndex:18];
+            [impl->currentEncoder setFragmentTexture:(lampsTraced ? impl->lampShadowMask : impl->noLampShadows) atIndex:23];
+            [impl->currentEncoder setFragmentBytes:&litEnv length:sizeof(litEnv) atIndex:8];
+            [impl->currentEncoder setFragmentTexture:pre atIndex:8];
+            [impl->currentEncoder setFragmentTexture:irr atIndex:9];
+        }
+        impl->bindGroundMaps(impl->currentEncoder);
+        impl->bindLampLists(impl->currentEncoder, true);
+        impl->bindProbes(impl->currentEncoder, true);
+        impl->bindRain(impl->currentEncoder, true);
+    };
+    bindLit();
 
     // Draw skybox first (behind everything, no depth write)
     if (impl->skyboxPipeline) {
@@ -6993,6 +7074,27 @@ void MetalRenderer::endFrame() {
     }
     [impl->currentEncoder setCullMode:MTLCullModeBack];
 
+    // The light probes shown (`overlay probes on`): one draw, six vertices a probe
+    if (showProbes && impl->probesHeld && impl->probesShownPipeline) {
+        id<MTLRenderCommandEncoder> enc = impl->currentEncoder;
+        ProbesShown shown = {};
+        shown.pick = simd_make_float4(probesPick[0], probesPick[1], probesPick[2], probesPickSet ? 1.0f : 0.0f);
+        shown.radius = 0.1f;
+        shown.shaded = probesShaded;
+        shown.pickOnly = probesPickOnly && probesPickSet;
+        [enc setRenderPipelineState:impl->probesShownPipeline];
+        [enc setDepthStencilState:impl->depthStateOpaque];
+        [enc setCullMode:MTLCullModeNone];
+        [enc setVertexBytes:&impl->cameraUniforms length:sizeof(CameraUniforms) atIndex:1];
+        [enc setFragmentBuffer:impl->lightBufferCurrent() offset:0 atIndex:4];
+        [enc setVertexBuffer:impl->lightProbes.state() offset:0 atIndex:16];
+        [enc setVertexBuffer:impl->lightProbes.slots offset:0 atIndex:17];
+        [enc setVertexBytes:&shown length:sizeof(shown) atIndex:18];
+        [enc setFragmentBytes:&shown length:sizeof(shown) atIndex:18];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:impl->lightProbes.inUse()];
+        [enc setCullMode:MTLCullModeBack];
+    }
+
     // Water, over the bed drawn above and under any glass. Both sides (a swimmer looks up at it); each body is one
     // mesh, so each is one plain draw. The vertex stage reads the sea's maps too, to lift its waves.
     if (!impl->waterDrawCalls.empty()) {
@@ -7196,7 +7298,19 @@ void MetalRenderer::endFrame() {
         }
         // ...and, near the camera, by rays
         if (reflectionsTraced)
-            impl->traceReflections({0, 0, static_cast<int32_t>(PhysicalSkySizes::CUBE_ROUGH_MIPS) - 1, 2}, impl->physicalRoughCube);
+            impl->traceReflections(impl->cameraUniforms, impl->viewNormalTexture, impl->depthTexture, "ray reflections", "ray reflections added");
+        // ...and the room in the viewer's own panes (ADR-0649): the panes drawn once more for the rays to start from
+        if (windowsTraced) {
+            std::vector<Impl::DrawCall> panes;
+            std::copy_if(impl->transparentDrawCalls.begin(), impl->transparentDrawCalls.end(), std::back_inserter(panes), Impl::isPane);
+            impl->currentEncoder = impl->windowPass();
+            bindLit();
+            issuePass(panes, impl->windowPipeline, impl->windowInstancedPipeline, impl->depthStateTransparent);
+            [impl->currentEncoder endEncoding];
+            CameraUniforms rules = impl->cameraUniforms;
+            rules.rays = simd_make_float4(impl->windowNear, impl->windowFade, 1e6f, 2.0f);   // (a pane's roughness fades nothing)
+            impl->traceReflections(rules, impl->windowGbuffer, impl->windowDepth, "window reflections", "window reflections added");
+        }
 
         // --- What MetalFX is given (post_upscale.metal) ---
         if (scaled) {

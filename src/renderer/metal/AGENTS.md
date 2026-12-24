@@ -173,7 +173,11 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   a threadgroup a probe and a thread a ray, reading last frame's copy of what they write. Every lit encoder calls
   `bindProbes` (fragment buffers 16 and 17, textures 24 and 25; 10 and 11 are the skybox's, in the same pass);
   `noProbes`, all zero, stands in when none were gathered. The rooms' slots are `../room_probe_pool.h`'s, which has no
-  Metal in it and a test. `gi? x y z` prints what the probes round a point hold; `view 12` to `16` show it.
+  Metal in it and a test. `overlay probes on` draws them, `gi? x y z` prints what those round a point hold, and `view 12`
+  to `16` show it on surfaces.
+- **The panes that mirror the real room** (`windowsDue`, `windowPass`; ADR-0649): the viewer's own near panes are drawn a
+  second time into a G-buffer and depth of their own, and `traceReflections` runs again on those. After the clouds, which
+  would cover it. Their rules go in `CameraUniforms::rays` of a copy, w 2.
 - **`viewNormalTexture` holds two things in turn:** view-space normals from the prepass (the ambient occlusion and the
   lamps' shadows read those), then the lit pass's G-buffer, world-space (SSR, the rays, the composite).
 - **The lamps' shadows** (`traceLampShadows`, `lamp_shadow.metal`; ADR-0667): a half-size mask between the prepass and
@@ -252,6 +256,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `post_bloom.metal` | `bloomDownsample`, `bloomUpsample` |
 | `post_composite.metal` | `applyGrade`, `tonemapACES`/`tonemapAgX`, `vertexComposite`/`fragmentComposite` |
 | `ray_hit.metal` | `RayWorld`: what a ray meets, its colour, glow and light, and how much of the sun gets to it. After `rain`, `lamp_shadow` |
+| `probes_shown.metal` | `overlay probes`: a disc a probe |
+| `window.metal` | The viewer's own panes' G-buffer and depth, for `ray_reflect`. After `lighting_entry` |
 | `gi_update.metal` | Compute `giUpdate`: the light probes, gathered. After `ray_hit` and `surface_terrain` (`terrainLayers`) |
 | `ray_reflect.metal` | Compute `rayReflect` and `rayReflectSmooth`, then `fragmentRayReflect`, which adds them to the scene. After `post_composite` (`CompositeOut`) |
 | `post_lens.metal` | `dofCocRadius`, `dofGather`, `fragmentLensWarp` |

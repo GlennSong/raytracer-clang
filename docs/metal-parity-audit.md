@@ -49,7 +49,7 @@ Vulkan-only work the ledger had no row for, or only touched in passing:
 | Exposure | Auto exposure from a luminance histogram; the eye at night | 0368, 0378, 0643 |
 | Sky | Aerial-perspective volume; sky cube and spherical-harmonic ambient; soft overcast light; no shadow tint; the moon's look | 0370, 0371, 0642, 0650, 0653 |
 | Clouds | Weather map places the clouds; cloud shadows on the ground | 0386, 0387 |
-| Ray tracing | ~~Near-scene acceleration structures; reflections; hit shading; light probes round the camera (GI); room probes~~ (2026-12-24); the real room in the nearest panes | 0376, 0627, 0640, 0649 |
+| Ray tracing | ~~Near-scene acceleration structures; reflections; hit shading; light probes round the camera (GI); room probes; the real room in the nearest panes~~ (2026-12-24) | 0376, 0627, 0640, 0649 |
 | Glass and rooms | ~~Sun through glass (the glass map); room lights kept inside their room's box and ceiling~~ (2026-12-24) | 0365, 0657, 0658 |
 | Rain | ~~Rain map, wet ground and materials, puddles, drops and sheets, rings and spray~~ (2026-12-24); storms and lightning not looked at on Metal | 0612 to 0619, 0633 to 0635 |
 | Sea | Camera rings and sea map, wind and fetch, colour from the sky, seabed fill, wave height | 0620, 0621, 0630 to 0632 |
@@ -121,7 +121,7 @@ Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's save
    all this does to the 14 ms.
 5. **Compute.** ~~Clustered lights~~ (2026-12-24: 4,096, as on Vulkan), ~~GPU crowd~~ (2026-12-24), ~~occlusion culling~~ (2026-12-23), ~~rain map~~ (2026-12-24).
 6. **Ray tracing (begun 2026-12-24).** ~~Metal's acceleration structures, lamp shadows, reflections, light and room
-   probes~~; then the real room in the nearest panes. Optional: M1 and M2 have no ray-tracing hardware, so rays are on
+   probes, the real room in the nearest panes~~. Optional: M1 and M2 have no ray-tracing hardware, so rays are on
    from an M3 up.
 7. **The rest.** ~~Rain, underwater~~ (2026-12-24), ~~game UI layer, `mem?`~~ (2026-12-24).
 
