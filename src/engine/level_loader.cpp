@@ -706,7 +706,7 @@ static RenderMaterial::Surface surfaceForRoadMaterial(const std::string& name) {
     if (name == "asphalt") return S::Carriageway;                        // worn by its lanes
     if (name == "shoulder") return S::Asphalt;                           // the hard shoulder
     if (name == "concrete") return S::Concrete;                          // parapets, piers, girders, slab sides
-    if (name == "sidewalk") return S::Pavement;                          // scored concrete flags
+    if (name == "sidewalk") return S::KerbedWalk;                        // a kerbstone and concrete flags, laid along the street
     if (name == "terrain") return S::TerrainGround;                      // the lab's ground: micro-relief over the baked grass colour
     if (name == "guardrail") return S::CorrugatedMetal;                  // a W-beam is corrugated; the loader keeps it dull
     if (name == "ballast") return S::Asphalt;                            // crushed stone: asphalt's grain over its own colour (cobblestone read as blotches)

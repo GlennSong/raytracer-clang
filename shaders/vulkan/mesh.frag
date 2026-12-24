@@ -1314,7 +1314,7 @@ void main() {
             // it (`puddle`, by id), only flat ground. A puddle is a flat mirror of water: the floor darkened under it,
             // the roughness water's, the normal the face's (the reflections show the street in it); rings while it
             // rains (the rain at the camera). As the ground dries they shrink back into the dips and the gutters.
-            const uint poolId = sid == SURF_CARRIAGEWAY ? 7u : sid;   // (the carriageway's pools are asphalt's)
+            const uint poolId = sid == SURF_CARRIAGEWAY ? 7u : sid == SURF_KERBEDWALK ? 8u : sid;   // (pools as asphalt's, as paving's)
             if (wet > g.puddles.x && poolId < 24u && geomN.y > 0.96) {
                 const float share = g.puddle[poolId >> 2u][poolId & 3u];
                 if (share > 0.0) {

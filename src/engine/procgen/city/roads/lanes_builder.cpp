@@ -10,6 +10,7 @@
 //
 // That is also why it needs the level rather than just the road entity.
 #include "road_builder.h"
+#include "kerb_coords.h"
 
 #include "lanes/city_producer.h"
 #include "lanes/lots_producer.h"
@@ -17,6 +18,7 @@
 #include <memory>
 #include "../../../bundle/bake.h"
 #include "../../../bundle/codecs.h"
+#include "../../../../job_system.h"
 #include "../../../../log.h"
 
 #include <map>
@@ -74,6 +76,12 @@ public:
             m.cx = c.cx; m.cz = c.cz;
             out.meshes.push_back(std::move(m));
         }
+        // THE SIDEWALKS LEARN THEIR KERB (kerb_coords.h): u the metres in from it, v along it
+        std::vector<RoadMesh*> walks;
+        for (RoadMesh& m : out.meshes) if (m.name == "sidewalk") walks.push_back(&m);
+        parallelRows(static_cast<int>(walks.size()), [&](int i) {
+            layKerbCoords(walks[static_cast<std::size_t>(i)]->mesh, out.bands.loops, std::max(4.0, out.bands.sidewalkWidth) + 2.0);
+        }, 1);
         return out;
     }
 

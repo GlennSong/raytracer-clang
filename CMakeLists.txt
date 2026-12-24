@@ -215,6 +215,7 @@ add_library(engine_core STATIC
     # model; the lattice mesher that used to sit in the same file is deprecated
     # but still what every shipped level builds, so it still compiles.
     src/engine/procgen/city/roads/road_entity.cpp
+    src/engine/procgen/city/roads/kerb_coords.cpp
     src/engine/procgen/city/roads/road_builder.cpp
     src/engine/procgen/city/roads/ground_grid.cpp
     src/engine/procgen/city/roads/lane_graph.cpp   # the driving model's road data (design 5.2, #236)

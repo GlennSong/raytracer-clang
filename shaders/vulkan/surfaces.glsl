@@ -15,8 +15,12 @@
 #define SURF_FWIDTH(x) (fwidth(x) * DETAIL_FOOTPRINT)   // (upscaling, as at the window's size: ADR-0666)
 #endif
 #define SURF_CARRIAGEWAY 26u   // (renderer.h's Surface::Carriageway: a lane-built road, its mesh UV in metres of its lane)
-// the ids this file colours, and the ones whose relief is the road's
-#define SURF_IS_ANALYTIC(id) (((id) >= 1u && (id) <= 11u) || (id) == SURF_CARRIAGEWAY)
+#define SURF_KERBEDWALK 27u    // (Surface::KerbedWalk: its sidewalk, its mesh UV in metres from its kerb and along it)
+#define SURF_WALK_SLAB 1.3     // (kerb_coords.h kWalkSlab)
+#define SURF_KERBSTONE 0.15    // how wide the kerbstone is
+// the ids this file colours; the ones it colours by the mesh's own UV; and the ones whose relief is the road's
+#define SURF_IS_ANALYTIC(id) (((id) >= 1u && (id) <= 11u) || (id) == SURF_CARRIAGEWAY || (id) == SURF_KERBEDWALK)
+#define SURF_BY_MESH_UV(id) ((id) == 11u || (id) == SURF_CARRIAGEWAY || (id) == SURF_KERBEDWALK)
 #define SURF_IS_ROAD(id) ((id) == 7u || (id) == 11u || (id) == SURF_CARRIAGEWAY)
 float tile1(float x, float m) { return x - m * floor(x / m); }
 vec2 surfUV(vec3 p, vec3 n) {
@@ -169,15 +173,67 @@ vec3 roadRelief(uint id, vec3 worldPos, vec2 lane) {
     if (id == SURF_CARRIAGEWAY) relief.z -= 0.09 * laneWear(lane, worldPos.x, worldPos.z).x;
     return relief;
 }
-vec3 surfPavement(vec3 base, float u, float v) {
-    const float slab = 1.2;
-    float su = tile1(u, slab), sv = tile1(v, slab);
-    float joint = min(min(su, slab - su), min(sv, slab - sv));
-    float h = hash21(floor(u / slab), floor(v / slab));
-    float spk = vnoise2(u * 26.0, v * 26.0);
-    float shade = 0.90 + 0.12 * (h - 0.5) + 0.06 * (spk - 0.5);
-    float jt = smoothstep(0.02, 0.05, joint);
-    return base * shade * (0.6 + 0.4 * jt);
+// CONCRETE FLAGS (ADR-0793), as a sidewalk is poured: slabs parted by thin tooled grooves, each its own tone, every
+// fourth joint across the walk a wider one, a few slabs replaced or cracked; then what the street leaves on them -- dirt
+// in the joints, broad stains, spots of trodden gum. `p`: metres across the walk and along it. `u`, `v`: the world's, for
+// what does not follow the slabs.
+// How much of a pixel a line covers: `d` metres from its middle, the line `w` wide, the pixel `px` across it. Right at any
+// distance, so a groove a centimetre wide thins out down the street instead of turning into a grey band.
+float pavingLine(float d, float w, float px) { return clamp((0.5 * (w + px) - d) / max(px, 1e-4), 0.0, min(1.0, w / max(px, 1e-4))); }
+vec3 surfFlags(vec3 base, vec2 p, float slab, float u, float v) {
+    vec2 cell = floor(p / slab), f = p - cell * slab, edge = min(f, slab - f);
+    vec2 lpx = vec2(SURF_FWIDTH(p.x), SURF_FWIDTH(p.y));
+    float px = max(SURF_FWIDTH(u), SURF_FWIDTH(v));
+    float h = hash21(cell.x + 3.0, cell.y), k = fract(h * 57.0), m = fract(h * 311.0);
+    float tone = 1.0 + 0.11 * (h - 0.5);
+    tone *= k < 0.05 ? 1.11 : (k > 0.94 ? 0.87 : 1.0);                    // (a newer slab; an older, dirtier one)
+    float soiled = fbm2(u * 0.55 + 7.0, v * 0.55 - 2.0);                  // (its middle is near 0.47)
+    tone *= 1.0 + 0.34 * (soiled - 0.47);
+    float fine = clamp(1.0 - px * 60.0, 0.0, 1.0);                        // the sand's grain: gone by 1.7 cm a pixel
+    if (fine > 0.0) tone *= 1.0 + fine * (0.13 * (vnoise2(u * 90.0, v * 90.0) - 0.5) + 0.09 * (vnoise2(u * 23.0, v * 23.0) - 0.5));
+    // the grooves, and the dirt that gathers along them
+    float line4 = floor(p.y / slab + 0.5);                                // (the joint across the walk nearest here)
+    float wide = line4 - 4.0 * floor(line4 / 4.0) < 0.5 ? 0.016 : 0.009;
+    float groove = max(pavingLine(edge.x, 0.009, lpx.x), pavingLine(edge.y, wide, lpx.y));
+    float near = min(edge.x, edge.y), mid = clamp(1.0 - px * 12.0, 0.0, 1.0);
+    tone *= 1.0 - 0.10 * mid * exp(-near / 0.035) * (0.5 + soiled);
+    if (mid > 0.0) {
+        // a hairline crack across one slab in twelve
+        if (m < 0.08) {
+            float seam = abs(fbm2(u * 0.8 + 1.1, v * 0.8 + 4.2) - 0.47);
+            tone *= 1.0 - 0.42 * mid * (1.0 - smoothstep(0.0, 0.004 + px * 0.5, seam));
+        }
+        // gum: a dark spot of 2 to 4 cm in about one 45 cm square in four
+        vec2 g = vec2(u, v) / 0.45, gc = floor(g), gi = gc - 2048.0 * floor(gc / 2048.0);
+        float gh = hash21(gi.x + 0.5, gi.y + 0.25);
+        if (gh < 0.24) {
+            vec2 at = vec2(0.15) + 0.7 * vec2(fract(gh * 71.0), fract(gh * 193.0));
+            float r = 0.010 + 0.011 * fract(gh * 419.0);
+            tone *= 1.0 - 0.30 * mid * (1.0 - smoothstep(r - 0.004, r + 0.002 + px, length((g - gc - at) * 0.45)));
+        }
+    }
+    // (the bundle's 0.6 is concrete just poured; walked on for years it is about 0.4)
+    vec3 c = base * vec3(0.70, 0.695, 0.69) * tone;
+    return c * mix(vec3(1.0), vec3(0.36, 0.34, 0.31), groove);
+}
+vec3 surfPavement(vec3 base, float u, float v) { return surfFlags(base, vec2(u, v), 1.2, u, v); }
+// A SIDEWALK BESIDE ITS KERB: a kerbstone of its own colour, in lengths of two slabs, then the flags, laid along the
+// street. `walk`: metres in from the kerb and along it (kerb_coords.h; past 12 m "in" there is no kerb).
+vec3 surfKerbedWalk(vec3 base, vec2 walk, float u, float v) {
+    vec3 c = surfFlags(base, vec2(walk.x - SURF_KERBSTONE, walk.y), SURF_WALK_SLAB, u, v);
+    if (walk.x > 1.2) return c;
+    vec2 lpx = vec2(SURF_FWIDTH(walk.x), SURF_FWIDTH(walk.y));
+    // the kerbstone: greyer and a little darker, scuffed by tyres on its outer edge
+    float len = 2.0 * SURF_WALK_SLAB, f = walk.y - len * floor(walk.y / len);
+    float stoneTone = 0.92 + 0.10 * (hash21(floor(walk.y / len), 5.0) - 0.5);
+    stoneTone *= 1.0 - 0.22 * exp(-walk.x / 0.03) * smoothstep(0.35, 0.65, vnoise2(walk.y * 1.7, 3.0));
+    float stoneJoint = pavingLine(min(f, len - f), 0.010, lpx.y);
+    vec3 stone = base * vec3(0.63, 0.64, 0.655) * stoneTone * (1.0 - 0.6 * stoneJoint);
+    float isStone = clamp((SURF_KERBSTONE - walk.x) / max(lpx.x, 1e-4) + 0.5, 0.0, 1.0);
+    c = mix(c, stone, isStone);
+    c *= 1.0 - 0.55 * pavingLine(abs(walk.x - SURF_KERBSTONE), 0.012, lpx.x);
+    // the street's grime, fading over the first metre
+    return c * (1.0 - 0.10 * exp(-walk.x / 0.45));
 }
 vec3 surfCobble(vec3 base, float u, float v) {
     const float cell = 0.18;
@@ -252,7 +308,7 @@ vec3 surfRoadMarkings(vec3 base, float mu, float mv, float wu, float wv) {
 }
 
 // A SURFACE'S COLOUR by its id (SURF_IS_ANALYTIC; any other: `base`), on a point with normal `n`; `meshUV` the road's road-local
-// coordinates (id 11) or its lane's (26). mesh.frag's applySurface and the rays' hits both call it.
+// coordinates (id 11), its lane's (26) or its kerb's (27). mesh.frag's applySurface and the rays' hits both call it.
 vec3 surfaceAlbedo(uint id, vec3 base, vec3 worldPos, vec3 n, vec2 meshUV) {
     vec2 uv = surfUV(worldPos, n);
     vec3 c;
@@ -269,6 +325,7 @@ vec3 surfaceAlbedo(uint id, vec3 base, vec3 worldPos, vec3 n, vec2 meshUV) {
         case 10u: c = surfWood(base, uv.x, uv.y); break;
         case 11u: c = surfRoadMarkings(base, meshUV.x, meshUV.y, uv.x, uv.y); break;
         case SURF_CARRIAGEWAY: c = surfCarriageway(base, meshUV, uv.x, uv.y); break;
+        case SURF_KERBEDWALK: c = surfKerbedWalk(base, meshUV, uv.x, uv.y); break;
         default:  return base;
     }
     return clamp(c, 0.0, 1.0);

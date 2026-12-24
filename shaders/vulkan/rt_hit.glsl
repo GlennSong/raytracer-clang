@@ -156,7 +156,7 @@ RtSurface rtSurfaceAt(int id, int prim, vec2 bc, mat4x3 o2w, vec3 dir) {
     const uint sid = (I.flags >> 8u) & 0xFFu;
     if ((rtHitLook & 1u) != 0u && SURF_IS_ANALYTIC(sid)) {
         vec2 uv = vec2(0.0);
-        if (sid == 11u || sid == SURF_CARRIAGEWAY) uv = rtVertexUV(vb, I.strideWords, I.packed, i0) * (1.0 - bc.x - bc.y) +
+        if (SURF_BY_MESH_UV(sid)) uv = rtVertexUV(vb, I.strideWords, I.packed, i0) * (1.0 - bc.x - bc.y) +
                              rtVertexUV(vb, I.strideWords, I.packed, i1) * bc.x + rtVertexUV(vb, I.strideWords, I.packed, i2) * bc.y;
         s.albedo = surfaceAlbedo(sid, s.albedo, s.P, s.N, uv);
     }
