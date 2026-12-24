@@ -362,7 +362,8 @@ struct LightUniforms {
     simd_float4 viewerBoxA;    // the viewer's building or cabin: xyz its centre, w half along its axis u (0: none)
     simd_float4 viewerBoxB;    // xy the axis u (x, z), z half across it, w half up
     simd_float4 glass;         // x 1 a filter, 0 the old pane, 2 none; y the ceiling over the viewer (0: none);
-                               // z how many times its tint a facade's glass reflects
+                               // z how many times its tint a facade's glass reflects; w what a ray's hit takes of the
+                               // scene pass's look, bits: 1 its surface's pattern, 2 the wet, 4 the lamps round the camera
     // The physical sky (ADR-0367; PhysicalSkyFrame, renderer.h): read where skyModel is 2, but for the three scales,
     // which are 1 under any other sky
     simd_float4 skyPhysical;   // x the ground's radius, y the camera's height over it (m), z the active light's

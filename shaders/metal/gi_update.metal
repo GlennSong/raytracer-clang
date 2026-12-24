@@ -126,7 +126,7 @@ kernel void giUpdate(
 
     // ITS RAY
     LampLists lamps = {&clusters, lampData, lampCells, lampIndices};
-    lamps.aroundCamera = true;
+    lamps.aroundCamera = (uint(lightData.glass.w) & 4u) != 0u;   // (`overlay hitlook`)
     lamps.nearest = 0.3;
     lamps.matte = true;   // (a highlight is where an eye stands, and a probe is no eye)
     Rain rain = {rainState, rainMap, compare, sampler2D{none}, lightData, lamps, GiProbes{}};

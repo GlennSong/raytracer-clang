@@ -52,7 +52,7 @@ kernel void rayReflect(
     const float3 N = gbufNormal(g), R = reflect(normalize(P - camera.cameraPosition), N);
 
     LampLists lamps = {&clusters, lampData, lampCells, lampIndices};
-    lamps.aroundCamera = true;
+    lamps.aroundCamera = (uint(lightData.glass.w) & 4u) != 0u;   // (`overlay hitlook`)
     lamps.nearest = 0.3;   // (a lamp head's size: a hit is lit from no nearer)
     Rain rain = {rainState, rainMap, compare, sampler2D{none}, lightData, lamps, GiProbes{}};
     const RayWorld world = {nearScene, surfaces, lightData, lamps, rain, cloudMap};

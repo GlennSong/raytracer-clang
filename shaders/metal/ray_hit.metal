@@ -37,6 +37,9 @@ struct RayWorld {
     thread Rain& rain;
     texture2d<float> cloudMap;
 
+    // Does a hit take this of the scene pass's look? (LightUniforms::glass; `overlay hitlook`, ADR-0640)
+    bool takes(uint bit) const { return (uint(lightData.glass.w) & bit) != 0u; }
+
     static float3 corner(device const float* v, uint i) { return float3(v[i * 14u], v[i * 14u + 1u], v[i * 14u + 2u]); }
 
     // WHAT OF THE SUN REACHES p: nothing past anything solid; through glass, the outermost pane's share of it less what
@@ -87,9 +90,9 @@ struct RayWorld {
         h.rough = clamp(s.albedoRough.w, 0.04, 1.0);
         h.indoor = (s.flags & MaterialFlag_Indoor) != 0u;
         const uint id = (s.flags >> 8u) & 0xFFu;
-        if (id >= 1u && id <= 11u) h.albedo = hit_surfaces::surfaceAlbedo(id, h.albedo, h.P, h.N, uv);
+        if (takes(1u) && id >= 1u && id <= 11u) h.albedo = hit_surfaces::surfaceAlbedo(id, h.albedo, h.P, h.N, uv);
         // the wet darkens it, as on the screen (not the film nor the puddles)
-        if (rain.g.wet.x > 0.0 && !h.indoor && id != RT_SURFACE_WATER && id != RT_SURFACE_RIVER) {
+        if (takes(2u) && rain.g.wet.x > 0.0 && !h.indoor && id != RT_SURFACE_WATER && id != RT_SURFACE_RIVER) {
             const float wet = rain.g.wet.x * rain.rainOpen(h.P, h.N);
             if (wet > 0.001)
                 h.albedo *= mix(1.0, rain.g.wet.y, smoothstep(0.0, rain.g.wet.z, wet) * rain.porosityOf(id, s.flags, h.metallic, h.rough).x);

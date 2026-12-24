@@ -5821,7 +5821,11 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
     const GlassLook glass = glassLook(lighting);
     lu.viewerBoxA = simd_make_float4(glass.boxA[0], glass.boxA[1], glass.boxA[2], glass.boxA[3]);
     lu.viewerBoxB = simd_make_float4(glass.boxB[0], glass.boxB[1], glass.boxB[2], glass.boxB[3]);
-    lu.glass = simd_make_float4(glass.mode, glass.ceilingY, glass.facadeReflect, 0.0f);
+    static const int hitLook = [] {   // (ADR-0640; Vulkan's switches)
+        const auto on = [](const char* name, int bit) { const char* e = std::getenv(name); return e && e[0] == '0' ? 0 : bit; };
+        return on("RT_GI_HIT_SURFACES", 1) | on("RT_GI_HIT_WET", 2) | on("RT_GI_HIT_WORLD_LIGHTS", 4);
+    }();
+    lu.glass = simd_make_float4(glass.mode, glass.ceilingY, glass.facadeReflect, static_cast<float>(rayHitLook ? hitLook : 0));
 
     // Aerial-perspective fog (mirrors the offline tracer): the lit pass fades
     // distant geometry toward fogColor. density 0 / disabled = off.
