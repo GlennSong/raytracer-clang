@@ -36,6 +36,7 @@
 #include "../cloud_noise.h"   // Perlin-Worley 3D noise bake (volumetric clouds)
 #include "ray_scene.h"
 #include "light_probes.h"
+#include "reflect_probes.h"
 #include "../light_jump.h"
 #include "../temporal_aa.h"   // the jitter, the reprojection, a camera cut, the upscaling presets (ADR-0661, 0664)
 
@@ -823,6 +824,31 @@ static bool wantsScaler(int upscaleMode, bool temporalAA) {
     return upscaleMode > 0 || (temporalAA && !taaOff);
 }
 
+static simd_float3 toSimd3(const Vec3& v) {
+    return {static_cast<float>(v.x), static_cast<float>(v.y),
+            static_cast<float>(v.z)};
+}
+
+// Room for `bytes` in one of the crowd's buffers, with some to spare. True: it is a new one, and empty.
+static bool roomFor(id<MTLDevice> device, id<MTLBuffer> __strong& buffer, size_t bytes,
+                    MTLResourceOptions where = MTLResourceStorageModeShared) {
+    if (buffer && buffer.length >= bytes) return false;
+    buffer = [device newBufferWithLength:std::max<size_t>(bytes + bytes / 2, 256) options:where];
+    return true;
+}
+
+static MaterialUniforms materialUniformsOf(const RenderMaterial& m) {
+    MaterialUniforms u;
+    u.albedo = {static_cast<float>(m.albedo.x), static_cast<float>(m.albedo.y), static_cast<float>(m.albedo.z)};
+    u.metallic = m.metallic;
+    u.roughness = m.roughness;
+    u.opacity = m.opacity;
+    u.flags = m.flags;
+    u.textureFlags = textureFlagsOf(m);
+    u.emission = {static_cast<float>(m.emission.x), static_cast<float>(m.emission.y), static_cast<float>(m.emission.z)};
+    return u;
+}
+
 static MTLCullMode cullModeOf(const RenderMaterial& mat) {
     return (mat.flags & RenderMaterial::FLAG_TWO_SIDED) ? MTLCullModeNone : MTLCullModeBack;
 }
@@ -1063,6 +1089,7 @@ struct MetalRenderer::Impl {
     }
     bool lampShadowsDue(bool averaged) const;
     void traceLampShadows();
+
 
     // THE RAIN (shaders/metal/rain.metal; ADR-0612 to 0619, 0633, 0634, 0668). The rain map is the depth of what stands
     // round the camera seen straight down, kept while it rains there or the ground is still wet.
@@ -1486,6 +1513,20 @@ struct MetalRenderer::Impl {
     uint32_t layOutOpaque(bool prepass, bool cutPass);   // returns how many instances it wrote
     void drawPrepass(const CameraUniforms& last, RenderStats& stats);
 
+    // THE REFLECTION PROBES along the streets and in the camera's storey (reflect_probes.h), under the physical sky
+    ReflectProbeSet<DrawCall> streetProbes;
+    id<MTLRenderPipelineState> probeFacePipeline, probeFaceGroundPipeline, probeFaceWaterPipeline;
+    id<MTLComputePipelineState> probeRelightPipeline, probePrefilterPipeline;
+    id<MTLTexture> noReflectLight;            // (one texel, for the slot while there are none)
+    id<MTLBuffer> streetProbeState;           // this frame's
+    void createStreetProbes(id<MTLLibrary> library);
+    void captureProbeFaces();
+    void relightProbes(const ShadowUniforms& shadows);
+    void bindStreetProbes(id<MTLRenderCommandEncoder> encoder) {
+        [encoder setFragmentBuffer:streetProbeState offset:0 atIndex:18];
+        [encoder setFragmentTexture:(streetProbes.light ?: noReflectLight) atIndex:26];
+    }
+
     std::vector<DrawCall> opaqueDrawCalls;
     std::vector<DrawCall> transparentDrawCalls;
     static bool isPane(const DrawCall& dc) {
@@ -1682,6 +1723,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/lighting_brdf.metal",    // GGX terms, the lamps' lists + evaluateLighting
         @"shaders/metal/cluster_bin.metal",      // ...and the lists made (needs its clusterSliceOf)
         @"shaders/metal/gi_probes.metal",        // the light probes, read
+        @"shaders/metal/reflect_probes.metal",   // the reflection probes, read
         @"shaders/metal/rain_open.metal",        // the rain: opens a struct whose functions rain.glsl's become
         @"shaders/vulkan/rain.glsl",             // ...streaks, veil, rings, the light on a drop
         @"shaders/metal/rain.metal",             // ...the rain map read, wet ground, puddles; closes it
@@ -1702,6 +1744,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/post_upscale.metal",  // what MetalFX is given
         @"shaders/metal/post_bloom.metal",    // downsample/upsample pyramid
         @"shaders/metal/post_composite.metal",// tone map + grade → drawable
+        @"shaders/metal/reflect_probes_relight.metal",  // the reflection probes, lit
         @"shaders/metal/ray_hit.metal",       // what a ray meets, shaded
         @"shaders/metal/gi_update.metal",    // the light probes, gathered by rays
         @"shaders/metal/probes_shown.metal", // ...and drawn, a disc each
@@ -2122,6 +2165,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
 
     impl->createUi(library);
     impl->createSunGlass(library);
+    impl->createStreetProbes(library);
     impl->createRays(library);
 
     // Linear clamp sampler (for post-processing texture reads)
@@ -4204,6 +4248,212 @@ void MetalRenderer::Impl::gatherProbes(bool onSurfaces, int debugView) {
     }
 }
 
+// --- The reflection probes (reflect_probes.h) ---
+
+void MetalRenderer::Impl::createStreetProbes(id<MTLLibrary> library) {
+    MTLTextureDescriptor* t = [[MTLTextureDescriptor alloc] init];
+    t.textureType = MTLTextureTypeCubeArray;
+    t.pixelFormat = MTLPixelFormatRGBA16Float;
+    t.width = t.height = t.arrayLength = 1;
+    t.usage = MTLTextureUsageShaderRead;
+    noReflectLight = [device newTextureWithDescriptor:t];
+
+    NSError* error = nil;
+    const auto face = [&](NSString* vertexStage, NSString* fragmentStage) {
+        MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
+        d.vertexFunction = [library newFunctionWithName:vertexStage];
+        d.fragmentFunction = [library newFunctionWithName:fragmentStage];
+        for (int i = 0; i < 3; ++i) d.colorAttachments[i].pixelFormat = MTLPixelFormatRGBA16Float;
+        d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        id<MTLRenderPipelineState> made = [device newRenderPipelineStateWithDescriptor:d error:&error];
+        if (!made) NSLog(@"Reflection probe pipeline error (%@): %@", vertexStage, error);
+        return made;
+    };
+    const auto kernel = [&](NSString* name) {
+        id<MTLComputePipelineState> made = [device newComputePipelineStateWithFunction:[library newFunctionWithName:name] error:&error];
+        if (!made) NSLog(@"Reflection probe pipeline error (%@): %@", name, error);
+        return made;
+    };
+    probeFacePipeline = face(@"vertexMainInstanced", @"fragmentProbeCaptureInstanced");
+    probeFaceGroundPipeline = face(@"terrainVertexMain", @"fragmentProbeCapture");
+    probeFaceWaterPipeline = face(@"vertexWater", @"fragmentProbeCapture");
+    probeRelightPipeline = kernel(@"probeRelight");
+    probePrefilterPipeline = kernel(@"probePrefilter");
+}
+
+bool MetalRenderer::supportsProbeCapture() const {
+    return impl->probeFacePipeline && impl->probeFaceGroundPipeline && impl->probeFaceWaterPipeline && impl->probeRelightPipeline &&
+           impl->probePrefilterPipeline && impl->physicalSkyBuilt();
+}
+void MetalRenderer::beginProbeFace(uint32_t probe, int face, const Vec3& eye) { impl->streetProbes.beginFace(probe, face, eye); }
+void MetalRenderer::endProbeFace() { impl->streetProbes.endFace(); }
+
+// This frame's faces: what stands round a probe, drawn unlit into its layers. The picture is mirrored left to right, as a
+// cubemap's faces are, so its triangles wind the other way.
+void MetalRenderer::Impl::captureProbeFaces() {
+    const auto faces = streetProbes.takeFaces();
+    if (faces.empty() || !streetProbes.make(device)) return;
+    size_t rows = 0;
+    for (const auto* f : faces) rows += f->draws.size();
+    roomFor(device, streetProbes.instances[frameIndex], rows * sizeof(GPUInstanceData));
+    auto* out = static_cast<GPUInstanceData*>(streetProbes.instances[frameIndex].contents);
+    uint32_t written = 0;
+    for (auto* f : faces) {
+        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        for (int i = 0; i < 3; ++i) {
+            pass.colorAttachments[i].texture = streetProbes.seen[i];
+            pass.colorAttachments[i].slice = static_cast<NSUInteger>(f->probe * 6 + f->face);
+            pass.colorAttachments[i].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[i].storeAction = MTLStoreActionStore;
+            pass.colorAttachments[i].clearColor = i == 2 ? MTLClearColorMake(0, 0, 0, 1e4) : MTLClearColorMake(0, 0, 0, 0);   // (as far as the sky)
+        }
+        pass.depthAttachment.texture = streetProbes.faceDepth;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+        pass.depthAttachment.clearDepth = 0.0;   // reverse-Z: far
+
+        CameraUniforms eye = cameraUniforms;
+        const CubeFaceBasis basis = cubeFaceBasis(f->face);
+        eye.viewProjection = eye.viewProjectionNoJitter = toSimd(Mat4::reverseZ() * cubeFaceViewProjection(f->face, f->eye, 0.1, 600.0));
+        eye.view = toSimd(Mat4::lookAt(f->eye, f->eye + basis.forward, basis.up));
+        eye.cameraPosition = toSimd3(f->eye);
+        eye.wireColor = eye.rays = eye.window = simd_make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        ShadowUniforms noShadow = {};   // (nor a debug view: a face drawn in one would keep its colours)
+        noShadow.shadowMapSize = shadowMapSize;
+
+        id<MTLRenderCommandEncoder> enc = renderPass("probe faces", pass);
+        [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+        [enc setDepthStencilState:depthStateOpaque];
+        [enc setVertexBytes:&eye length:sizeof(eye) atIndex:1];
+        [enc setFragmentBytes:&eye length:sizeof(eye) atIndex:1];
+        [enc setFragmentBuffer:lightBufferCurrent() offset:0 atIndex:4];
+        [enc setFragmentBytes:&noShadow length:sizeof(noShadow) atIndex:5];
+        [enc setFragmentSamplerState:shadowSampler atIndex:0];
+        [enc setFragmentSamplerState:mipClampSampler atIndex:1];
+        bindGroundMaps(enc);
+        bindRain(enc, true);
+        // (and what a lit fragment stage names, though this one lights nothing)
+        const ProbeUniforms noProbe = {};
+        const EnvUniforms env = {0, 0, static_cast<int32_t>(PhysicalSkySizes::CUBE_ROUGH_MIPS) - 1, 2};
+        [enc setFragmentBytes:&noProbe length:sizeof(noProbe) atIndex:6];
+        [enc setFragmentBuffer:probeBuffer offset:0 atIndex:7];
+        [enc setFragmentBytes:&env length:sizeof(env) atIndex:8];
+        bindLampLists(enc, false);
+        bindProbes(enc, false);
+        bindStreetProbes(enc);
+        for (NSUInteger slot : {2, 17, 18, 23}) [enc setFragmentTexture:defaultWhiteTexture atIndex:slot];
+        [enc setFragmentTexture:shadowMap atIndex:0];
+        [enc setFragmentTexture:probeCubemapArray atIndex:1];
+        [enc setFragmentTexture:physicalRoughCube atIndex:8];
+        [enc setFragmentTexture:physicalRoughCube atIndex:9];
+        [enc setFragmentTexture:defaultVolume atIndex:15];
+        [enc setFragmentTexture:defaultVolume atIndex:16];
+
+        std::stable_sort(f->draws.begin(), f->draws.end(), DrawCall::byBatch);
+        [enc setRenderPipelineState:probeFacePipeline];
+        for (size_t i = 0; i < f->draws.size();) {
+            const DrawCall& first = f->draws[i];
+            const uint32_t from = written;
+            const size_t start = i;
+            for (; i < f->draws.size() && f->draws[i].batchesWith(first); ++i) out[written++] = f->draws[i].instance();
+            const GPUMesh* mesh = meshes.get(first.meshHandle);
+            if (!mesh) continue;
+            const bool wet = first.material.surface() == RenderMaterial::Surface::Water || first.material.surface() == RenderMaterial::Surface::River;
+            [enc setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
+            [enc setVertexBytes:&first.draw length:sizeof(DrawUniforms) atIndex:3];
+            [enc setFragmentBytes:&first.draw length:sizeof(DrawUniforms) atIndex:9];
+            [enc setCullMode:(first.material.opacity < 1.0f || wet ? MTLCullModeNone : cullModeOf(first.material))];
+            bindMaterialTextures(enc, first.material);
+            const auto draw = [&](NSUInteger count) {
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:mesh->indexCount indexType:MTLIndexTypeUInt32
+                               indexBuffer:mesh->indexBuffer indexBufferOffset:0 instanceCount:count];
+            };
+            if (!wet) {
+                [enc setVertexBuffer:streetProbes.instances[frameIndex] offset:from * sizeof(GPUInstanceData) atIndex:2];
+                draw(i - start);
+                continue;
+            }
+            // (water has a vertex stage of its own, for the sea's rings and waves: a draw each)
+            [enc setRenderPipelineState:probeFaceWaterPipeline];
+            [enc setVertexTexture:textureOrWhite(first.material.aoMap) atIndex:0];
+            [enc setVertexTexture:textureOrWhite(first.material.metallicRoughnessMap) atIndex:1];
+            [enc setVertexTexture:textureOrWhite(first.material.emissiveMap) atIndex:2];
+            for (size_t k = start; k < i; ++k) {
+                ModelUniforms model;
+                model.model = toSimdModel(f->draws[k].transform);
+                model.normalMatrix = inverseTranspose(model.model);
+                const MaterialUniforms material = materialUniformsOf(f->draws[k].material);
+                [enc setVertexBytes:&model length:sizeof(model) atIndex:2];
+                [enc setFragmentBytes:&material length:sizeof(material) atIndex:3];
+                draw(1);
+            }
+            [enc setRenderPipelineState:probeFacePipeline];
+        }
+        // the ground: the camera's own nodes (a probe near it sees the same ground, if not all of it)
+        [enc setRenderPipelineState:probeFaceGroundPipeline];
+        [enc setCullMode:MTLCullModeBack];
+        for (const TerrainDrawCall& node : terrainDrawCalls) {
+            const GPUMesh* mesh = meshes.get(node.meshHandle);
+            if (!mesh) continue;
+            MaterialUniforms material = materialUniformsOf(node.material);
+            material.flags |= RenderMaterial::FLAG_TERRAIN;
+            const DrawUniforms du = drawUniformsOf(node.material);
+            bindMaterialTextures(enc, node.material);
+            [enc setFragmentBytes:&material length:sizeof(material) atIndex:3];
+            [enc setFragmentBytes:&du length:sizeof(du) atIndex:9];
+            drawTerrainNode(enc, node, *mesh);
+        }
+        [enc endEncoding];
+    }
+}
+
+// A few probes lit as the scene is now, then blurred into their rougher levels.
+void MetalRenderer::Impl::relightProbes(const ShadowUniforms& shadows) {
+    const std::vector<int> turns = streetProbes.light ? streetProbes.takeTurns() : std::vector<int>{};
+    if (turns.empty()) return;
+    using Set = ReflectProbeSet<DrawCall>;
+    ShadowUniforms sun = shadows;
+    if (!shadowEnabled) sun.cascadeCount = 0;
+    const MTLSize group = MTLSizeMake(8, 8, 1);
+    id<MTLComputeCommandEncoder> enc = computePass("probes relit");
+    [enc setComputePipelineState:probeRelightPipeline];
+    [enc setBuffer:lightBufferCurrent() offset:0 atIndex:1];
+    [enc setBytes:&clusterUniforms length:sizeof(clusterUniforms) atIndex:2];
+    [enc setBuffer:clusterPipeline ? clusterLightRing[lightRingIndex] : lightBufferCurrent() offset:0 atIndex:3];
+    [enc setBuffer:clusterPipeline ? clusterCells[frameIndex] : lightBufferCurrent() offset:0 atIndex:4];
+    [enc setBuffer:clusterPipeline ? clusterIndices[frameIndex] : lightBufferCurrent() offset:0 atIndex:5];
+    [enc setBytes:&sun length:sizeof(sun) atIndex:6];
+    [enc setBytes:&cameraUniforms length:sizeof(cameraUniforms) atIndex:7];
+    [enc setBytes:&ground length:sizeof(ground) atIndex:8];
+    for (NSUInteger k = 0; k < 3; ++k) [enc setTexture:streetProbes.seen[k] atIndex:k];
+    [enc setTexture:streetProbes.levels[0] atIndex:3];
+    [enc setTexture:physicalRoughCube atIndex:4];
+    [enc setTexture:shadowMap atIndex:5];
+    [enc setTexture:textureOrWhite(terrainHorizonTex) atIndex:6];
+    [enc setTexture:(cloudMapTexture ?: defaultWhiteTexture) atIndex:7];
+    [enc setSamplerState:shadowSampler atIndex:0];
+    [enc setSamplerState:mipClampSampler atIndex:1];
+    for (int i : turns) {
+        const Vec3& at = streetProbes.probe(i).position;
+        const simd_float4 probe = simd_make_float4(toSimd3(at), static_cast<float>(i));
+        [enc setBytes:&probe length:sizeof(probe) atIndex:0];
+        [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(Set::SIDE, Set::SIDE, 6), group) threadsPerThreadgroup:group];
+    }
+    [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+    [enc setComputePipelineState:probePrefilterPipeline];
+    [enc setTexture:streetProbes.sharpest atIndex:1];
+    for (NSUInteger mip = 1; mip < Set::MIPS; ++mip) {
+        [enc setTexture:streetProbes.levels[mip] atIndex:0];
+        const NSUInteger side = Set::SIDE >> mip;
+        for (int i : turns) {
+            const simd_float2 rule = {static_cast<float>(mip) / (Set::MIPS - 1), static_cast<float>(i)};
+            [enc setBytes:&rule length:sizeof(rule) atIndex:0];
+            [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(side, side, 6), group) threadsPerThreadgroup:group];
+        }
+    }
+    [enc endEncoding];
+}
+
 // The level's (`render.gi`). Without rays for them: the sky's light alone, as before.
 void MetalRenderer::setGlobalIllumination(const GiSettings& settings) {
     GiSettings s = settings;
@@ -4307,6 +4557,8 @@ void MetalRenderer::Impl::traceReflections(const CameraUniforms& camera, id<MTLT
     [enc setTexture:rainMap atIndex:4];
     [enc setTexture:defaultWhiteTexture atIndex:5];
     [enc setTexture:physicalRoughCube atIndex:6];
+    [enc setBuffer:streetProbeState offset:0 atIndex:10];
+    [enc setTexture:(streetProbes.light ?: noReflectLight) atIndex:7];
     [enc setSamplerState:shadowSampler atIndex:0];
     [enc setSamplerState:mipClampSampler atIndex:1];
     const MTLSize group = MTLSizeMake(8, 8, 1);
@@ -4577,14 +4829,6 @@ void MetalRenderer::Impl::createCrowd(id<MTLLibrary> library) {
 bool MetalRenderer::supportsGpuCrowd() const {
     const bool headset = impl->surface && impl->surface->xrViewCount() > 0;
     return impl->crowd.place && !headset;
-}
-
-// Room for `bytes` in one of the crowd's buffers, with some to spare. True: it is a new one, and empty.
-static bool roomFor(id<MTLDevice> device, id<MTLBuffer> __strong& buffer, size_t bytes,
-                    MTLResourceOptions where = MTLResourceStorageModeShared) {
-    if (buffer && buffer.length >= bytes) return false;
-    buffer = [device newBufferWithLength:std::max<size_t>(bytes + bytes / 2, 256) options:where];
-    return true;
 }
 
 template <typename T>
@@ -5325,11 +5569,6 @@ void MetalRenderer::Impl::jitterCamera(double jitterX, double jitterY) {
     u.invViewProjection = simd_mul(steadyInvViewProjection, back);
 }
 
-static simd_float3 toSimd3(const Vec3& v) {
-    return {static_cast<float>(v.x), static_cast<float>(v.y),
-            static_cast<float>(v.z)};
-}
-
 // SHADOW CASTER SELECTION — the shadow pass's own culling model, replacing a
 // bounding sphere of twice the cascade radius.
 //
@@ -5690,6 +5929,10 @@ void MetalRenderer::setAtmosphere(const AtmosphereRenderParams& atmosphere) {
 }
 
 void MetalRenderer::setReflectionProbes(const std::vector<ReflectionProbe>& probes) {
+    impl->streetProbes.set(probes);
+    // (a level's own few, for the classic sky, each have a reach; ProbeSystem's have none and are for the physical one)
+    if (!probes.empty() && std::none_of(probes.begin(), probes.end(), [](const ReflectionProbe& p) { return p.influenceRadius > 0; }))
+        return;
     if (probes.empty()) {
         impl->probeUniforms.probeCount = 0;
         impl->probeCount = 0;
@@ -5860,6 +6103,8 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                 impl->bindLampLists(enc, false);
                 impl->bindProbes(enc, false);
                 impl->bindRain(enc, false);
+                impl->streetProbeState = impl->streetProbes.state(impl->device, impl->frameIndex, false);
+                impl->bindStreetProbes(enc);
 
                 // Draw skybox (HDR equirect or procedural — see ADR-0016). Baking
                 // it into the cube faces is what makes IBL track the environment.
@@ -6023,6 +6268,10 @@ void MetalRenderer::Impl::queue(MeshHandle handle, const Mat4& transform, const 
     }
     dc.material = material;
     dc.draw = drawUniformsOf(material);
+    if (streetProbes.open()) {   // (a probe's face, not the camera's picture)
+        if (!(material.flags & (RenderMaterial::FLAG_SHADOW_ONLY | RenderMaterial::FLAG_OVERLAY))) streetProbes.add(dc);
+        return;
+    }
     dc.distanceToCamera =
         static_cast<float>((dc.transform.transformPoint(Vec3(0, 0, 0)) - currentCameraPos).lengthSquared());
     if (lastTransform) {
@@ -6691,8 +6940,15 @@ void MetalRenderer::endFrame() {
     if (impl->physicalOn) {
         if (viewPass == 0) impl->drawPhysicalSky();
         impl->drawPhysicalAir();
+        if (viewPass == 0) {
+            impl->streetProbeState = impl->streetProbes.state(impl->device, impl->frameIndex, false);
+            impl->captureProbeFaces();
+            impl->relightProbes(impl->shadowUniforms);
+        }
         if (viewPass == 0 && probes && impl->rayScene.hasTop()) impl->gatherProbes(giSurfaces, debugView);
     }
+    if (viewPass == 0)
+        impl->streetProbeState = impl->streetProbes.state(impl->device, impl->frameIndex, impl->physicalOn && reflectionProbesEnabled);
 
     // --- The depth prepass, and the ambient occlusion from it, which the lit pass takes from its indirect light ---
     const bool oneView = xrViewsToRender <= 1;
@@ -6798,6 +7054,7 @@ void MetalRenderer::endFrame() {
         impl->bindLampLists(impl->currentEncoder, true);
         impl->bindProbes(impl->currentEncoder, true);
         impl->bindRain(impl->currentEncoder, true);
+        impl->bindStreetProbes(impl->currentEncoder);
     };
     bindLit();
 

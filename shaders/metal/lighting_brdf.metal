@@ -30,6 +30,11 @@ float distanceAttenuation(float dist, float range, float nearest = 0.0) {
     return window * window / max(d * d, 1e-4);
 }
 
+// What a surface mirrors of the light from all round, by its roughness; the rest is there to scatter
+float3 fresnelSchlickRoughness(float cosTheta, float3 f0, float roughness) {
+    return f0 + (max(float3(1.0 - roughness), f0) - f0) * pow(saturate(1.0 - cosTheta), 5.0);
+}
+
 // --- The lamps that reach a point (clustered lights, ADR-0361) ---
 //
 // The rest of this file follows shaders/vulkan/lighting_common.glsl at ea0bca24 and globals.glsl's clusterCellAt.

@@ -221,19 +221,12 @@ fragment float4 fragmentComposite(
         return encodeForTarget(ssr.rgb * ssr.a, params.targetEncodesSRGB, false);
     }
     if (params.debugView == 3) {
-        // Depth — linearized on a log scale so it reads usefully at any near/far
-        // ratio (a wide far plane otherwise pins a close scene to ~white).
-        // white = near, black = far/background.
-        float near = camera.nearPlane, far = camera.farPlane;
-        float linZ = max(linearizeReverseZ(depth, near, far), near);
-        float lin = (depth <= 0.0)
-            ? 0.0                                            // background
-            : saturate(1.0 - log2(linZ / near) / log2(far / near));
-        return encodeForTarget(float3(lin), params.targetEncodesSRGB, false);
+        // How near (the lit pass wrote it: white near, black as far as the shadows reach, as on Vulkan)
+        return encodeForTarget(depth <= 0.0 ? float3(0.0) : sceneColor.sample(smp, in.uv).rgb, params.targetEncodesSRGB, false);
     }
     if (params.debugView == 4) {
-        // View-space normals visualization
-        const float3 n = (camera.view * float4(gbufNormal(normalTexture.read(at)), 0.0)).xyz * 0.5 + 0.5;
+        // The normals, in the world's directions (as Vulkan shows them)
+        const float3 n = gbufNormal(normalTexture.read(at)) * 0.5 + 0.5;
         if (depth <= 0.0)
             return encodeForTarget(float3(0.5, 0.5, 1.0), params.targetEncodesSRGB, false);
         return encodeForTarget(n, params.targetEncodesSRGB, false);
@@ -273,6 +266,12 @@ fragment float4 fragmentComposite(
             return encodeForTarget(float3(0.0), params.targetEncodesSRGB, false);
         return encodeForTarget(sceneColor.sample(smp, in.uv).rgb, params.targetEncodesSRGB, false);
     }
+
+    if (params.debugView == 9)   // roughness: what the reflections go by (black a mirror)
+        return encodeForTarget(depth <= 0.0 ? float3(0.0, 0.0, 0.3) : float3(gbufRoughness(normalTexture.read(at))),
+                               params.targetEncodesSRGB, false);
+    if (params.debugView >= 10)  // the rest are the lit pass's own, as it wrote them
+        return encodeForTarget(depth <= 0.0 ? float3(0.0) : sceneColor.sample(smp, in.uv).rgb, params.targetEncodesSRGB, false);
 
     // --- Normal rendering ---
     float3 hdrColor;

@@ -493,6 +493,19 @@ struct GPUReflectionProbe {
     int32_t     probeIndex;   // index into cubemap array
 };
 
+// THE REFLECTION PROBES ALONG THE STREETS AND IN THE CAMERA'S STOREY (ADR-0373, 0374; reflect_probes.metal)
+#define RT_REFLECT_PROBES 64
+#define RT_REFLECT_GRID 64   // cells a side of the plan that says which probes a place may read
+struct ReflectProbe {
+    simd_float4 position;    // w 1: it has been lit
+    simd_float4 boxMin, boxMax;
+};
+struct ReflectProbes {
+    simd_float4 grid;        // x how many probes, yz the plan's corner, w a cell's side (m)
+    ReflectProbe probes[RT_REFLECT_PROBES];
+    uint32_t cells[RT_REFLECT_GRID * RT_REFLECT_GRID];   // the ProbeGrid's: 1 + a probe in each of the low three bytes
+};
+
 struct ProbeUniforms {
     int32_t probeCount;
     int32_t maxMipLevel;   // number of roughness mip levels in cubemap

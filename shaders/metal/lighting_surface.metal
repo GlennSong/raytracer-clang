@@ -56,7 +56,9 @@ float leafCut(float alpha, float mip, uint flags, uint textureFlags, float3 worl
 // upsample that keeps only the texels found at this surface's own depth: a pane of glass in front of a wall, a blade of
 // grass, a thing past the prepass's reach match none and take none (1). Plain white is "off".
 // Follows shaders/vulkan/mesh.frag sceneOcclusion at cc84070.
-float sceneOcclusion(texture2d<float> map, float2 pixel, float depth, constant CameraUniforms& camera) {
+// `matched` 0: nothing there was at this surface's depth, so none was found for it (view 17)
+float sceneOcclusion(texture2d<float> map, float2 pixel, float depth, constant CameraUniforms& camera, thread float& matched) {
+    matched = 1.0;
     if (camera.screenSize.x < 1.0) return 1.0;   // (a reflection probe's bake has no screen)
     const int2 size = int2(map.get_width(), map.get_height());
     const float2 p = pixel / camera.screenSize * float2(size) - 0.5;
@@ -71,6 +73,7 @@ float sceneOcclusion(texture2d<float> map, float2 pixel, float depth, constant C
         sum += t.x * bilinear * same;
         wsum += bilinear * same;
     }
+    matched = saturate(wsum);
     return wsum > 1e-4 ? sum / wsum : 1.0;
 }
 
@@ -119,7 +122,9 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          texture2d<float> occlusionMap,
                          sampler shadowSampler,
                          sampler envSampler,
-                         sampler texSampler) {
+                         sampler texSampler,
+                         StreetProbes street,
+                         thread ProbeTexel* capture = nullptr) {   // (given: what the surface is, for a probe, and no light)
     // (the derivatives first: they need the whole quad, and the cuts below end parts of it)
     const float3 posDx = dfdx(geom.worldPosition), posDy = dfdy(geom.worldPosition);
     const float2 uvDx = dfdx(geom.texcoord), uvDy = dfdy(geom.texcoord);
@@ -234,7 +239,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     uint tf = layered ? 0u : mat.textureFlags;
     // THE GROUND UNDER THE SEA: too deep to be seen through the water over it, so it is filled dark, not shaded layer by
     // layer (ADR-0631). A camera at the water or under it (a swimmer) sees it all.
-    if (layered && geom.worldPosition.y < draw.featureStrength.y - seaHiddenDepth() &&
+    if (layered && !capture && geom.worldPosition.y < draw.featureStrength.y - seaHiddenDepth() &&
         camera.cameraPosition.y > draw.featureStrength.y + 5.0) {
         GBufferOut hidden;
         hidden.color = float4(0.0, 0.0, 0.0, 1.0);
@@ -417,6 +422,11 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     float3 viewDir = normalize(camera.cameraPosition - geom.worldPosition);
     // FLAG_FRONT_ONLY (128): the back of this surface does not exist.
     if ((mat.flags & MaterialFlag_FrontOnly) && dot(normal, viewDir) < 0.0) discard_fragment();
+    if (capture) {
+        *capture = {float4(albedo, mtl), float4(normal * 0.5 + 0.5, rough),
+                    float4(emit * lightData.skyPhysical3.y, length(toEye) * ((mat.flags & MaterialFlag_Indoor) ? -1.0 : 1.0))};
+        return GBufferOut{};
+    }
     float NdotV = max(dot(normal, viewDir), 0.0);
 
     // Albedo debug view: output the final material color (after texture + tint),
@@ -447,10 +457,10 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         for (int i = 0; i < count; i++) {
             if (viewDepth < shadowData.cascadeSplit[i]) { c = i; break; }
         }
-        float3 tint = (c == 0) ? float3(1.0, 0.4, 0.4)
-                    : (c == 1) ? float3(0.4, 1.0, 0.4)
-                    : (c == 2) ? float3(0.4, 0.4, 1.0)
-                               : float3(1.0, 1.0, 0.4);
+        float3 tint = (c == 0) ? float3(1.0, 0.0, 0.0)
+                    : (c == 1) ? float3(0.0, 1.0, 0.0)
+                    : (c == 2) ? float3(0.0, 0.0, 1.0)
+                               : float3(1.0, 1.0, 0.0);
         GBufferOut dbg;
         dbg.color = float4(tint, 1.0);
         dbg.gbuffer = gbufNothing();
@@ -496,7 +506,10 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     float3 ambientShadow = physical ? float3(1.0)
                                     : mix(float3(1.0), shadowData.shadowTint, (1.0 - sunV) * shadowData.ambientStrength);
 
-    float3 reflectDir = reflect(-viewDir, normal);
+    // A rough surface's reflection comes from nearer its normal than a mirror's would (Lagarde & de Rousiers 2014): by the
+    // mirror's direction a road seen at a low angle showed a smear of the houses beside it, not the sky above
+    const float smoothness = 1.0 - rough;
+    float3 reflectDir = normalize(mix(normal, reflect(-viewDir, normal), smoothness * (sqrt(smoothness) + rough)));
     float3 f0 = mix(float3(0.04), albedo, mtl);
     // a film of water reflects 2 % head-on, not a dielectric's 4 %; a puddle, its floor's own sheen under it (ADR-0614)
     f0 = mix(f0, float3(0.02), rainWater.film * (1.0 - mtl));
@@ -539,9 +552,14 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         dbg.gbuffer = gbufNothing();
         return dbg;
     }
-    if (indoors && probeParams.probeCount == 0) {
+    // Under the physical sky: the street's own probe, or the storey's, where one holds the surface (ADR-0373, 0380)
+    float3 mirroredSky = float3(0.0);
+    if (physical) {
+        mirroredSky = indoors ? envDiffuse
+                              : envPrefilteredRadiance(reflectDir, normal, rough, env, prefilteredEnv, envSampler, lightData);
+        mirroredSky = street.reflection(geom.worldPosition, reflectDir, rough, mirroredSky, indoors);
         const float2 brdf = brdfLUT.sample(envSampler, float2(NdotV, rough)).rg;
-        envSpecular = (f0 * brdf.x + brdf.y) * envDiffuse;
+        envSpecular = (f0 * brdf.x + brdf.y) * mirroredSky;
     } else if (probeParams.probeCount > 0) {
         envSpecular = sampleReflectionProbes(geom.worldPosition, reflectDir,
                                               rough, normal, NdotV, f0,
@@ -560,9 +578,11 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // THE OCCLUSION OF THE INDIRECT LIGHT (ADR-0651): the material's own baked map and the scene's, on the light from all
     // round only -- the sky's and the reflections -- never the sun's or a lamp's own beam: a crevice is dark because the
     // sky can't see into it, not because the sun is dimmer there.
-    const float occlusion = ao * sceneOcclusion(occlusionMap, geom.pixel, viewDepth, camera);
+    float matched;
+    const float occlusion = ao * sceneOcclusion(occlusionMap, geom.pixel, viewDepth, camera, matched);
     const float3 diffuseVisibility = occlusionMultiBounce(occlusion, albedo);
     const float specularVisibility = specularOcclusion(NdotV, occlusion, rough);
+    const float3 openSpecular = envSpecular;   // (a pane's: what occludes at its pixel is what stands behind it)
     envSpecular *= specularVisibility;
 
     // NEAR THE CAMERA THE RAYS ANSWER (ADR-0376, ray_reflect.metal): their share of the sky's reflection goes out here, and
@@ -620,17 +640,45 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     }
 
     float3 ambientDiffuse = albedo * envDiffuse * lightData.ambientTint
-                          * lightData.ambientMultiplier * (1.0 - mtl) * diffuseVisibility;
+                          * lightData.ambientMultiplier * (1.0 - mtl) * diffuseVisibility
+                          * (1.0 - fresnelSchlickRoughness(max(NdotV, 1e-4), f0, rough));
     // (a glow's emission brought into the physical sky's units, ADR-0369; 1 under any other sky)
     float3 color = emit * lightData.skyPhysical3.y + directLight
                  + (ambientDiffuse + envSpecular) * ambientShadow;
+
+    // Debug views as Vulkan's mesh.frag draws them: 3 how near, 10 what the surface mirrors of its surroundings, 17 the
+    // occlusion as applied (magenta where none was found), 18 whose light it is: red all round, green lamps, blue the sun
+    const int view = shadowData.debugShadow;
+    if (view == 3 || view == 10 || view == 17 || view == 18) {
+        float3 shown;
+        if (view == 3) {
+            const float reach = shadowData.cascadeCount > 0 ? shadowData.cascadeSplit[shadowData.cascadeCount - 1] : 200.0;
+            shown = float3(saturate(1.0 - viewDepth / max(reach, 1e-3)));
+        } else if (view == 10) {
+            shown = envSpecular * ambientShadow * lightData.preExposure;
+        } else if (view == 17) {
+            shown = mix(float3(0.8, 0.0, 0.8), float3(occlusion), matched);
+        } else {
+            const float3 luma = float3(0.2126, 0.7152, 0.0722);
+            const float bounce = indoors ? (1.0 - giCoverage) * dot(diffuseVisibility, luma) : 0.0;
+            const float bounced = dot(evaluateLighting(geom.worldPosition, normal, viewDir, albedo, mtl, rough, f0, lightData, lamps, float3(0.0), bounce), luma);
+            const float beams = dot(evaluateLighting(geom.worldPosition, normal, viewDir, albedo, mtl, rough, f0, lightData, lamps, float3(0.0), 0.0), luma);
+            const float around = dot((ambientDiffuse + envSpecular) * ambientShadow, luma), direct = dot(directLight, luma);
+            shown = float3(around + bounced - beams, beams, direct - bounced) / max(direct + around, 1e-6);
+        }
+        GBufferOut dbg;
+        dbg.color = float4(shown, 1.0);
+        dbg.gbuffer = gbufNothing();
+        return dbg;
+    }
 
     float alpha = mat.opacity * mapAlpha;
     if (isSea || isRiver) {
         float foam = river.foam, depth = river.depth, absorb = river.absorb;
         if (isSea) { foam = sea.foam; depth = max(meshUV.x, 0.0); absorb = SEA_ABSORB; }
         const float2 brdf = brdfLUT.sample(envSampler, float2(NdotV, rough)).rg;
-        const float3 sky = envPrefilteredRadiance(reflectDir, normal, rough, env, prefilteredEnv, envSampler, lightData) * skyShare;
+        const float3 sky = (physical ? mirroredSky : envPrefilteredRadiance(reflectDir, normal, rough, env, prefilteredEnv, envSampler,
+                                                                            lightData)) * skyShare;
         const float4 water = waterOverBed(color, sky, f0 * brdf.x + brdf.y, depth, absorb, foam);
         color = water.rgb;
         alpha = water.a;
@@ -741,7 +789,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         const float2 brdf = brdfLUT.sample(envSampler, float2(NdotV, rough)).rg;
         const float3 reflectance = glassReflectance(own, f0, brdf);
         const float3 ambient = lightData.ambientTint * lightData.ambientMultiplier;
-        float3 reflected = envSpecular * ambient * ambientShadow;
+        float3 reflected = openSpecular * ambient * ambientShadow;
         if (own) {
             // the room behind the viewer: its walls in the day's light, its lamps, the ceiling's panels
             const float3 mirrored = reflect(-viewDir, dot(normal, viewDir) < 0.0 ? -normal : normal);

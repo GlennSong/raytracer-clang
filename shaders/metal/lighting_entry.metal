@@ -291,6 +291,8 @@ vertex FragmentData vertexCrowd(
     constant RainUniforms& rainState [[buffer(15)]],      \
     device const GiState& giState [[buffer(16)]],         \
     device const float4* giSlots [[buffer(17)]],          \
+    device const ReflectProbes& reflectProbes [[buffer(18)]], \
+    texturecube_array<float> reflectLight [[texture(26)]], \
     depth2d_array<float> shadowMap [[texture(0)]],        \
     texturecube_array<float> cubemapArray [[texture(1)]], \
     texture2d<float> brdfLUT [[texture(2)]],              \
@@ -328,7 +330,8 @@ vertex FragmentData vertexCrowd(
     GiProbes{&giState, giSlots, giLight, giReach}, shadowData, probeParams,                                      \
     probes, env, ground, groundNormalMap, groundCoverMap, groundMacroMap, groundHorizonMap,                      \
     shadowMap, glassMap, cubemapArray, brdfLUT, albedoMap, metalRoughMap, normalMap, aoMap, emissiveMap,   \
-    prefilteredEnv, irradianceEnv, airLight, airThrough, cloudMap, occlusionMap, shadowSampler, envSampler, texSampler
+    prefilteredEnv, irradianceEnv, airLight, airThrough, cloudMap, occlusionMap, shadowSampler, envSampler, texSampler, \
+    StreetProbes{reflectProbes, reflectLight}
 
 // (where none were traced the mask is a single texel that says so)
 uint2 lampShadowsAt(texture2d<uint> mask, float2 pixel) {
@@ -376,6 +379,19 @@ fragment GBufferOut fragmentMain(VertexOut in [[stage_in]], constant MaterialUni
 fragment GBufferOut fragmentMainInstanced(FragmentData in [[stage_in]], LIT_BINDINGS) {
     if (camera.wireColor.w > 0.5) return wireLine(camera);
     return shadeSurface(geometryOf(in), materialOf(in), LIT_ARGUMENTS);
+}
+
+// A REFLECTION PROBE'S FACE (ADR-0372): the same surfaces, kept unlit. The ground and water, then everything else.
+fragment ProbeTexel fragmentProbeCapture(VertexOut in [[stage_in]], constant MaterialUniforms& material [[buffer(3)]],
+                                         LIT_BINDINGS) {
+    ProbeTexel texel;
+    shadeSurface(geometryOf(in), materialOf(in, material), LIT_ARGUMENTS, &texel);
+    return texel;
+}
+fragment ProbeTexel fragmentProbeCaptureInstanced(FragmentData in [[stage_in]], LIT_BINDINGS) {
+    ProbeTexel texel;
+    shadeSurface(geometryOf(in), materialOf(in), LIT_ARGUMENTS, &texel);
+    return texel;
 }
 
 // THE LIT PASS OVER A DEPTH PREPASS: the same two, but [[early_fragment_tests]] runs the Equal depth test BEFORE this

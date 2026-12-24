@@ -23,6 +23,7 @@ kernel void rayReflect(
     device const RaySurface* surfaces [[buffer(7)]],
     constant RainUniforms& rainState [[buffer(8)]],
     constant EnvUniforms& env [[buffer(9)]],
+    device const ReflectProbes& reflectProbes [[buffer(10)]],
     texture2d<float, access::read> depthTex [[texture(0)]],
     texture2d<float, access::read> gbuffer [[texture(1)]],
     texture2d<float, access::write> raw [[texture(2)]],
@@ -30,6 +31,7 @@ kernel void rayReflect(
     depth2d<float> rainMap [[texture(4)]],
     texture2d<float> none [[texture(5)]],
     texturecube<float> sky [[texture(6)]],
+    texturecube_array<float> reflectLight [[texture(7)]],
     sampler compare [[sampler(0)]],
     sampler envSampler [[sampler(1)]],
     uint2 at [[thread_position_in_grid]]
@@ -61,8 +63,9 @@ kernel void rayReflect(
         const HitSurface h = world.surfaceAt(hit, R);
         light = world.shade(h, R, world.skyFill(h) * lightData.ambientTint * lightData.ambientMultiplier);
         light *= exp(-0.00002 * hit.distance);   // the air between
-    } else {   // past the near scene: what the lit pass would have mirrored
-        light = gbufIndoor(g) ? indoorSkyFill(lightData) : envPrefilteredRadiance(R, N, roughness, env, sky, envSampler, lightData);
+    } else {   // past the near scene: the probe's picture of what is further, or the sky
+        const float3 past = envPrefilteredRadiance(R, N, roughness, env, sky, envSampler, lightData);
+        light = StreetProbes{reflectProbes, reflectLight}.reflection(P, R, roughness, past, gbufIndoor(g));
     }
     const float share = rayShare(camera, camDist, roughness);
     raw.write(float4(light * (gbufSpecular(g) * share * lightData.preExposure), share), at);

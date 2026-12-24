@@ -120,7 +120,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   (`vertexWater`): blended over its bed, but writing depth and its normal, which reflections start from. Its depth test
   is GreaterEqual because the far sea is held on the far plane, where the cleared depth is also 0. The sea's three maps
   sit in the material's occlusion, metallic-roughness and emissive slots; the vertex stage reads them as well (vertex
-  textures 0 to 2) to lift the waves. `DrawUniforms::sea*` say where they lie. Reflection probes do not draw water.
+  textures 0 to 2) to lift the waves. `DrawUniforms::sea*` say where they lie. The older reflection probes (`bakeProbes`) do not draw water.
 - **The lamps** (`binLights`, ADR-0361): every point and spot is in `clusterLightRing`, up to 4,096, and the first thing in
   the frame's command buffer lists them by froxel. A lit fragment stage reads its own froxel's list at fragment buffers 11
   to 14, so an encoder that draws with one calls `bindLampLists`; with `use` false (the reflection probes) or in a headset
@@ -176,6 +176,11 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   `noProbes`, all zero, stands in when none were gathered. The rooms' slots are `../room_probe_pool.h`'s, which has no
   Metal in it and a test. `overlay probes on` draws them, `gi? x y z` prints what those round a point hold, and `view 12`
   to `16` show it on surfaces.
+- **The reflection probes** (`captureProbeFaces`, `relightProbes`, `reflect_probes.h`; ADR-0372 to 0375): what is drawn
+  between `beginProbeFace` and `endProbeFace` goes to that face's list, not the frame's. The faces are drawn unlit once the
+  sky is, mirrored left to right (so counterclockwise in front), then four probes a frame are lit. Every lit encoder calls
+  `bindStreetProbes` (fragment buffer 18, texture 26). `setReflectionProbes` with an `influenceRadius` is the older kind, a
+  level's own, for the classic sky. `RT_PROBES=0` turns the streets' off, `view 10` shows reflections alone.
 - **The panes that mirror the real room** (`windowsDue`, `windowPass`; ADR-0649): the viewer's own near panes are drawn a
   second time into a G-buffer and depth of their own, and `traceReflections` runs again on those. After the clouds, which
   would cover it. Their rules go in `CameraUniforms::rays` of a copy, w 2.
@@ -242,6 +247,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `cluster_bin.metal` | Compute: `clusterBin`, which lamps reach which froxel of the view, and which box of the world round the camera. After `lighting_brdf` (`clusterSliceOf`) |
 | `ui.metal` | `vertexUi`/`fragmentUi`: the game's own UI, quads over the finished picture |
 | `gi_probes.metal` | `struct GiProbes`: the light probes' light at a point, outdoors (`irradiance`) and in a room (`roomIrradiance`). Before `rain_open` |
+| `reflect_probes.metal` | `struct StreetProbes`: what a reflection probe holds in a direction. Before `lighting_surface` |
+| `reflect_probes_relight.metal` | Compute: `probeRelight` (a probe's faces, lit), `probePrefilter` (its rougher levels). After `shadows`, `lighting_brdf`, `environment` |
 | `rain_open.metal` | `rainMapOpen`, and opens `struct Rain`, whose functions `shaders/vulkan/rain.glsl` (loaded next, as it is) and `rain.metal` are |
 | `rain.metal` | The rest of `struct Rain`: `rainOpen` (does the rain reach here), `rainNearLight`, `sheet` (the far rain), `onGround` (wet surfaces and puddles), `onPerson`, `onOpenWater`. Closes it. Then compute: `rainLightKernel`, `rainCover`. After `lighting_brdf` (`clusterCellAt`), before `lighting_surface` |
 | `material_features.metal` | `featureTriplanar`, `featureVariation`, `featureTopLayer` (`DrawUniforms::feature*`), `derivedNormal` (bark blend). Before `lighting_surface` |

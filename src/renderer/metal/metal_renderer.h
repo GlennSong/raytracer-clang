@@ -90,6 +90,9 @@ public:
     void requestGiDump() override;
     bool giDump(GiProbeDump& out) const override;
     void setReflectionProbes(const std::vector<ReflectionProbe>& probes) override;
+    bool supportsProbeCapture() const override;
+    void beginProbeFace(uint32_t probe, int face, const Vec3& eye) override;
+    void endProbeFace() override;
     void setAtmosphere(const AtmosphereRenderParams& atmosphere) override;
     void drawTerrain(MeshHandle handle, const RenderMaterial& material,
                      float morphStart, float morphEnd) override;

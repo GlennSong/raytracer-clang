@@ -27,6 +27,13 @@ float gbufRoughness(float4 t) { return fmod(floor(t.b * 255.0 + 0.5), 128.0) / 1
 bool gbufIndoor(float4 t) { return t.b * 255.0 + 0.5 >= 128.0; }
 float gbufSpecular(float4 t) { return t.a; }
 
+// What a reflection probe's face keeps of a surface (reflect_probes_relight.metal): what it is, not how it is lit
+struct ProbeTexel {
+    float4 paint [[color(0)]];    // a the metalness
+    float4 facing [[color(1)]];   // the normal * 0.5 + 0.5; a the roughness
+    float4 glow [[color(2)]];     // a how far it is from the probe (m), below zero for a room's surface
+};
+
 // The share of a pixel's reflection the rays answer for (CameraUniforms::rays): the lit pass takes out what they put back
 float rayShare(constant CameraUniforms& camera, float distance, float roughness) {
     return (1.0 - smoothstep(camera.rays.x - camera.rays.y, camera.rays.x, distance)) *
