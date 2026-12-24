@@ -43,6 +43,7 @@ struct LampLists {
     uint2 shadows = uint2(0xFFFFFFFFu);   // this pixel's of the lamps' shadow mask (lamp_shadow.metal): none traced
     bool aroundCamera = false;            // a ray's hit: the world boxes' list first (ADR-0640), where it lies in one
     float nearest = 0.0;                  // ...and lit as if no lamp were nearer than this (m)
+    bool matte = false;                   // ...and without highlights
 };
 
 int clusterSliceOf(constant ClusterUniforms& c, float depth) {
@@ -104,7 +105,7 @@ float3 roomBounce(GPUClusterLight lamp, float3 worldPos) {
 // The surface being lit, as every light sees it
 struct LitPoint {
     float3 worldPos, normal, viewDir, albedo, f0;
-    float metallic, a2, NdotV;
+    float metallic, a2, NdotV, shine;
 };
 
 // Light arriving from L, `radiance` its colour times how much of it gets here: GGX specular and Lambert diffuse
@@ -112,7 +113,7 @@ float3 shadeFrom(LitPoint p, float3 L, float3 radiance) {
     const float NdotL = max(dot(p.normal, L), 0.0);
     const float3 H = normalize(L + p.viewDir);
     const float3 F = fresnelSchlickVec(max(dot(p.viewDir, H), 0.0), p.f0);
-    const float3 specular = distributionGGX(max(dot(p.normal, H), 0.0), p.a2) * visibilitySmithGGX(p.NdotV, NdotL, p.a2) * F;
+    const float3 specular = distributionGGX(max(dot(p.normal, H), 0.0), p.a2) * visibilitySmithGGX(p.NdotV, NdotL, p.a2) * F * p.shine;
     // Energy balance: light reflected specularly (F) doesn't also diffuse.
     const float3 diffuse = (1.0 - F) * (1.0 - p.metallic) * p.albedo * (1.0 / M_PI_F);
     return (diffuse + specular) * radiance * NdotL;
@@ -143,7 +144,8 @@ float3 evaluateLighting(float3 worldPos, float3 normal, float3 viewDir,
                          float3 directShadow, float bounceShare) {
     // Alpha floor keeps the GGX highlight finite on perfectly smooth surfaces.
     const float a = max(roughness * roughness, 0.002);
-    const LitPoint p = {worldPos, normal, viewDir, albedo, f0, metallic, a * a, max(dot(normal, viewDir), 1e-4)};
+    const LitPoint p = {worldPos, normal, viewDir, albedo, f0, metallic, a * a, max(dot(normal, viewDir), 1e-4),
+                        lamps.matte ? 0.0 : 1.0};
     float3 light = float3(0.0), bounce = float3(0.0);
 
     uint first, count;

@@ -169,6 +169,11 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   changes `envSpecular` must change `rayWeight` too. `CameraUniforms::rays` carries the rules, w 1 only when they are
   traced this frame. A hit is shaded from a `RaySurface` an instance, which names its mesh's buffers by address:
   `RayScene::bindSurfaces` makes them readable.
+- **The light probes** (`gatherProbes`, `light_probes.h`; ADR-0627): gathered once the sky is drawn and before the prepass,
+  a threadgroup a probe and a thread a ray, reading last frame's copy of what they write. Every lit encoder calls
+  `bindProbes` (fragment buffers 16 and 17, textures 24 and 25; 10 and 11 are the skybox's, in the same pass);
+  `noProbes`, all zero, stands in when none were gathered. The rooms' slots are `../room_probe_pool.h`'s, which has no
+  Metal in it and a test. `gi? x y z` prints what the probes round a point hold; `view 12` to `16` show it.
 - **`viewNormalTexture` holds two things in turn:** view-space normals from the prepass (the ambient occlusion and the
   lamps' shadows read those), then the lit pass's G-buffer, world-space (SSR, the rays, the composite).
 - **The lamps' shadows** (`traceLampShadows`, `lamp_shadow.metal`; ADR-0667): a half-size mask between the prepass and
@@ -231,6 +236,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `lighting_brdf.metal` | `distributionGGX`, `visibilitySmithGGX`, `distanceAttenuation`; the lamps that reach a point: `LampLists`, `clusterCellAt`, `shadeLamp`, `roomLightInside`, `roomBounce`; `evaluateLighting` (Cook-Torrance) |
 | `cluster_bin.metal` | Compute: `clusterBin`, which lamps reach which froxel of the view, and which box of the world round the camera. After `lighting_brdf` (`clusterSliceOf`) |
 | `ui.metal` | `vertexUi`/`fragmentUi`: the game's own UI, quads over the finished picture |
+| `gi_probes.metal` | `struct GiProbes`: the light probes' light at a point, outdoors (`irradiance`) and in a room (`roomIrradiance`). Before `rain_open` |
 | `rain_open.metal` | `rainMapOpen`, and opens `struct Rain`, whose functions `shaders/vulkan/rain.glsl` (loaded next, as it is) and `rain.metal` are |
 | `rain.metal` | The rest of `struct Rain`: `rainOpen` (does the rain reach here), `rainNearLight`, `sheet` (the far rain), `onGround` (wet surfaces and puddles), `onPerson`, `onOpenWater`. Closes it. Then compute: `rainLightKernel`, `rainCover`. After `lighting_brdf` (`clusterCellAt`), before `lighting_surface` |
 | `material_features.metal` | `featureTriplanar`, `featureVariation`, `featureTopLayer` (`DrawUniforms::feature*`), `derivedNormal` (bark blend). Before `lighting_surface` |
@@ -246,6 +252,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `post_bloom.metal` | `bloomDownsample`, `bloomUpsample` |
 | `post_composite.metal` | `applyGrade`, `tonemapACES`/`tonemapAgX`, `vertexComposite`/`fragmentComposite` |
 | `ray_hit.metal` | `RayWorld`: what a ray meets, its colour, glow and light, and how much of the sun gets to it. After `rain`, `lamp_shadow` |
+| `gi_update.metal` | Compute `giUpdate`: the light probes, gathered. After `ray_hit` and `surface_terrain` (`terrainLayers`) |
 | `ray_reflect.metal` | Compute `rayReflect` and `rayReflectSmooth`, then `fragmentRayReflect`, which adds them to the scene. After `post_composite` (`CompositeOut`) |
 | `post_lens.metal` | `dofCocRadius`, `dofGather`, `fragmentLensWarp` |
 | `occlusion_depth.metal` | `occlusionReduce`: the farthest depth in each tile, for the CPU's occlusion culling |

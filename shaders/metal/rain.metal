@@ -14,8 +14,8 @@ float rainOpen(float3 worldPos, float3 N) {
 }
 
 // THE NEAR LIGHT ON A RAINDROP (ADR-0668): the lamps near it, each through a drop's forward-throwing phase, so a lamp
-// behind the rain lights it about ten times as much as one behind you. rgb the light, a how much of the sky's place the
-// light probes take: none, as Metal has no light probes yet (ADR-0627).
+// behind the rain lights it about ten times as much as one behind you; and the light probes', which take the sky's place as
+// far as they reach. rgb the light, a how far.
 // Follows shaders/vulkan/rain_light.glsl at 3e3de673.
 float3 rainLampLight(GPUClusterLight lamp, float3 p, float3 toEye) {
     const int type = int(lamp.typeRange.x);
@@ -33,6 +33,8 @@ float3 rainLampLight(GPUClusterLight lamp, float3 p, float3 toEye) {
     return lamp.colorOuter.rgb * (reach * phase);
 }
 float4 rainNearLight(float3 p, float3 toEye) {
+    float coverage;
+    const float3 round = probes.irradiance(p, -toEye, toEye, coverage);   // (E / pi: a white drop's radiance)
     float3 light = float3(0.0);
     uint first, count;
     if (clusterCellAt(lamps, p, first, count)) {
@@ -41,7 +43,7 @@ float4 rainNearLight(float3 p, float3 toEye) {
         for (int i = 0; i < lightData.lightCount && i < RT_MAX_LIGHTS; ++i)
             if (lightData.lights[i].type != LightType_Directional) light += rainLampLight(lightData.lights[i].lamp, p, toEye);
     }
-    return float4(light * (1.0 / M_PI_F), 0.0);
+    return float4(round * coverage + light * (1.0 / M_PI_F), coverage);
 }
 
 // THE FAR RAIN (Surface::RainSheet, ADR-0618), a path of its own before any lighting: nothing where no streak falls, and
@@ -203,8 +205,10 @@ kernel void rainLightKernel(constant RainUniforms& g [[buffer(0)]], device const
                             constant ClusterUniforms& clusters [[buffer(2)]], device const GPUClusterLight* lamps [[buffer(3)]],
                             device const uint* lampCells [[buffer(4)]], device const uint* lampIndices [[buffer(5)]],
                             constant float4x4& inverseViewProjection [[buffer(6)]],
+                            device const GiState& giState [[buffer(7)]], device const float4* giSlots [[buffer(8)]],
                             depth2d<float> map [[texture(0)]], texture2d<float> none [[texture(1)]],
-                            texture2d<float, access::write> out [[texture(2)]], sampler compare [[sampler(0)]],
+                            texture2d<float, access::write> out [[texture(2)]], texture2d<float> giLight [[texture(3)]],
+                            texture2d<float> giReach [[texture(4)]], sampler compare [[sampler(0)]],
                             uint2 at [[thread_position_in_grid]]) {
     const uint2 size = uint2(out.get_width(), out.get_height());
     if (any(at >= size)) return;
@@ -214,7 +218,8 @@ kernel void rainLightKernel(constant RainUniforms& g [[buffer(0)]], device const
     const float3 eye = g.cameraPosition.xyz, dir = normalize(clip.xyz / clip.w - eye);
     // (the camera is inside every ring; straight up or down, the sheet's top or bottom)
     const float3 p = eye + dir * (g.rainRings[ring] / max(length(dir.xz), 1e-3));
-    Rain rain = {g, map, compare, sampler2D{none}, lightData, LampLists{&clusters, lamps, lampCells, lampIndices}};
+    Rain rain = {g, map, compare, sampler2D{none}, lightData, LampLists{&clusters, lamps, lampCells, lampIndices},
+                 GiProbes{&giState, giSlots, giLight, giReach}};
     const float4 light = rain.rainNearLight(p, -dir);
     out.write(float4(light.rgb * g.cameraPosition.w, light.a), at);   // (pre-exposed; rainSheetNearLight takes it out)
 }

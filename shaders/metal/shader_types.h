@@ -234,6 +234,38 @@ struct LampShadowUniforms {
 };
 
 // What a ray's hit is shaded from (ray_hit.metal), one an instance of the near scene (ray_scene.h)
+// THE LIGHT PROBES' STATE (ADR-0627; gi_probes.metal says what they are), as gi_common.glsl's GiState has it but for the
+// probes' slots, which are a buffer of their own
+#define RT_GI_BOXES 2
+#define RT_GI_GROUND 4096      // a box's ground columns, at most
+#define RT_GI_ROOM_GRIDS 128
+struct GiRoomGrid {
+    simd_float4 place;    // its centre's x and z, then its long axis u's
+    simd_float4 span;     // the probes' half span along u and across it, their lowest y and highest
+    simd_int4   counts;   // points along u, up, across, and its first in the pool
+    float       ready;    // 0..1 how far its light counts: up as it is gathered, down as it is let go
+    float       _pad[3];
+};
+struct GiState {
+    simd_float4 origin[RT_GI_BOXES];   // xyz the grid index of the box's first probe, w metres between probes
+    simd_int4   counts[RT_GI_BOXES];   // xyz probes along each axis, w the box's first slot
+    simd_float4 params;                // x 0 off, 1 on, 2 gathering but not on surfaces; y the coarse box's fade (probes),
+                                       // z and w a surface point's step off it and toward the eye (m)
+    simd_int4   atlas;                 // x probes along a row, y rows, z the frame, w the boxes' probes
+    simd_float4 ground[RT_GI_BOXES];   // xy the first column's x and z, z metres between them, w how many along x (0: none)
+    simd_int4   rooms;                 // x the rooms' first slot, y how many in use, z the grids' inset (mm), w how many grids
+    struct GiRoomGrid roomGrid[RT_GI_ROOM_GRIDS];
+    float       groundH[RT_GI_BOXES * RT_GI_GROUND];
+};
+struct GiRound {           // one dispatch of gi_update.metal
+    uint32_t first, total;     // its first probe, in the round of all of them
+    float    hysteresis;       // how much of what a tile held stays
+    float    reach;            // how far a ray goes (m)
+    int32_t  fresh;            // 1: none of the old light is read
+    int32_t  rooms;            // 1: the room probes
+    int32_t  view;             // the debug view (14 to 16 change what is gathered)
+};
+
 struct RaySurface {
     simd_float4 albedoRough;     // rgb, w the roughness
     simd_float4 emissionMetal;   // rgb, w the metalness

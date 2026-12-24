@@ -51,7 +51,7 @@ kernel void rayReflect(
     LampLists lamps = {&clusters, lampData, lampCells, lampIndices};
     lamps.aroundCamera = true;
     lamps.nearest = 0.3;   // (a lamp head's size: a hit is lit from no nearer)
-    Rain rain = {rainState, rainMap, compare, sampler2D{none}, lightData, lamps};
+    Rain rain = {rainState, rainMap, compare, sampler2D{none}, lightData, lamps, GiProbes{}};
     const RayWorld world = {nearScene, surfaces, lightData, lamps, rain, cloudMap};
     const SceneHit hit = sceneTracer(false, raytracing::triangle_cull_mode::back)
                              .intersect(raytracing::ray(P + N * 0.03, R, 0.02, camera.rays.x * 2.0), nearScene, RAY_OPAQUE);

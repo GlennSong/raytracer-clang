@@ -289,6 +289,8 @@ vertex FragmentData vertexCrowd(
     device const uint* lampCells [[buffer(13)]],          \
     device const uint* lampIndices [[buffer(14)]],        \
     constant RainUniforms& rainState [[buffer(15)]],      \
+    device const GiState& giState [[buffer(16)]],         \
+    device const float4* giSlots [[buffer(17)]],          \
     depth2d_array<float> shadowMap [[texture(0)]],        \
     texturecube_array<float> cubemapArray [[texture(1)]], \
     texture2d<float> brdfLUT [[texture(2)]],              \
@@ -299,6 +301,8 @@ vertex FragmentData vertexCrowd(
     texture2d<float> emissiveMap [[texture(7)]],          \
     texturecube<float> prefilteredEnv [[texture(8)]],     \
     texturecube<float> irradianceEnv [[texture(9)]],      \
+    texture2d<float> giLight [[texture(24)]],             \
+    texture2d<float> giReach [[texture(25)]],             \
     texture2d<float> groundNormalMap [[texture(12)]],     \
     texture2d<float> groundCoverMap [[texture(13)]],      \
     texture2d<float> groundMacroMap [[texture(14)]],      \
@@ -320,7 +324,8 @@ vertex FragmentData vertexCrowd(
 #define LIT_ARGUMENTS_WITH(shadows)                                                                                     \
     draw, camera, lightData, LampLists{&clusters, lamps, lampCells, lampIndices, shadows},                       \
     Rain{rainState, rainMap, shadowSampler, sampler2D{rainLight}, lightData,                                     \
-         LampLists{&clusters, lamps, lampCells, lampIndices}}, shadowData, probeParams,                          \
+         LampLists{&clusters, lamps, lampCells, lampIndices}, GiProbes{&giState, giSlots, giLight, giReach}},    \
+    GiProbes{&giState, giSlots, giLight, giReach}, shadowData, probeParams,                                      \
     probes, env, ground, groundNormalMap, groundCoverMap, groundMacroMap, groundHorizonMap,                      \
     shadowMap, glassMap, cubemapArray, brdfLUT, albedoMap, metalRoughMap, normalMap, aoMap, emissiveMap,   \
     prefilteredEnv, irradianceEnv, airLight, airThrough, cloudMap, occlusionMap, shadowSampler, envSampler, texSampler

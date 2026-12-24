@@ -35,6 +35,8 @@
 #include "../physical_sky_params.h"  // what the physical sky's passes are given (ADR-0367)
 #include "../cloud_noise.h"   // Perlin-Worley 3D noise bake (volumetric clouds)
 #include "ray_scene.h"
+#include "light_probes.h"
+#include "../light_jump.h"
 #include "../temporal_aa.h"   // the jitter, the reprojection, a camera cut, the upscaling presets (ADR-0661, 0664)
 
 #include <atomic>
@@ -1028,6 +1030,30 @@ struct MetalRenderer::Impl {
     void traceReflections(const EnvUniforms& env, id<MTLTexture> sky);
     void createRays(id<MTLLibrary> library);
     void buildRayScene();
+    // ...the light probes (ADR-0627; light_probes.h, gi_update.metal). `probesHeld`: they were gathered last, so what reads
+    // them may; without them `noProbes` stands in, a state that is all zero.
+    LightProbes lightProbes;
+    id<MTLComputePipelineState> giPipeline;
+    id<MTLBuffer> noProbes;
+    bool probesHeld = false;
+    TextureHandle groundLayers[4];          // the layered ground's (grass, dirt, sand, rock), as last drawn
+    simd_float3 sunBefore = {0, 0, 0}, moonBefore = {0, 0, 0};
+    bool lightBeforeValid = false, clockJumped = false;   // (ADR-0644: the clock skipped, and last frame's light is no guide)
+    bool probesDue() const { return raysOn && giPipeline && lightProbes.on() && physicalOn && rayScene.ready(); }
+    void gatherProbes(bool onSurfaces, int debugView);
+    void noteGround(const RenderMaterial& m) {   // (for the probes' rays that land on it)
+        if (m.surface() != RenderMaterial::Surface::TerrainLayers) return;
+        const TextureHandle layers[4] = {m.albedoMap, m.metallicRoughnessMap, m.normalMap, m.aoMap};
+        std::copy(layers, layers + 4, groundLayers);
+    }
+    // Every lit encoder binds them, gathered or not: the lit fragment stages name their slots.
+    void bindProbes(id<MTLRenderCommandEncoder> encoder, bool use) {
+        use = use && probesHeld;
+        [encoder setFragmentBuffer:use ? lightProbes.state() : noProbes offset:0 atIndex:16];
+        [encoder setFragmentBuffer:use ? lightProbes.slots : noProbes offset:0 atIndex:17];
+        [encoder setFragmentTexture:use ? lightProbes.light : defaultWhiteTexture atIndex:24];
+        [encoder setFragmentTexture:use ? lightProbes.reach : defaultWhiteTexture atIndex:25];
+    }
     bool lampShadowsDue(bool averaged) const;
     void traceLampShadows();
 
@@ -1644,6 +1670,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/lamp_slots_close.metal", // ...and closed
         @"shaders/metal/lighting_brdf.metal",    // GGX terms, the lamps' lists + evaluateLighting
         @"shaders/metal/cluster_bin.metal",      // ...and the lists made (needs its clusterSliceOf)
+        @"shaders/metal/gi_probes.metal",        // the light probes, read
         @"shaders/metal/rain_open.metal",        // the rain: opens a struct whose functions rain.glsl's become
         @"shaders/vulkan/rain.glsl",             // ...streaks, veil, rings, the light on a drop
         @"shaders/metal/rain.metal",             // ...the rain map read, wet ground, puddles; closes it
@@ -1665,6 +1692,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/post_bloom.metal",    // downsample/upsample pyramid
         @"shaders/metal/post_composite.metal",// tone map + grade → drawable
         @"shaders/metal/ray_hit.metal",       // what a ray meets, shaded
+        @"shaders/metal/gi_update.metal",    // the light probes, gathered by rays
         @"shaders/metal/ray_reflect.metal",   // the reflections near the camera, by rays
         @"shaders/metal/post_lens.metal",     // DOF gather + distortion/CA/vignette
         @"shaders/metal/ui.metal",            // the game's UI, over the finished picture
@@ -3874,6 +3902,10 @@ void MetalRenderer::Impl::lightTheFarRain() {
     [enc setTexture:rainMap atIndex:0];
     [enc setTexture:defaultWhiteTexture atIndex:1];
     [enc setTexture:rainLightTexture atIndex:2];
+    [enc setBuffer:probesHeld ? lightProbes.state() : noProbes offset:0 atIndex:7];   // (as last frame left them)
+    [enc setBuffer:probesHeld ? lightProbes.slots : noProbes offset:0 atIndex:8];
+    [enc setTexture:probesHeld ? lightProbes.light : defaultWhiteTexture atIndex:3];
+    [enc setTexture:probesHeld ? lightProbes.reach : defaultWhiteTexture atIndex:4];
     [enc setSamplerState:shadowSampler atIndex:0];
     const MTLSize group = MTLSizeMake(8, 8, 1);
     [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(across, down, 1), group) threadsPerThreadgroup:group];
@@ -3945,6 +3977,7 @@ void MetalRenderer::Impl::createRays(id<MTLLibrary> library) {
     noLampShadows = [device newTextureWithDescriptor:t];
     const uint32_t none[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
     [noLampShadows replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:none bytesPerRow:sizeof(none)];
+    noProbes = [device newBufferWithLength:sizeof(GiState) options:MTLResourceStorageModeShared];   // (Metal gives it zeroed)
 
     // (an M1 or M2 can trace, but with its ordinary cores, which have the picture to draw)
     const char* asked = std::getenv("RT_RAYS");
@@ -3962,6 +3995,8 @@ void MetalRenderer::Impl::createRays(id<MTLLibrary> library) {
     lampShadowPipeline = kernel(@"lampShadows");
     lampSmoothPipeline = kernel(@"lampShadowSmooth");
     raysOn = lampShadowPipeline && lampSmoothPipeline;
+    giPipeline = kernel(@"giUpdate");
+    if (giPipeline.maxTotalThreadsPerThreadgroup < 64) giPipeline = nil;   // (a thread a ray)
 
     if (device.readWriteTextureSupport != MTLReadWriteTextureTier2) return;
     rayReflectPipeline = kernel(@"rayReflect");
@@ -4084,6 +4119,78 @@ void MetalRenderer::Impl::traceLampShadows() {
     [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
     [enc endEncoding];
 }
+
+// THIS FRAME'S SHARE OF THE LIGHT PROBES, before the scene reads them. (Metal waits for one pass's writes before a later
+// one's reads by itself.)
+void MetalRenderer::Impl::gatherProbes(bool onSurfaces, int debugView) {
+    const simd_float3 eye = cameraUniforms.cameraPosition;
+    id<MTLBlitCommandEncoder> copy = blitPass("light probes");
+    const std::vector<GiRound> rounds = lightProbes.begin(copy, frameIndex, Vec3(eye.x, eye.y, eye.z), onSurfaces, clockJumped, debugView);
+    [copy endEncoding];
+    const RainUniforms wet = rainAsSeen();
+    id<MTLComputeCommandEncoder> enc = computePass("light probes");
+    [enc setComputePipelineState:giPipeline];
+    [enc setBuffer:lightBufferCurrent() offset:0 atIndex:1];
+    [enc setBytes:&clusterUniforms length:sizeof(clusterUniforms) atIndex:2];
+    [enc setBuffer:clusterPipeline ? clusterLightRing[lightRingIndex] : lightBufferCurrent() offset:0 atIndex:3];
+    [enc setBuffer:clusterPipeline ? clusterCells[frameIndex] : lightBufferCurrent() offset:0 atIndex:4];
+    [enc setBuffer:clusterPipeline ? clusterIndices[frameIndex] : lightBufferCurrent() offset:0 atIndex:5];
+    rayScene.bind(enc, 6);
+    rayScene.bindSurfaces(enc, 7);
+    [enc setBytes:&wet length:sizeof(wet) atIndex:8];
+    [enc setBuffer:lightProbes.state() offset:0 atIndex:9];
+    [enc setBuffer:lightProbes.slots offset:0 atIndex:10];
+    [enc setBuffer:lightProbes.slotsBefore offset:0 atIndex:11];
+    [enc setBytes:&ground length:sizeof(ground) atIndex:12];
+    [enc setTexture:lightProbes.light atIndex:0];
+    [enc setTexture:lightProbes.reach atIndex:1];
+    [enc setTexture:lightProbes.lightBefore atIndex:2];
+    [enc setTexture:lightProbes.reachBefore atIndex:3];
+    [enc setTexture:(cloudMapTexture ?: defaultWhiteTexture) atIndex:4];
+    [enc setTexture:rainMap atIndex:5];
+    [enc setTexture:defaultWhiteTexture atIndex:6];
+    [enc setTexture:physicalView atIndex:7];
+    for (NSUInteger k = 0; k < 4; ++k) [enc setTexture:textureOrWhite(groundLayers[k]) atIndex:8 + k];
+    [enc setTexture:textureOrWhite(terrainCoverTex) atIndex:12];
+    [enc setTexture:textureOrWhite(terrainMacroTex) atIndex:13];
+    [enc setSamplerState:shadowSampler atIndex:0];
+    [enc setSamplerState:linearWrapSampler atIndex:1];
+    for (const GiRound& r : rounds) {   // a threadgroup a probe, a thread a ray
+        [enc setBytes:&r length:sizeof(r) atIndex:0];
+        [enc dispatchThreadgroups:MTLSizeMake(lightProbes.countOf(r), 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    }
+    [enc endEncoding];
+    probesHeld = true;
+    if (lightProbes.dumpWanted) {
+        id<MTLBlitCommandEncoder> back = blitPass("light probes read back");
+        lightProbes.dump(currentCommandBuffer, back, lightUniforms.preExposure, lightUniforms.ambientTint.x * lightUniforms.ambientMultiplier);
+        [back endEncoding];
+    }
+}
+
+// The level's (`render.gi`). Without rays for them: the sky's light alone, as before.
+void MetalRenderer::setGlobalIllumination(const GiSettings& settings) {
+    GiSettings s = settings;
+    if (!impl->raysOn || !impl->giPipeline) s.on = false;
+    impl->probesHeld = false;
+    impl->lightProbes.set(impl->device, s);
+    if (s.on && !impl->lightProbes.on()) NSLog(@"[gi] no memory for the light probes: off");
+    if (impl->lightProbes.on())
+        NSLog(@"[gi] light probes on: %dx%dx%d at %.1f m, %dx%dx%d at %.1f m, %d a frame", s.counts[0][0], s.counts[0][1], s.counts[0][2],
+              s.spacing[0], s.counts[1][0], s.counts[1][1], s.counts[1][2], s.spacing[1], s.probesPerFrame);
+}
+bool MetalRenderer::giGroundColumns(int box, const Vec3& camera, double& x0, double& z0, double& spacing, int& nx, int& nz) const {
+    return impl->lightProbes.groundColumns(box, camera, x0, z0, spacing, nx, nz);
+}
+void MetalRenderer::setGiGround(int box, double x0, double z0, double spacing, int nx, int nz, const std::vector<float>& heights) {
+    impl->lightProbes.setGround(box, x0, z0, spacing, nx, nz, heights);
+}
+void MetalRenderer::setRoomProbes(const std::vector<Vec3>& positions, const std::vector<uint8_t>& placed,
+                                  const std::vector<RoomProbeGrid>& grids, uint64_t key) {
+    impl->lightProbes.rooms.set(positions, placed, grids, key, LightProbes::clock());
+}
+void MetalRenderer::requestGiDump() { impl->lightProbes.dumpWanted = true; }
+bool MetalRenderer::giDump(GiProbeDump& out) const { return impl->lightProbes.dumped(out); }
 
 // `wanted`: the picture's settings and the view being drawn have them. RT_RT_REFLECT=0 is the A/B.
 bool MetalRenderer::Impl::reflectionsDue(bool wanted) const {
@@ -5675,6 +5782,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                 [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:18];   // (nor any occlusion of the scene's)
                 impl->bindGroundMaps(enc);
                 impl->bindLampLists(enc, false);
+                impl->bindProbes(enc, false);
                 impl->bindRain(enc, false);
 
                 // Draw skybox (HDR equirect or procedural — see ADR-0016). Baking
@@ -5804,6 +5912,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
 }
 
 void MetalRenderer::drawMesh(MeshHandle handle, const Mat4& transform, const RenderMaterial& material) {
+    impl->noteGround(material);
     impl->queue(handle, transform, nullptr, material, drawClassHint);
 }
 
@@ -6071,6 +6180,7 @@ void MetalRenderer::drawTerrain(MeshHandle handle, const RenderMaterial& materia
         return;
     }
     impl->terrainDrawCalls.push_back({handle, material, morphStart, morphEnd});
+    impl->noteGround(material);
 }
 
 // Point the camera uniforms at one XR view's matrices. Used by endFrame's
@@ -6106,6 +6216,17 @@ void MetalRenderer::endFrame() {
     // THE FRAME'S CAMERA: a cut (a teleport, another lens) starts every history afresh; then this frame's nudge, if
     // MetalFX is to build the picture. (A debug view and the wireframe show the scene as it was drawn, stretched.)
     if (impl->lastCameraValid && taaCameraCut(impl->lastFrameState, impl->lastCameraState, 25.0)) resetTemporalHistory();
+    // ...and so does a skip of the clock (ADR-0644, 0661): the old hour's light is carried into nothing
+    {
+        const simd_float3 sun = impl->lightUniforms.skyMoonSun, moon = impl->lightUniforms.skyMoonDir;
+        const float was[2][3] = {{impl->sunBefore.x, impl->sunBefore.y, impl->sunBefore.z}, {impl->moonBefore.x, impl->moonBefore.y, impl->moonBefore.z}};
+        const float now[2][3] = {{sun.x, sun.y, sun.z}, {moon.x, moon.y, moon.z}};
+        impl->clockJumped = impl->lightBeforeValid && lightJumped(was[0], now[0], was[1], now[1], 3.0f);
+        impl->sunBefore = sun;
+        impl->moonBefore = moon;
+        impl->lightBeforeValid = true;
+        if (impl->clockJumped) resetTemporalHistory();
+    }
     const bool scaled = impl->hasScaler() && debugView == 0 && wireframe == 0;
     double jitterX = 0.0, jitterY = 0.0;   // in render pixels, x right, y down
     if (scaled) upscaleJitterPixels(impl->jitterPhase++, impl->framebufferWidth, impl->displayWidth, jitterX, jitterY);
@@ -6457,7 +6578,9 @@ void MetalRenderer::endFrame() {
 
     const bool lampShadows = prepass && impl->lampShadowsDue(scaled || debugView != 0);
     const bool reflections = impl->reflectionsDue(ssrEnabled && rayTracedReflectionsEnabled && debugView == 0 && wireframe == 0);
-    if (lampShadows || reflections) impl->buildRayScene();
+    const bool probes = impl->probesDue();
+    if (lampShadows || reflections || probes) impl->buildRayScene();
+    if (!probes || !impl->rayScene.hasTop()) impl->probesHeld = false;
     const bool reflectionsTraced = reflections && impl->rayScene.hasTop();
     impl->cameraUniforms.rays = simd_make_float4(impl->rayNear, impl->rayFade, impl->rayRoughest, reflectionsTraced ? 1.0f : 0.0f);
 
@@ -6489,6 +6612,7 @@ void MetalRenderer::endFrame() {
     if (impl->physicalOn) {
         if (viewPass == 0) impl->drawPhysicalSky();
         impl->drawPhysicalAir();
+        if (viewPass == 0 && probes && impl->rayScene.hasTop()) impl->gatherProbes(giSurfaces, debugView);
     }
 
     // --- The depth prepass, and the ambient occlusion from it, which the lit pass takes from its indirect light ---
@@ -6591,6 +6715,7 @@ void MetalRenderer::endFrame() {
     }
     impl->bindGroundMaps(impl->currentEncoder);
     impl->bindLampLists(impl->currentEncoder, true);
+    impl->bindProbes(impl->currentEncoder, true);
     impl->bindRain(impl->currentEncoder, true);
 
     // Draw skybox first (behind everything, no depth write)

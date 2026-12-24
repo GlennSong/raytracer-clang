@@ -22,6 +22,7 @@ struct Rain {
     sampler2D rainLightTex;       // the far rain's near light, made small (rainLightKernel)
     device const LightUniforms& lightData;
     LampLists lamps;
+    GiProbes probes;              // (GiProbes{}: none, where only the map is asked)
 
     // GLSL's words for things Metal spells another way
     static float atan(float y, float x) { return atan2(y, x); }

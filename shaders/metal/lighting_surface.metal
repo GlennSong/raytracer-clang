@@ -92,6 +92,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          device const LightUniforms& lightData,
                          LampLists lamps,
                          Rain rain,
+                         GiProbes gi,
                          constant ShadowUniforms& shadowData,
                          constant ProbeUniforms& probeParams,
                          device const GPUReflectionProbe* probes,
@@ -513,6 +514,31 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // A room's surfaces take the little sky that gets in, never the open dome (ADR-0377)
     const bool indoors = physical && (mat.flags & MaterialFlag_Indoor) != 0u;
     if (indoors) envDiffuse = indoorSkyFill(lightData);
+    // THE LIGHT PROBES' (ADR-0627) in its place, as far as they reach: a room's own for a room's surface, the boxes' round
+    // the camera for the rest. A room's probes gather its lamps, so they take the lamps' guessed bounce's place too.
+    float giCoverage = 0.0;
+    float3 giLight = float3(0.0);
+    if (physical && gi.onSurfaces()) {
+        giLight = indoors ? gi.roomIrradiance(geom.worldPosition, normal, giCoverage)
+                          : gi.irradiance(geom.worldPosition, normal, viewDir, giCoverage);
+        envDiffuse = mix(envDiffuse, giLight, giCoverage);
+    }
+    // Their debug views: 12 their light (15 and 16 the same, gathered otherwise), 13 where they reach -- outdoors green to
+    // red at the edge, indoors a colour a grid, dimmed until it is ready -- 14 what their rays met
+    if (shadowData.debugShadow >= 12 && shadowData.debugShadow <= 16) {
+        const int grid = indoors && gi.onSurfaces() ? gi.roomGridAt(geom.worldPosition, normal) : -1;
+        const float3 hue = fract(float3(0.13, 0.57, 0.91) * float(grid + 1) * 7.31) * 0.8 + 0.2;
+        const float3 where = indoors            ? (grid >= 0 ? hue * (0.15 + 0.85 * giCoverage) : float3(0.3))
+                             : giCoverage > 0.0 ? mix(float3(1.0, 0.1, 0.1), float3(0.1, 1.0, 0.2), giCoverage)
+                                                : float3(0.0);
+        GBufferOut dbg;
+        dbg.color = float4(shadowData.debugShadow == 13   ? where
+                           : shadowData.debugShadow == 14 ? giLight * giCoverage
+                                                          : giLight * giCoverage * lightData.ambientTint * lightData.ambientMultiplier *
+                                                                lightData.preExposure, 1.0);
+        dbg.gbuffer = gbufNothing();
+        return dbg;
+    }
     if (indoors && probeParams.probeCount == 0) {
         const float2 brdf = brdfLUT.sample(envSampler, float2(NdotV, rough)).rg;
         envSpecular = (f0 * brdf.x + brdf.y) * envDiffuse;
@@ -570,7 +596,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     float3 directLight = evaluateLighting(geom.worldPosition, normal, viewDir,
                                            albedo, mtl, rough,
                                            f0, lightData, lamps, directShadow,
-                                           (mat.flags & MaterialFlag_Indoor) ? dot(diffuseVisibility, float3(0.2126, 0.7152, 0.0722)) : 0.0);
+                                           (mat.flags & MaterialFlag_Indoor) ? (1.0 - giCoverage) * dot(diffuseVisibility, float3(0.2126, 0.7152, 0.0722)) : 0.0);
 
     // SUN THROUGH BLADES AND LEAVES, the cheap stand-in for subsurface scattering: strongest looking toward the sun,
     // only where it reaches, warmer than the leaf; for grass more at the thin tips (v runs 0 root .. 1 tip). Leaves

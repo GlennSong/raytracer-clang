@@ -82,6 +82,13 @@ public:
     bool supportsRayQuery() const override;
     void setRayScene(const RayNear& staticNearestFirst, uint64_t staticRevision, const RayNear& moversNearestFirst, float memoryShare,
                      const float rules[7]) override;
+    void setGlobalIllumination(const GiSettings& settings) override;
+    bool giGroundColumns(int box, const Vec3& camera, double& x0, double& z0, double& spacing, int& nx, int& nz) const override;
+    void setGiGround(int box, double x0, double z0, double spacing, int nx, int nz, const std::vector<float>& heights) override;
+    void setRoomProbes(const std::vector<Vec3>& positions, const std::vector<uint8_t>& placed, const std::vector<RoomProbeGrid>& grids,
+                       uint64_t key) override;
+    void requestGiDump() override;
+    bool giDump(GiProbeDump& out) const override;
     void setReflectionProbes(const std::vector<ReflectionProbe>& probes) override;
     void setAtmosphere(const AtmosphereRenderParams& atmosphere) override;
     void drawTerrain(MeshHandle handle, const RenderMaterial& material,
