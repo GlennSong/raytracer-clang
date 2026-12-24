@@ -116,6 +116,10 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   is GreaterEqual because the far sea is held on the far plane, where the cleared depth is also 0. The sea's three maps
   sit in the material's occlusion, metallic-roughness and emissive slots; the vertex stage reads them as well (vertex
   textures 0 to 2) to lift the waves. `DrawUniforms::sea*` say where they lie. Reflection probes do not draw water.
+- **The lamps** (`binLights`, ADR-0361): every point and spot is in `clusterLightRing`, up to 4,096, and the first thing in
+  the frame's command buffer lists them by froxel. A lit fragment stage reads its own froxel's list at fragment buffers 11
+  to 14, so an encoder that draws with one calls `bindLampLists`; with `use` false (the reflection probes) or in a headset
+  it takes the 32 of `LightUniforms` instead. Those 32 hold the sun and the first 31 lamps, always.
 - **The jitter** (`jitterCamera`, at the top of `endFrame`) is in `CameraUniforms::viewProjection`, `projection` and
   their inverses, and nowhere else. Whatever compares two frames, or must not swim (shadows, clouds, the occlusion's
   history), uses `viewProjectionNoJitter` or the `steady*` matrices.
@@ -191,7 +195,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `environment.metal` | `vertexSkybox`/`fragmentSkybox`, `fragmentEquirectBake`, compute `integrateBRDF`/`prefilterEnvMap`/`convolveIrradiance` |
 | `shadows.metal` | `vertexShadow`(+`Instanced`), `terrainVertexShadow`, `computeShadow` (cascade select + PCF + cross-fade) |
 | `lighting_env.metal` | `envIrradiance`, `envPrefilteredRadiance`, `boxProjectReflection`, `sampleReflectionProbes` |
-| `lighting_brdf.metal` | `distributionGGX`, `visibilitySmithGGX`, `distanceAttenuation`, `evaluateLighting` (Cook-Torrance) |
+| `lighting_brdf.metal` | `distributionGGX`, `visibilitySmithGGX`, `distanceAttenuation`; the lamps that reach a point: `LampLists`, `clusterCellAt`, `shadeLamp`, `roomLightInside`, `roomBounce`; `evaluateLighting` (Cook-Torrance) |
+| `cluster_bin.metal` | Compute: `clusterBin`, which lamps reach which froxel of the view. After `lighting_brdf` (`clusterSliceOf`) |
 | `material_features.metal` | `featureTriplanar`, `featureVariation`, `featureTopLayer` (`DrawUniforms::feature*`), `derivedNormal` (bark blend). Before `lighting_surface` |
 | `impostor_views.metal` | A far tree from its baked views: `impostorCard`, `impostorSample`, `impostorCut`, `impostorSelfShadow`. Before `lighting_surface` |
 | `glass.metal` | `glassPane` (the filter), `glassReflectance`, and what the viewer's own windows mirror: `inViewerBox`, `roomRadiance`, `ceilingPanels`. After `lighting_brdf` |

@@ -44,6 +44,7 @@ public:
     bool measuredSceneLuminance(float& log2Units) const override;
     bool measuredSceneHighlight(float& log2Units) const override;
     const OcclusionDepth* occlusionDepth() const override;
+    int lightCapacity() const override;
     bool setPresentSync(bool enabled) override;
     bool requestFrameDump(const std::string& path) override;
 

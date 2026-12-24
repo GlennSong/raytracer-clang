@@ -70,7 +70,8 @@ How to read the columns:
 | Normal mapping (TBN) | ✅ | ✅ | 🟡 | Vulkan `mesh.vert` passes world tangent; `mesh.frag` builds the TBN and perturbs N on texFlags bit 2 (ported from `lighting.metal`). WebGPU: only with a map and a real tangent. |
 | Per-vertex tint | ✅ | ✅ | 🟡 | |
 | Analytic procedural surface library | ⚠️ | ✅ | ⚠️ | 2026-12-24: ids 1 to 11 (brick to road paint) are one text, `shaders/vulkan/surfaces.glsl`, which Metal loads too; `surfaces_facade.metal` is gone, and WebGPU still has the older, darker asphalt. Before that, 2026-08-23: the Vulkan port had drifted — `surfTerrain` (13), `surfWater` (12) and the whole `applySurfaceRelief` layer (road/terrain/water normal+roughness) were missing from `mesh.frag`, and the road tilt still used the pre-c5fe504 0.6. All ported to current Metal; water albedo+waves device-verified (RTX 3080), terrain grain/relief and the 0.35 road tilt await a Metal-side A/B (same-pose `shot` captures both backends now). Originally ported byte-for-byte from the Metal library, which since 2026-07-29 is one module per material: `surfaces_facade.metal` (the ten tiling patterns) + `surface_{road,water,terrain}.metal` (each holding that material's albedo **and** its normal/roughness relief) + `surfaces.metal` (the `applySurface` / `applySurfaceRelief` dispatchers). The primitives they build on (`hash21`/`vnoise2`/`fbm2`/`tile1`/`surfUV`) stay in `common.metal`. **WebGPU:** ids 1–11 only (facade patterns + road markings) and the road relief; no `surfTerrain`/`surfWater` and no terrain/water relief. |
-| Directional / point / spot lights | ✅ | ✅ | 🟡 | ADR-0017 physical units. Metal and WebGPU loop 32 lights a frame; Vulkan lights from clusters (see Clustered lights). |
+| Directional / point / spot lights | ✅ | ✅ | 🟡 | ADR-0017 physical units. WebGPU loops 32 lights a frame; Vulkan and Metal light from clusters (see Clustered lights). |
+| Room lights kept to their rooms, and their bounce (ADR-0365, 0657) | ✅ | ✅ | ❌ | A room's light stops at its walls and ceiling (`roomLightInside`), and gives the room about half as much again off its surfaces (`roomBounce`). Metal since 2026-12-24 (`lighting_brdf.metal`); without light probes the guess stands everywhere indoors, as on Vulkan where no probe reaches. |
 | Fog | ✅ | ✅ | ⚠️ | Aerial-perspective fog in `mesh.frag` (1-exp(-density·dist)), params via the globals UBO `fog` field. Vulkan fades toward the **sky** the surface occludes (d9003dd7; Metal's scattering sky does the same). WebGPU still fades toward the fixed `fog.rgb` — the old Vulkan behaviour that turned night distances white. |
 | Underwater (#58): absorption, caustics, Snell's window | ✅ | ❌ | ❌ | 2026-09-28, Vulkan only (`composite.frag` `underwaterScene`, driven by `SceneLighting::underwater` from UnderwaterSystem): per-channel absorption along each ray's underwater path, iterated-warp caustics on up-facing bed, the surface from below (sky disc inside ~48.6 deg, the depths mirrored outside). Device-verified on the RTX 3080 in river_valley's sea. Metal and WebGPU ignore the params (surface-level scenes unchanged). |
 | Transparency / alpha blending | 🟡 | ✅ | ❌ | Material `opacity < 1` routes to a blended pipeline (Vulkan: premultiplied, no depth write, normal G-buffer masked), drawn back-to-front after opaque. Vulkan has been in daily use through the glass work (Sept–Oct) but no formal device check is logged. **WebGPU has no transparent pass**: `opacity` is ignored, so glass, water panes and sprites draw opaque. |
@@ -114,7 +115,7 @@ How to read the columns:
 ### Lighting (new since August)
 | Feature | Vulkan | Metal | WebGPU | Notes |
 | --- | --- | --- | --- | --- |
-| Clustered lights (default on Vulkan; `RT_CLUSTERED=0` is the forward A/B) | ✅ | ❌ | ❌ | ADR-0361 (723b3d77) built it; ADR-0363 made it the default. A froxel grid binned on the GPU (`cluster_bin.comp`, ADR-0364; `RT_GPU_CLUSTERS=0` bins on the CPU with `light_clusters.cpp`), three SSBOs at set 0 bindings 8–10; `mesh.frag` loops only its froxel's lights, the sun from the 32. `Renderer::lightCapacity()` tells LightSystem (ADR-0362) how many it may hand over: 4,096 here, 31 on Metal/WebGPU, where the picked set is trimmed by importance. |
+| Clustered lights (default on Vulkan and Metal; `RT_CLUSTERED=0` is the forward A/B) | ✅ | ✅ | ❌ | ADR-0361 (723b3d77) built it; ADR-0363 made it the default. A froxel grid binned on the GPU (`cluster_bin.comp`, ADR-0364; `RT_GPU_CLUSTERS=0` bins on the CPU with `light_clusters.cpp`), three SSBOs at set 0 bindings 8–10; `mesh.frag` loops only its froxel's lights, the sun from the 32. `Renderer::lightCapacity()` tells LightSystem (ADR-0362) how many it may hand over: 4,096 on these two, 31 on WebGPU and in a headset, where the picked set is trimmed by importance. Metal since 2026-12-24: `cluster_bin.metal` makes the same lists, always on the GPU, and `RT_CLUSTER_CHECK=1` holds them against the CPU's. Its world boxes for the rays' hits (ADR-0640) and the lamps' shadows (ADR-0667) wait for ray tracing. |
 | Shadow caster culling per cascade | ✅ | ✅ | 🟡 | Vulkan fcbdb2bf (each cascade drew the whole frame; `RT_NO_SHADOW_CULL` A/B). Metal has its own per-cascade test (`RT_OLD_SHADOW_CULL` A/B). WebGPU carries per-cascade cull data, unrun. |
 
 ### Materials & surfaces (new since August)
@@ -242,7 +243,7 @@ goes ✅/🟡.
 14. Game UI layer (map tool, UI text, watch).
 15. ~~SSAO distance fade; emission follows paint; gust wind~~ (written 2026-12-23, unrun).
 16. Run the blind Metal ports once on a Mac: everything struck out above, vehicle finishes, lamp mask, interior map, front-only panes, lit-pane decode, sprites, stars/moon/light pollution.
-17. Perf only: ~~occlusion culling~~, GPU crowd, packed vertex, two-phase upload, clustered lights, ~~per-pass GPU timing~~, `mem?`.
+17. Perf only: ~~occlusion culling~~, GPU crowd, packed vertex, two-phase upload, ~~clustered lights~~, ~~per-pass GPU timing~~, `mem?`.
 18. ~~Depth prepass for the whole near scene; occlusion on indirect light only; motion; anti-aliasing and upscaling~~ (written 2026-12-24, MetalFX unrun).
 
 ### WebGPU
@@ -464,6 +465,23 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   - *For Vulkan, from its code:* `occlusion_reduce.comp` cuts tiles of exactly 16 pixels, but `occludedBox` takes the
     picture to be a whole number of them. When it is not (1080 rows are 67.5), the test reads up to a tile too far toward
     the right and bottom edges, and could hide something in view there. Metal cuts the tiles evenly instead. Left alone.
+- **2026-12-24, clustered lights on Metal (M3, plugged in, `ci_town` at 22:00, 2056 x 1302):** the whole town is lit, not
+  the 31 lamps that matter most.
+  - *The lists are right.* The GPU's and the CPU's are equal in all 3,456 froxels at three views (902, 673 and 706 lights),
+    and at a fourth where a froxel is over its cap of 64.
+  - *They cost nothing that can be measured.* Making them takes 0.05 ms or less. The scene pass with every lamp, against
+    the old 31: 44.7 ms to 45.9 on a street, 48.4 to 48.3 on another, 60.0 to 63.1 from above, each a single run.
+  - *What changed in the picture.* From above, the streets are lit to the end of the view, and red beacons stand on the
+    towers. Shop rooms are lit from their ceilings instead of an even grey. At noon, and in `arena`, which bakes
+    reflection probes, the pictures are the same (at most 0.02% of pixels differ).
+- **2026-12-24, where the street view's 40 ms go (same Mac, `ci_town` at noon from `20 3 60`):** looked into, not settled.
+  - *This Mac slows as it works.* The same frame went from 60 ms to 80 within two minutes, so only runs that go back and
+    forth between two settings can be compared, and only large differences mean anything.
+  - *The lit shader is about half of it.* Without lighting the scene pass falls from about 40 ms to 21. The sun's shadow and
+    the sky's reflections take most of the rest; the lamps take little.
+  - *Not the cause:* what each corner carries to the pixels (a much thinner set saved about 2 ms), and the heaviest trees or
+    the big merged buildings alone (hiding them saves triangle work, and the pixels behind them take it back).
+  - *Found on the way:* the parks' big trees keep nearly all their triangles far away, on every backend (issue #451).
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

@@ -89,6 +89,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          constant DrawUniforms& draw,
                          constant CameraUniforms& camera,
                          device const LightUniforms& lightData,
+                         LampLists lamps,
                          constant ShadowUniforms& shadowData,
                          constant ProbeUniforms& probeParams,
                          device const GPUReflectionProbe* probes,
@@ -491,7 +492,8 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
 
     float3 directLight = evaluateLighting(geom.worldPosition, normal, viewDir,
                                            albedo, mtl, rough,
-                                           f0, lightData, directShadow);
+                                           f0, lightData, lamps, directShadow,
+                                           (mat.flags & MaterialFlag_Indoor) ? dot(diffuseVisibility, float3(0.2126, 0.7152, 0.0722)) : 0.0);
 
     // SUN THROUGH BLADES AND LEAVES, the cheap stand-in for subsurface scattering: strongest looking toward the sun,
     // only where it reaches, warmer than the leaf; for grass more at the thin tips (v runs 0 root .. 1 tip). Leaves
@@ -635,7 +637,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             // the room behind the viewer: its walls in the day's light, its lamps, the ceiling's panels
             const float3 mirrored = reflect(-viewDir, dot(normal, viewDir) < 0.0 ? -normal : normal);
             const float3 wallsByDay = physical ? indoorSkyFill(lightData) * 0.7 : ambient * 0.35;
-            reflected = reflectance * (wallsByDay + roomRadiance(lightData, geom.worldPosition) +
+            reflected = reflectance * (wallsByDay + roomRadiance(lightData, lamps, geom.worldPosition) +
                                        ceilingPanels(lightData, geom.worldPosition, mirrored) * lightData.skyPhysical3.y);
         }
         const float4 pane = glassPane(lightData.glass.x, color, alpha, reflected, reflectance);

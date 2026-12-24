@@ -171,6 +171,28 @@ enum GPULightType : int {
     LightType_Point       = 0,
     LightType_Directional = 1,
     LightType_Spot        = 2,
+    LightType_Room        = 3,   // a point that lights only inside its room's box (ADR-0365)
+};
+
+// A lamp as the light loops read it: a point, a spot or a room's light, laid out as Vulkan's (globals_block.glsl's Light)
+struct GPUClusterLight {
+    simd_float4 positionIntensity;   // w the intensity
+    simd_float4 directionInner;      // a spot's direction and inner cosine; a room's box: its centre xz, then its axis xz
+    simd_float4 colorOuter;          // w a spot's outer cosine, or the room's floor
+    simd_float4 typeRange;           // x the type (a room's height is in its fraction, roomLightType); y the range;
+                                     // zw the room's half extents
+};
+
+// CLUSTERED LIGHTS (ADR-0361): the view cut into tiles by depth slices, and the lamps that reach each (cluster_bin.metal).
+// `on` 0: there are no lists for what is being drawn, and it is lit by the 32 in LightUniforms.
+struct ClusterUniforms {
+    simd_float4x4 view;       // world -> view (it looks down -Z)
+    int32_t tilesX, tilesY, slices, lightCount;
+    float   zNear, zFar;      // the depths the slices span (m)
+    float   tanHalfX, tanHalfY;
+    float   slicesPerLog;     // slices / log(zFar / zNear)
+    int32_t on;
+    float   _clusterPad[2];
 };
 
 struct GPULight {
@@ -180,7 +202,7 @@ struct GPULight {
     float         innerCosAngle;       // spot (cos of inner cone)
     simd_float3   color;
     float         outerCosAngle;       // spot (cos of outer cone)
-    simd_float4x4 lightViewProjection; // shadow matrix
+    GPUClusterLight lamp;              // a point or a spot again, as the lamps' loops read it
     int32_t       type;                // GPULightType
     int32_t       shadowMapIndex;      // -1 = no shadow
     float         range;               // point/spot falloff window radius

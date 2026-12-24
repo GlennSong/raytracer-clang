@@ -29,62 +29,128 @@ float distanceAttenuation(float dist, float range) {
     return window * window / max(dist * dist, 1e-4);
 }
 
-// Shared lighting calculation for all fragment shaders. `directShadow` is the
-// sun's visibility-as-color (ADR-0017 Phase 2): white where lit, lerped toward
-// the artistic shadow tint where occluded — computed once in shadeSurface and
-// applied to every shadow-casting light.
+// --- The lamps that reach a point (clustered lights, ADR-0361) ---
+//
+// The rest of this file follows shaders/vulkan/lighting_common.glsl at ea0bca24 and globals.glsl's clusterCellAt. Not
+// here yet: the lamps' shadows (ADR-0667) and the world boxes round the camera (ADR-0640), which need ray tracing.
+
+// Every lamp of the frame, and each froxel's list of those that reach it
+struct LampLists {
+    constant ClusterUniforms* info;
+    device const GPUClusterLight* lights;
+    device const uint* cells;     // where a froxel's list starts (low 24 bits) and how many it holds (high 8)
+    device const uint* indices;
+};
+
+int clusterSliceOf(constant ClusterUniforms& c, float depth) {
+    return depth <= c.zNear ? 0 : clamp(int(log(depth / c.zNear) * c.slicesPerLog), 0, c.slices - 1);
+}
+
+// The list for a world point. False: the lights are not clustered, or the camera does not see it, and the caller takes
+// the frame's 32. (From the view and its angles, as the lists are made, and not from the picture's own projection as on
+// Vulkan: that one carries the temporal jitter.)
+bool clusterCellAt(LampLists lamps, float3 worldPos, thread uint& first, thread uint& count) {
+    first = count = 0u;
+    constant ClusterUniforms& c = *lamps.info;
+    if (c.on == 0) return false;
+    const float3 p = (c.view * float4(worldPos, 1.0)).xyz;
+    const float depth = -p.z;
+    if (depth <= 1e-4) return false;
+    const float2 uv = p.xy / (depth * float2(c.tanHalfX, c.tanHalfY)) * 0.5 + 0.5;   // y up, as the tiles are
+    if (any(uv < -0.001) || any(uv > 1.001)) return false;
+    const int2 tiles = int2(c.tilesX, c.tilesY);
+    const int2 tile = clamp(int2(uv * float2(tiles)), int2(0), tiles - 1);
+    const uint cell = lamps.cells[(clusterSliceOf(c, depth) * tiles.y + tile.y) * tiles.x + tile.x];
+    first = cell & 0xFFFFFFu;
+    count = cell >> 24;
+    return true;
+}
+
+// A room's light reaches only inside its room's box (ADR-0365): 1 inside, 0 past its walls, and under its ceiling
+// (ADR-0657), so that it does not shine up through the slab onto the walls above
+float roomLightInside(GPUClusterLight lamp, float3 worldPos) {
+    const float2 d = worldPos.xz - lamp.directionInner.xy, u = lamp.directionInner.zw;
+    const float floorY = lamp.colorOuter.w, height = fract(lamp.typeRange.x) * 64.0;
+    float past = max3(abs(dot(d, u)) - lamp.typeRange.z, abs(dot(d, float2(-u.y, u.x))) - lamp.typeRange.w,
+                      floorY - 0.05 - worldPos.y);
+    if (height > 0.0) past = max(past, worldPos.y - (floorY + height + 0.05));
+    return 1.0 - smoothstep(0.02, 0.12, past);
+}
+
+// THE ROOM'S BOUNCE: a room's light reaches the ceiling and the walls beside it mostly off the floor and the other walls.
+// Its irradiance at a distance softened by the room's height, facing no way, at a room's average reflectance.
+float3 roomBounce(GPUClusterLight lamp, float3 worldPos) {
+    if (int(lamp.typeRange.x) != LightType_Room) return float3(0.0);
+    const float dist = length(lamp.positionIntensity.xyz - worldPos);
+    const float ratio2 = (dist * dist) / max(lamp.typeRange.y * lamp.typeRange.y, 1e-4);
+    const float window = saturate(1.0 - ratio2 * ratio2);
+    const float soften2 = 2.5 * 2.5, reflectance = 0.5;
+    return lamp.colorOuter.rgb * (lamp.positionIntensity.w * reflectance * window * window / (dist * dist + soften2)) *
+           roomLightInside(lamp, worldPos);
+}
+
+// The surface being lit, as every light sees it
+struct LitPoint {
+    float3 worldPos, normal, viewDir, albedo, f0;
+    float metallic, a2, NdotV;
+};
+
+// Light arriving from L, `radiance` its colour times how much of it gets here: GGX specular and Lambert diffuse
+float3 shadeFrom(LitPoint p, float3 L, float3 radiance) {
+    const float NdotL = max(dot(p.normal, L), 0.0);
+    const float3 H = normalize(L + p.viewDir);
+    const float3 F = fresnelSchlickVec(max(dot(p.viewDir, H), 0.0), p.f0);
+    const float3 specular = distributionGGX(max(dot(p.normal, H), 0.0), p.a2) * visibilitySmithGGX(p.NdotV, NdotL, p.a2) * F;
+    // Energy balance: light reflected specularly (F) doesn't also diffuse.
+    const float3 diffuse = (1.0 - F) * (1.0 - p.metallic) * p.albedo * (1.0 / M_PI_F);
+    return (diffuse + specular) * radiance * NdotL;
+}
+
+// One lamp's light on the surface: its falloff, a spot's cone, a room light's box
+float3 shadeLamp(LitPoint p, GPUClusterLight lamp) {
+    const float3 to = lamp.positionIntensity.xyz - p.worldPos;
+    const float dist = length(to);
+    const float3 L = to / max(dist, 1e-6);
+    if (dist >= lamp.typeRange.y || dot(p.normal, L) <= 0.0) return float3(0.0);   // out of reach, or behind
+    float reach = lamp.positionIntensity.w * distanceAttenuation(dist, lamp.typeRange.y);
+    const int type = int(lamp.typeRange.x);
+    if (type == LightType_Spot)
+        reach *= smoothstep(lamp.colorOuter.w, lamp.directionInner.w, dot(-L, lamp.directionInner.xyz));
+    else if (type == LightType_Room)
+        reach *= roomLightInside(lamp, p.worldPos);
+    return reach > 0.0 ? shadeFrom(p, L, lamp.colorOuter.rgb * reach) : float3(0.0);
+}
+
+// THE FRAME'S LIGHTS ON A SURFACE. The sun comes from the frame's 32; the lamps from the point's own list, or from the
+// 32 where it has none. `directShadow` is the sun's visibility-as-color (ADR-0017 Phase 2): white where lit, lerped
+// toward the artistic shadow tint where occluded. `bounceShare`: how much of its room lights' guessed bounce the surface
+// takes, 0 outdoors.
 float3 evaluateLighting(float3 worldPos, float3 normal, float3 viewDir,
                          float3 albedo, float metallic, float roughness,
-                         float3 f0, device const LightUniforms& lightData,
-                         float3 directShadow) {
-    float3 directLight = float3(0.0);
+                         float3 f0, device const LightUniforms& lightData, LampLists lamps,
+                         float3 directShadow, float bounceShare) {
     // Alpha floor keeps the GGX highlight finite on perfectly smooth surfaces.
-    float a = max(roughness * roughness, 0.002);
-    float a2 = a * a;
-    float NdotV = max(dot(normal, viewDir), 1e-4);
+    const float a = max(roughness * roughness, 0.002);
+    const LitPoint p = {worldPos, normal, viewDir, albedo, f0, metallic, a * a, max(dot(normal, viewDir), 1e-4)};
+    float3 light = float3(0.0), bounce = float3(0.0);
 
+    uint first, count;
+    const bool listed = clusterCellAt(lamps, worldPos, first, count);
     for (int i = 0; i < lightData.lightCount && i < RT_MAX_LIGHTS; i++) {
-        device const GPULight& light = lightData.lights[i];
-
-        float3 lightDir;
-        float attenuation;
-
-        if (light.type == LightType_Directional) {
-            lightDir = light.direction;
-            attenuation = light.intensity;
+        device const GPULight& l = lightData.lights[i];
+        if (l.type == LightType_Directional) {
+            light += shadeFrom(p, l.direction, l.color * l.intensity * (l.shadowMapIndex >= 0 ? directShadow : float3(1.0)));
+        } else if (listed) {
+            break;   // (the sun comes first; the rest are lamps, and in the list)
         } else {
-            lightDir = light.position - worldPos;
-            float dist = length(lightDir);
-            lightDir = normalize(lightDir);
-            attenuation = light.intensity * distanceAttenuation(dist, light.range);
-
-            if (light.type == LightType_Spot) {
-                float theta = dot(-lightDir, light.direction);
-                float spotFactor = smoothstep(light.outerCosAngle,
-                                              light.innerCosAngle, theta);
-                attenuation *= spotFactor;
-            }
+            light += shadeLamp(p, l.lamp);
+            if (bounceShare > 0.0) bounce += roomBounce(l.lamp, worldPos);
         }
-
-        float NdotL = max(dot(normal, lightDir), 0.0);
-        if (NdotL <= 0.0 || attenuation <= 0.0) continue;
-
-        float3 shadow = (light.shadowMapIndex >= 0) ? directShadow : float3(1.0);
-
-        float3 halfVec = normalize(lightDir + viewDir);
-        float NdotH = max(dot(normal, halfVec), 0.0);
-        float VdotH = max(dot(viewDir, halfVec), 0.0);
-
-        float D = distributionGGX(NdotH, a2);
-        float Vis = visibilitySmithGGX(NdotV, NdotL, a2);
-        float3 F = fresnelSchlickVec(VdotH, f0);
-        float3 specular = D * Vis * F;
-
-        // Energy balance: light reflected specularly (F) doesn't also diffuse.
-        float3 diffuse = (1.0 - F) * (1.0 - metallic) * albedo * (1.0 / M_PI_F);
-
-        directLight += (diffuse + specular) * light.color
-                       * (attenuation * NdotL) * shadow;
     }
-    return directLight;
+    for (uint k = 0u; k < count; ++k) {
+        const GPUClusterLight lamp = lamps.lights[lamps.indices[first + k]];
+        light += shadeLamp(p, lamp);
+        if (bounceShare > 0.0) bounce += roomBounce(lamp, worldPos);
+    }
+    return light + bounce * (bounceShare * (1.0 - metallic) / M_PI_F) * albedo;
 }

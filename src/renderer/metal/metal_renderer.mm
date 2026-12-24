@@ -28,6 +28,7 @@
 #include "../cube_faces.h"
 #include "../cloud_march_params.h"    // what the clouds' passes are given: the march, its history, their shadow
 #include "../glass_look.h"    // glassLook: the panes' mode, the facades' reflectance, the viewer's box
+#include "../light_clusters.h"       // the lamps' froxel grid (ADR-0361)
 #include "../gpu_pass_times.h"       // RT_GPU_TIMES' arithmetic: whose time each moment was
 #include "../luminance_meter.h"      // the brightness histogram's bins and its reading (ADR-0368)
 #include "../physical_sky_params.h"  // what the physical sky's passes are given (ADR-0367)
@@ -936,6 +937,31 @@ struct MetalRenderer::Impl {
     int lightRingIndex = 0;
     id<MTLBuffer> lightBufferCurrent() const { return lightRing[lightRingIndex]; }
 
+    // CLUSTERED LIGHTS (ADR-0361, shaders/metal/cluster_bin.metal): every lamp of the frame, and for each froxel of the
+    // view the list of those that reach it, made on the GPU at the head of the frame. RT_CLUSTERED=0 goes back to the 32
+    // of LightUniforms, as on Vulkan; a headset's two views and the reflection probes' faces are always lit by those.
+    static constexpr int CLUSTER_MAX_LIGHTS = 4096, CLUSTER_SLOTS = 64;   // (the slots: as cluster_bin.metal has them)
+    id<MTLComputePipelineState> clusterPipeline;          // nil: off
+    std::vector<GPUClusterLight> clusterLights;           // this frame's, from setLights
+    id<MTLBuffer> clusterLightRing[kLightRing];           // ...on the GPU; see lightRingIndex
+    id<MTLBuffer> clusterCells[MAX_FRAMES_IN_FLIGHT];     // the lists; see frameIndex
+    id<MTLBuffer> clusterIndices[MAX_FRAMES_IN_FLIGHT];
+    ClusterGrid clusterGrid;
+    ClusterUniforms clusterUniforms = {};                 // `on` only where the lists are this frame's and this view's
+    void createClusters(id<MTLLibrary> library);
+    void binLights();
+    void checkClusters();
+    // Every lit encoder binds the lists, used or not: the lit fragment stages name their slots.
+    void bindLampLists(id<MTLRenderCommandEncoder> encoder, bool use) {
+        ClusterUniforms u = clusterUniforms;
+        if (!use) u.on = 0;
+        const bool made = clusterPipeline != nil;
+        [encoder setFragmentBytes:&u length:sizeof(u) atIndex:11];
+        [encoder setFragmentBuffer:made ? clusterLightRing[lightRingIndex] : lightBufferCurrent() offset:0 atIndex:12];
+        [encoder setFragmentBuffer:made ? clusterCells[frameIndex] : lightBufferCurrent() offset:0 atIndex:13];
+        [encoder setFragmentBuffer:made ? clusterIndices[frameIndex] : lightBufferCurrent() offset:0 atIndex:14];
+    }
+
     // Skybox
     id<MTLRenderPipelineState> skyboxPipeline;
     id<MTLDepthStencilState> skyboxDepthState;
@@ -1482,7 +1508,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/sky_physical_bake.metal",// ...its pictures each frame, and the brightness count
         @"shaders/metal/shadows.metal",    // shadow pass + PCF lookup
         @"shaders/metal/lighting_env.metal",     // IBL sampling + reflection probes
-        @"shaders/metal/lighting_brdf.metal",    // GGX terms + evaluateLighting
+        @"shaders/metal/lighting_brdf.metal",    // GGX terms, the lamps' lists + evaluateLighting
+        @"shaders/metal/cluster_bin.metal",      // ...and the lists made (needs its clusterSliceOf)
         @"shaders/metal/material_features.metal",// triplanar, variation, top layer, bark blend
         @"shaders/metal/impostor_views.metal",   // far trees from their baked views
         @"shaders/metal/glass.metal",            // panes (after lighting_brdf: distanceAttenuation)
@@ -1794,6 +1821,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
 
     impl->createPhysicalSky(library);
     impl->createOcclusion(library);
+    impl->createClusters(library);
 
     // Volumetric cloud pipelines (cinematic-sky phase): the half-res march and
     // its full-res composite onto the HDR scene. The composite blends
@@ -3572,6 +3600,99 @@ bool MetalRenderer::measuredSceneHighlight(float& log2Units) const {
     return impl->metered->valid;
 }
 
+// --- Clustered lights (shaders/metal/cluster_bin.metal) ---
+
+void MetalRenderer::Impl::createClusters(id<MTLLibrary> library) {
+    const char* asked = std::getenv("RT_CLUSTERED");
+    if (asked && std::string(asked) == "0") return;
+    NSError* error = nil;
+    id<MTLFunction> f = [library newFunctionWithName:@"clusterBin"];
+    id<MTLComputePipelineState> made = f ? [device newComputePipelineStateWithFunction:f error:&error] : nil;
+    if (!made || made.maxTotalThreadsPerThreadgroup < 64) {
+        NSLog(@"Clustered lights: the binning did not build, so 32 lights a frame: %@", error);
+        return;
+    }
+    // (RT_CLUSTER_CHECK reads the lists back, so then they lie where the CPU can)
+    const MTLResourceOptions where = std::getenv("RT_CLUSTER_CHECK") ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate;
+    for (auto& b : clusterLightRing)
+        b = [device newBufferWithLength:CLUSTER_MAX_LIGHTS * sizeof(GPUClusterLight) options:MTLResourceStorageModeShared];
+    const size_t froxels = static_cast<size_t>(clusterGrid.cells());
+    for (auto& b : clusterCells) b = [device newBufferWithLength:froxels * sizeof(uint32_t) options:where];
+    for (auto& b : clusterIndices) b = [device newBufferWithLength:froxels * CLUSTER_SLOTS * sizeof(uint32_t) options:where];
+    clusterPipeline = made;
+}
+
+// This frame's lists, from the lamps setLights was given and the camera that will draw them.
+void MetalRenderer::Impl::binLights() {
+    ClusterUniforms& u = clusterUniforms;
+    u.on = 0;
+    if (!clusterPipeline || !hasLastCamera || lastCameraState.projection == CameraProjection::Orthographic) return;
+    if (surface && surface->xrViewCount() > 0) return;   // (a headset's views are not the camera the lists are made for)
+    u.view = cameraUniforms.view;
+    u.tilesX = clusterGrid.tilesX;
+    u.tilesY = clusterGrid.tilesY;
+    u.slices = clusterGrid.slices;
+    u.lightCount = static_cast<int32_t>(clusterLights.size());
+    u.zNear = clusterGrid.zNear;
+    u.zFar = clusterGrid.zFar;
+    u.tanHalfY = static_cast<float>(std::tan(degreesToRadians(lastCameraState.fovDegrees) * 0.5));
+    u.tanHalfX = u.tanHalfY * static_cast<float>(lastCameraState.aspectRatio);
+    u.slicesPerLog = static_cast<float>(clusterGrid.slices) / std::log(clusterGrid.zFar / clusterGrid.zNear);
+    u.on = 1;
+    id<MTLComputeCommandEncoder> enc = computePass("lights");
+    [enc setComputePipelineState:clusterPipeline];
+    [enc setBytes:&u length:sizeof(u) atIndex:0];
+    [enc setBuffer:clusterLightRing[lightRingIndex] offset:0 atIndex:1];
+    [enc setBuffer:clusterCells[frameIndex] offset:0 atIndex:2];
+    [enc setBuffer:clusterIndices[frameIndex] offset:0 atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(clusterGrid.cells()), 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    [enc endEncoding];
+    if (std::getenv("RT_CLUSTER_CHECK") && frameCount % 120 == 0) checkClusters();
+}
+
+// RT_CLUSTER_CHECK=1: every 120 frames, once the GPU has made the lists, hold them against buildClusters' from the same
+// lamps and camera, froxel by froxel.
+void MetalRenderer::Impl::checkClusters() {
+    std::vector<ClusterLight> lights;
+    for (const GPUClusterLight& l : clusterLights)
+        lights.push_back({Vec3(l.positionIntensity.x, l.positionIntensity.y, l.positionIntensity.z), l.typeRange.y});
+    const Mat4 view = Mat4::lookAt(lastCameraState.position, lastCameraState.target, lastCameraState.up);
+    const float tanHalfY = clusterUniforms.tanHalfY, aspect = static_cast<float>(lastCameraState.aspectRatio);
+    const ClusterGrid grid = clusterGrid;
+    id<MTLBuffer> cells = clusterCells[frameIndex], indices = clusterIndices[frameIndex];
+    [currentCommandBuffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.status != MTLCommandBufferStatusCompleted) return;
+        ClusterLists cpu;
+        buildClusters(grid, view, tanHalfY, aspect, lights, cpu, CLUSTER_SLOTS);
+        const uint32_t* cell = static_cast<const uint32_t*>([cells contents]);
+        const uint32_t* index = static_cast<const uint32_t*>([indices contents]);
+        int differ = 0, missing = 0, extra = 0, differCapped = 0;
+        for (int c = 0; c < grid.cells(); ++c) {
+            const uint32_t want = cpu.offsetCount[static_cast<size_t>(c)];
+            std::vector<uint32_t> a(cpu.indices.begin() + (want & 0xFFFFFFu), cpu.indices.begin() + (want & 0xFFFFFFu) + (want >> 24));
+            std::vector<uint32_t> b(index + (cell[c] & 0xFFFFFFu), index + (cell[c] & 0xFFFFFFu) + (cell[c] >> 24));
+            std::sort(a.begin(), a.end());
+            if (a == b) continue;
+            ++differ;
+            if (a.size() == size_t(CLUSTER_SLOTS)) { ++differCapped; continue; }
+            std::vector<uint32_t> only;
+            std::set_difference(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(only));
+            missing += static_cast<int>(only.size());
+            only.clear();
+            std::set_difference(b.begin(), b.end(), a.begin(), a.end(), std::back_inserter(only));
+            extra += static_cast<int>(only.size());
+        }
+        NSLog(@"[clusters] check: %zu lights, busiest froxel %d; GPU against CPU over %d froxels: %d differ (%d lights "
+              @"missing, %d extra), %d of them at the cap", lights.size(), cpu.maxInCell, grid.cells(), differ, missing, extra, differCapped);
+    }];
+}
+
+int MetalRenderer::lightCapacity() const {
+    const bool headset = impl->surface && impl->surface->xrViewCount() > 0;
+    return impl->clusterPipeline && !headset ? Impl::CLUSTER_MAX_LIGHTS : 31;
+}
+
 // --- Occlusion depth (shaders/metal/occlusion_depth.metal) ---
 
 void MetalRenderer::Impl::createOcclusion(id<MTLLibrary> library) {
@@ -4178,6 +4299,28 @@ static void worldAABB(const Mat4& m, const Vec3& bmin, const Vec3& bmax,
     }
 }
 
+// A lamp for the GPU (GPUClusterLight says what lies where)
+static GPUClusterLight lampOf(const PointLight& p) {
+    GPUClusterLight l = {};
+    l.positionIntensity = simd_make_float4(toSimd3(p.position), p.intensity);
+    l.colorOuter = simd_make_float4(toSimd3(p.color), 0.0f);
+    l.typeRange = simd_make_float4(LightType_Point, p.range, 0.0f, 0.0f);
+    if (p.roomBox) {
+        l.directionInner = simd_make_float4(p.boxCx, p.boxCz, p.boxUx, p.boxUz);
+        l.colorOuter.w = p.boxFloorY;
+        l.typeRange = simd_make_float4(roomLightType(p.boxFloorY, p.boxCeilY), p.range, p.boxHalfU, p.boxHalfV);
+    }
+    return l;
+}
+static GPUClusterLight lampOf(const SpotLight& s) {
+    GPUClusterLight l = {};
+    l.positionIntensity = simd_make_float4(toSimd3(s.position), s.intensity);
+    l.directionInner = simd_make_float4(toSimd3(normalize(s.direction)), std::cos(s.innerConeAngle));
+    l.colorOuter = simd_make_float4(toSimd3(s.color), std::cos(s.outerConeAngle));
+    l.typeRange = simd_make_float4(LightType_Spot, s.range, 0.0f, 0.0f);
+    return l;
+}
+
 void MetalRenderer::setLights(const SceneLighting& lighting) {
     auto& lu = impl->lightUniforms;
     int idx = 0;
@@ -4311,7 +4454,6 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
 
             // The cascade matrices live in shadowUniforms (sun-only); GPULight
             // just flags the sun as a shadow caster (shadowMapIndex >= 0).
-            g.lightViewProjection = impl->shadowUniforms.cascadeViewProjection[0];
             impl->shadowEnabled = true;
             g.shadowMapIndex = 0;
             impl->shadowDepthBias = lighting.shadow.bias;
@@ -4336,9 +4478,6 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
             }
             impl->shadowUniforms.shadowMapSize = impl->shadowMapSize;
         } else {
-            g.lightViewProjection = simd_matrix_from_rows(
-                simd_make_float4(1,0,0,0), simd_make_float4(0,1,0,0),
-                simd_make_float4(0,0,1,0), simd_make_float4(0,0,0,1));
             g.shadowMapIndex = -1;
         }
 
@@ -4348,42 +4487,21 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
         idx++;
     }
 
-    // Point lights
-    for (size_t i = 0; i < lighting.pointLights.size() && idx < MAX_LIGHTS; i++, idx++) {
-        auto& g = lu.lights[idx];
-        const auto& pl = lighting.pointLights[i];
-        g.position = toSimd3(pl.position);
-        g.intensity = pl.intensity;
-        g.direction = {};
-        g.innerCosAngle = 0;
-        g.color = toSimd3(pl.color);
-        g.outerCosAngle = 0;
-        g.lightViewProjection = simd_matrix_from_rows(
-            simd_make_float4(1,0,0,0), simd_make_float4(0,1,0,0),
-            simd_make_float4(0,0,1,0), simd_make_float4(0,0,0,1));
-        g.type = LightType_Point;
+    // The lamps: the first 31 beside the sun, for what no froxel serves (a headset, a reflection probe being baked), and
+    // all of them in the clusters' list. In the order they were given, points first, as on Vulkan.
+    std::vector<GPUClusterLight>& lamps = impl->clusterLights;
+    lamps.clear();
+    const size_t lampCap = impl->clusterPipeline ? size_t(Impl::CLUSTER_MAX_LIGHTS) : size_t(MAX_LIGHTS);
+    for (size_t i = 0; i < lighting.pointLights.size() && lamps.size() < lampCap; i++)
+        lamps.push_back(lampOf(lighting.pointLights[i]));
+    for (size_t i = 0; i < lighting.spotLights.size() && lamps.size() < lampCap; i++)
+        lamps.push_back(lampOf(lighting.spotLights[i]));
+    for (size_t i = 0; i < lamps.size() && idx < MAX_LIGHTS; i++, idx++) {
+        GPULight& g = lu.lights[idx];
+        g = {};
+        g.lamp = lamps[i];
+        g.type = int(lamps[i].typeRange.x) == LightType_Spot ? LightType_Spot : LightType_Point;
         g.shadowMapIndex = -1;
-        g.range = pl.range;
-        g._pad[0] = 0;
-    }
-
-    // Spot lights
-    for (size_t i = 0; i < lighting.spotLights.size() && idx < MAX_LIGHTS; i++, idx++) {
-        auto& g = lu.lights[idx];
-        const auto& sl = lighting.spotLights[i];
-        g.position = toSimd3(sl.position);
-        g.intensity = sl.intensity;
-        g.direction = toSimd3(normalize(sl.direction));
-        g.innerCosAngle = std::cos(sl.innerConeAngle);
-        g.color = toSimd3(sl.color);
-        g.outerCosAngle = std::cos(sl.outerConeAngle);
-        g.lightViewProjection = simd_matrix_from_rows(
-            simd_make_float4(1,0,0,0), simd_make_float4(0,1,0,0),
-            simd_make_float4(0,0,1,0), simd_make_float4(0,0,0,1));
-        g.type = LightType_Spot;
-        g.shadowMapIndex = -1;
-        g.range = sl.range;
-        g._pad[0] = 0;
     }
 
     lu.lightCount = idx;
@@ -4499,6 +4617,8 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
     // frames were bound to. setLights is called once per frame (RenderSystem).
     impl->lightRingIndex = (impl->lightRingIndex + 1) % Impl::kLightRing;
     memcpy([impl->lightBufferCurrent() contents], &lu, sizeof(LightUniforms));
+    if (impl->clusterPipeline)
+        memcpy([impl->clusterLightRing[impl->lightRingIndex] contents], lamps.data(), lamps.size() * sizeof(GPUClusterLight));
 }
 
 void MetalRenderer::setTerrainNormalMap(TextureHandle map, float originX, float originZ, float extent,
@@ -4693,6 +4813,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                 [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:17];   // (nor the clouds' shadow, which passes)
                 [enc setFragmentTexture:impl->defaultWhiteTexture atIndex:18];   // (nor any occlusion of the scene's)
                 impl->bindGroundMaps(enc);
+                impl->bindLampLists(enc, false);
 
                 // Draw skybox (HDR equirect or procedural — see ADR-0016). Baking
                 // it into the cube faces is what makes IBL track the environment.
@@ -5147,6 +5268,7 @@ void MetalRenderer::endFrame() {
 
     impl->currentCommandBuffer = [impl->commandQueue commandBuffer];
     impl->beginPassTimes();
+    impl->binLights();
 
     // Wireframe line colour: the lit fragment returns this flat colour when .w > 0.5.
     // Mode 1 draws all geometry as lines, so enable it for the whole frame; mode 2
@@ -5491,6 +5613,7 @@ void MetalRenderer::endFrame() {
         [impl->currentEncoder setFragmentTexture:irr atIndex:9];
     }
     impl->bindGroundMaps(impl->currentEncoder);
+    impl->bindLampLists(impl->currentEncoder, true);
 
     // Draw skybox first (behind everything, no depth write)
     if (impl->skyboxPipeline) {

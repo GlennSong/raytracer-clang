@@ -15,13 +15,21 @@ bool inViewerBox(device const LightUniforms& lights, float3 p) {
 
 // THE ROOM A WINDOW REFLECTS: the light its lamps throw here, as the radiance of the room's surfaces they light -- an
 // average reflectance of 0.6 over pi, half of it facing the glass. Only lamps in the viewer's own box.
-float3 roomRadiance(device const LightUniforms& lights, float3 worldPos) {
+float3 roomLampAt(device const LightUniforms& lights, GPUClusterLight lamp, float3 worldPos) {
+    const float3 at = lamp.positionIntensity.xyz;
+    const int type = int(lamp.typeRange.x);
+    if ((type != LightType_Point && type != LightType_Room) || !inViewerBox(lights, at)) return float3(0.0);
+    return lamp.colorOuter.rgb * (lamp.positionIntensity.w * distanceAttenuation(length(at - worldPos), lamp.typeRange.y));
+}
+
+float3 roomRadiance(device const LightUniforms& lights, LampLists lamps, float3 worldPos) {
     float3 e = float3(0.0);
-    for (int i = 0; i < lights.lightCount && i < RT_MAX_LIGHTS; ++i) {
-        const float3 at = lights.lights[i].position;
-        if (lights.lights[i].type != LightType_Point || !inViewerBox(lights, at)) continue;
-        e += lights.lights[i].color *
-             (lights.lights[i].intensity * distanceAttenuation(length(at - worldPos), lights.lights[i].range));
+    uint first, count;
+    if (clusterCellAt(lamps, worldPos, first, count)) {
+        for (uint k = 0u; k < count; ++k) e += roomLampAt(lights, lamps.lights[lamps.indices[first + k]], worldPos);
+    } else {
+        for (int i = 0; i < lights.lightCount && i < RT_MAX_LIGHTS; ++i)
+            if (lights.lights[i].type != LightType_Directional) e += roomLampAt(lights, lights.lights[i].lamp, worldPos);
     }
     return e * (0.6 / M_PI_F) * 0.5;
 }

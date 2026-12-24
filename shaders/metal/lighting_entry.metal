@@ -269,6 +269,10 @@ vertex FragmentData vertexMainInstanced(
     constant EnvUniforms& env [[buffer(8)]],              \
     constant DrawUniforms& draw [[buffer(9)]],            \
     constant GroundUniforms& ground [[buffer(10)]],       \
+    constant ClusterUniforms& clusters [[buffer(11)]],    \
+    device const GPUClusterLight* lamps [[buffer(12)]],   \
+    device const uint* lampCells [[buffer(13)]],          \
+    device const uint* lampIndices [[buffer(14)]],        \
     depth2d_array<float> shadowMap [[texture(0)]],        \
     texturecube_array<float> cubemapArray [[texture(1)]], \
     texture2d<float> brdfLUT [[texture(2)]],              \
@@ -290,8 +294,9 @@ vertex FragmentData vertexMainInstanced(
     sampler envSampler [[sampler(1)]],                    \
     sampler texSampler [[sampler(2)]]
 #define LIT_ARGUMENTS                                                                                            \
-    draw, camera, lightData, shadowData, probeParams, probes, env, ground, groundNormalMap, groundCoverMap,      \
-    groundMacroMap, shadowMap, cubemapArray, brdfLUT, albedoMap, metalRoughMap, normalMap, aoMap, emissiveMap,   \
+    draw, camera, lightData, LampLists{&clusters, lamps, lampCells, lampIndices}, shadowData, probeParams,       \
+    probes, env, ground, groundNormalMap, groundCoverMap, groundMacroMap,                                        \
+    shadowMap, cubemapArray, brdfLUT, albedoMap, metalRoughMap, normalMap, aoMap, emissiveMap,   \
     prefilteredEnv, irradianceEnv, airLight, airThrough, cloudMap, occlusionMap, shadowSampler, envSampler, texSampler
 
 // Wireframe lines bypass shading and draw the flat override colour.

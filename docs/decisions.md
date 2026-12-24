@@ -16628,7 +16628,7 @@ renderer's 32 and the clustered path (ADR-0361) was opt-in.
   cheaper than forward: a pixel's list is shorter than the forward 25.
 
 **Owed (the plan):** GPU binning (phase 3); the far tier from `lights.lua` (phase 4); the shadow atlas (phase 5);
-interiors (5b); Metal and WebGPU clustering (phase 6). The room-reflection loop in `mesh.frag` (`roomRadiance`) still
+interiors (5b); Metal and WebGPU clustering (phase 6; Metal's since 2026-12-24: docs/renderer-parity.md). The room-reflection loop in `mesh.frag` (`roomRadiance`) still
 reads the UBO's 32, which hold the first lights picked, so LightSystem publishes the rooms and cabs first.
 
 ## ADR-0364 — The light lists binned on the GPU
