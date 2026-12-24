@@ -126,8 +126,8 @@ frame or two, and — more importantly — the timed command buffer also carries
 drawable. The giveaway is `gpu_ms` exceeding the frame's own duration, which is
 impossible for pure work; the report detects that and says so. Timing a buffer
 that does not present (split submission, or a scheduled-handler present) is the
-fix, and it needs a device to verify — until then Xcode's GPU capture is the
-trustworthy per-pass number.
+fix, and it needs a device to verify — until then `RT_GPU_TIMES` (below) has the
+trustworthy total and the per-pass numbers.
 
 **Vsync quantisation.** If frame times cluster on a multiple of the refresh
 interval (33.3 ms on a 60 Hz display = two intervals), the engine missed the
@@ -172,8 +172,18 @@ prints the raw times marked **UNRELIABLE** and points at a GPU capture instead.
 Separately, halving the window is the pixel-bound test: a hard drop means the
 cost scales with pixels, and a Retina framebuffer is 4× its logical size.
 
-For per-pass GPU numbers beyond that, use Xcode's GPU capture (Metal) —
-per-pass timestamps inside the engine are the ADR-0077 follow-up, not built.
+**`RT_GPU_TIMES=1` (Vulkan and Metal) logs where each frame's GPU time went**, pass by pass, averaged over 120
+frames. On Metal it prints two `[gpu]` lines:
+
+- `ms per frame`: each pass's share of the time the GPU was busy. The shares add up to the total, and waiting for the
+  display is not in it (the whole command buffer, waiting included, is printed after it for comparison).
+- `how long each was open`: the time spent on each pass's vertices and on its pixels. An Apple GPU does both at once,
+  for different passes, so these overlap and do not add up. They say which kind of work a pass is made of: one heavy in
+  vertices has too much geometry, and one heavy in pixels gets cheaper at a smaller size.
+
+MetalFX cannot be stamped, so its time is the gap between the passes on either side of it. Measure with nothing else
+drawing; a second viewer spoils the numbers. For what is inside one pass, use Xcode's GPU capture, where the passes
+carry the same names.
 
 ## Tracy (the deep dive)
 

@@ -157,6 +157,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 
 ## Conventions you must not break
 
+- **Open every pass of the frame with `renderPass`, `computePass` or `blitPass`**, which name it. Made straight from
+  `currentCommandBuffer`, it is missing from `RT_GPU_TIMES` and its time looks like idling.
 - **Reverse-Z** main pass: projection via `Mat4::reverseZ()`, depth clears to 0,
   test Greater. Linear-depth reconstruction (SSR/SSAO/temporal/DOF) assumes it.
   The probe bake is the exception (forward-Z, self-contained).

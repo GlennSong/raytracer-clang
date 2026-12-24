@@ -28,6 +28,7 @@
 #include "../cube_faces.h"
 #include "../cloud_march_params.h"    // what the clouds' passes are given: the march, its history, their shadow
 #include "../glass_look.h"    // glassLook: the panes' mode, the facades' reflectance, the viewer's box
+#include "../gpu_pass_times.h"       // RT_GPU_TIMES' arithmetic: whose time each moment was
 #include "../luminance_meter.h"      // the brightness histogram's bins and its reading (ADR-0368)
 #include "../physical_sky_params.h"  // what the physical sky's passes are given (ADR-0367)
 #include "../cloud_noise.h"   // Perlin-Worley 3D noise bake (volumetric clouds)
@@ -864,6 +865,38 @@ struct MetalRenderer::Impl {
     // dangling Impl (completion handlers outlive commit by design).
     std::shared_ptr<std::atomic<float>> gpuFrameMs =
         std::make_shared<std::atomic<float>>(0.0f);
+
+    // GPU PASS TIMES (RT_GPU_TIMES=1, as on Vulkan): the GPU stamps the start and end of each pass's work, and every 120
+    // frames the log says where the time went. Every pass of the frame is opened through the three functions below, which
+    // name it (Xcode's GPU capture shows the names too) and, while timing, give it its stamps.
+    struct PassClock {   // shared with the completion handlers, which outlive the renderer (see gpuFrameMs)
+        std::mutex lock;
+        std::vector<id<MTLCounterSampleBuffer>> spare;   // those no frame in flight is writing
+        GpuPassTimes times;
+        double commandBufferMs = 0;
+    };
+    struct PassMark {
+        const char* pass;
+        GpuSpan::Part part;
+        NSUInteger begin, end;   // its two stamps' places in the sample buffer
+    };
+    static constexpr NSUInteger PASS_STAMPS = 512;
+    std::shared_ptr<PassClock> passClock;             // null: not timing
+    id<MTLCounterSampleBuffer> passStamps;            // this frame's; nil: this frame goes untimed
+    NSUInteger passStampsUsed = 0;
+    std::vector<PassMark> passMarks;
+    const char* unmarkedPass = nullptr;               // see passWithoutEncoder
+    void createPassClock();
+    void beginPassTimes();                            // with the frame's command buffer made
+    void endPassTimes();                              // before it is committed
+    void markPass(const char* pass, GpuSpan::Part part, NSUInteger begin);
+    id<MTLRenderCommandEncoder> renderPass(const char* name, MTLRenderPassDescriptor* desc);
+    id<MTLComputeCommandEncoder> computePass(const char* name);
+    id<MTLBlitCommandEncoder> blitPass(const char* name);
+    // Work whose encoder is Apple's (MetalFX), which takes no stamps: timed from the end of the pass before it to the
+    // start of the one after, which waits for it.
+    void passWithoutEncoder(const char* name) { unmarkedPass = name; }
+
     // How this frame reaches the display. The pass graph never looks at it —
     // see PresentationSurface above.
     std::unique_ptr<PresentationSurface> surface;
@@ -2059,6 +2092,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         impl->defaultCubemap = [impl->device newTextureWithDescriptor:dc];
     }
 
+    if (std::getenv("RT_GPU_TIMES")) impl->createPassClock();
+
     // Instance data buffer
     for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
         impl->instanceBuffers[i] =
@@ -3117,12 +3152,150 @@ void MetalRenderer::Impl::createPhysicalSky(id<MTLLibrary> library) {
     physicalAirThrough = texture(MTLTextureType3D, Sizes::AERIAL, Sizes::AERIAL, Sizes::AERIAL, 1);
 }
 
+// --- GPU pass times (RT_GPU_TIMES) ---
+
+void MetalRenderer::Impl::createPassClock() {
+    id<MTLCounterSet> clock = nil;
+    for (id<MTLCounterSet> set in device.counterSets)
+        if ([set.name isEqualToString:MTLCommonCounterSetTimestamp]) clock = set;
+    if (!clock || ![device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
+        NSLog(@"[gpu] RT_GPU_TIMES: this GPU does not stamp its passes");
+        return;
+    }
+    auto made = std::make_shared<PassClock>();
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        MTLCounterSampleBufferDescriptor* d = [[MTLCounterSampleBufferDescriptor alloc] init];
+        d.counterSet = clock;
+        d.sampleCount = PASS_STAMPS;
+        d.storageMode = MTLStorageModeShared;
+        NSError* error = nil;
+        id<MTLCounterSampleBuffer> stamps = [device newCounterSampleBufferWithDescriptor:d error:&error];
+        if (!stamps) {
+            NSLog(@"[gpu] RT_GPU_TIMES: no room for the stamps: %@", error);
+            return;
+        }
+        made->spare.push_back(stamps);
+    }
+    passClock = made;
+}
+
+void MetalRenderer::Impl::beginPassTimes() {
+    passMarks.clear();
+    passStampsUsed = 0;
+    unmarkedPass = nullptr;
+    passStamps = nil;
+    if (!passClock) return;
+    const std::lock_guard<std::mutex> hold(passClock->lock);
+    if (passClock->spare.empty()) return;
+    passStamps = passClock->spare.back();
+    passClock->spare.pop_back();
+}
+
+// A part of the pass being opened, stamped at `begin` and at `begin + 1`.
+void MetalRenderer::Impl::markPass(const char* pass, GpuSpan::Part part, NSUInteger begin) {
+    // (a pass's vertices may be sorted before the work ahead of it is done; its pixels wait)
+    if (unmarkedPass && part != GpuSpan::Part::VERTEX) {
+        const auto before = std::find_if(passMarks.rbegin(), passMarks.rend(),
+                                         [&](const PassMark& m) { return std::strcmp(m.pass, pass) != 0; });
+        if (before != passMarks.rend()) {
+            const PassMark between = {unmarkedPass, GpuSpan::Part::WHOLE, before->end, begin};
+            passMarks.push_back(between);
+        }
+        unmarkedPass = nullptr;
+    }
+    passMarks.push_back({pass, part, begin, begin + 1});
+    passStampsUsed = begin + 2;
+}
+
+id<MTLRenderCommandEncoder> MetalRenderer::Impl::renderPass(const char* name, MTLRenderPassDescriptor* desc) {
+    MTLRenderPassSampleBufferAttachmentDescriptor* stamps = desc.sampleBufferAttachments[0];
+    if (passStamps && passStampsUsed + 4 <= PASS_STAMPS) {
+        const NSUInteger at = passStampsUsed;
+        stamps.sampleBuffer = passStamps;
+        stamps.startOfVertexSampleIndex = at;
+        stamps.endOfVertexSampleIndex = at + 1;
+        stamps.startOfFragmentSampleIndex = at + 2;
+        stamps.endOfFragmentSampleIndex = at + 3;
+        markPass(name, GpuSpan::Part::VERTEX, at);
+        markPass(name, GpuSpan::Part::PIXELS, at + 2);
+    }
+    id<MTLRenderCommandEncoder> enc = [currentCommandBuffer renderCommandEncoderWithDescriptor:desc];
+    stamps.sampleBuffer = nil;   // (the descriptor may open another pass)
+    enc.label = @(name);
+    return enc;
+}
+
+id<MTLComputeCommandEncoder> MetalRenderer::Impl::computePass(const char* name) {
+    MTLComputePassDescriptor* desc = [MTLComputePassDescriptor computePassDescriptor];
+    if (passStamps && passStampsUsed + 2 <= PASS_STAMPS) {
+        desc.sampleBufferAttachments[0].sampleBuffer = passStamps;
+        desc.sampleBufferAttachments[0].startOfEncoderSampleIndex = passStampsUsed;
+        desc.sampleBufferAttachments[0].endOfEncoderSampleIndex = passStampsUsed + 1;
+        markPass(name, GpuSpan::Part::WHOLE, passStampsUsed);
+    }
+    id<MTLComputeCommandEncoder> enc = [currentCommandBuffer computeCommandEncoderWithDescriptor:desc];
+    enc.label = @(name);
+    return enc;
+}
+
+id<MTLBlitCommandEncoder> MetalRenderer::Impl::blitPass(const char* name) {
+    MTLBlitPassDescriptor* desc = [MTLBlitPassDescriptor blitPassDescriptor];
+    if (passStamps && passStampsUsed + 2 <= PASS_STAMPS) {
+        desc.sampleBufferAttachments[0].sampleBuffer = passStamps;
+        desc.sampleBufferAttachments[0].startOfEncoderSampleIndex = passStampsUsed;
+        desc.sampleBufferAttachments[0].endOfEncoderSampleIndex = passStampsUsed + 1;
+        markPass(name, GpuSpan::Part::WHOLE, passStampsUsed);
+    }
+    id<MTLBlitCommandEncoder> enc = [currentCommandBuffer blitCommandEncoderWithDescriptor:desc];
+    enc.label = @(name);
+    return enc;
+}
+
+void MetalRenderer::Impl::endPassTimes() {
+    if (!passStamps) return;
+    id<MTLCounterSampleBuffer> stamps = passStamps;
+    passStamps = nil;
+    const NSUInteger used = passStampsUsed;
+    const std::vector<PassMark> marks = passMarks;
+    auto clock = passClock;
+    [currentCommandBuffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        NSData* read = used > 0 ? [stamps resolveCounterRange:NSMakeRange(0, used)] : nil;
+        const std::lock_guard<std::mutex> hold(clock->lock);
+        if (read && read.length >= used * sizeof(MTLCounterResultTimestamp)) {
+            const auto* at = static_cast<const MTLCounterResultTimestamp*>(read.bytes);
+            std::vector<GpuSpan> spans;
+            for (const PassMark& m : marks)
+                spans.push_back({m.pass, m.part, at[m.begin].timestamp, at[m.end].timestamp});
+            clock->times.addFrame(spans);
+            clock->commandBufferMs += (done.GPUEndTime - done.GPUStartTime) * 1000.0;
+        }
+        clock->spare.push_back(stamps);
+
+        const double n = clock->times.frames();
+        if (n < 120) return;
+        std::string shares, parts;
+        char text[128];
+        for (const GpuPassTimes::Row& r : clock->times.rows()) {
+            std::snprintf(text, sizeof text, "%s %.2f | ", r.pass, r.shareMs / n);
+            shares += text;
+            if (r.vertexMs + r.pixelsMs <= 0) continue;
+            std::snprintf(text, sizeof text, "%s %.2f + %.2f | ", r.pass, r.vertexMs / n, r.pixelsMs / n);
+            parts += text;
+        }
+        NSLog(@"[gpu] ms per frame: %stotal %.2f (the command buffer, waiting included: %.2f)", shares.c_str(),
+              clock->times.busyMs() / n, clock->commandBufferMs / n);
+        NSLog(@"[gpu] how long each was open, vertices + pixels, overlaps counted twice: %s", parts.c_str());
+        clock->times.restart();
+        clock->commandBufferMs = 0;
+    }];
+}
+
 // The dome from the camera's height, then the same as a cubemap blurred for each roughness.
 void MetalRenderer::Impl::drawPhysicalSky() {
     using Sizes = PhysicalSkySizes;
     const SkyViewParams params = skyViewParams(physicalFrame);
     const MTLSize group = MTLSizeMake(8, 8, 1);
-    id<MTLComputeCommandEncoder> enc = [currentCommandBuffer computeCommandEncoder];
+    id<MTLComputeCommandEncoder> enc = computePass("sky");
     [enc setBytes:&params length:sizeof(params) atIndex:0];
     [enc setComputePipelineState:physicalViewPipeline];
     [enc setTexture:physicalView atIndex:0];
@@ -3137,11 +3310,11 @@ void MetalRenderer::Impl::drawPhysicalSky() {
         threadsPerThreadgroup:group];
     [enc endEncoding];
 
-    id<MTLBlitCommandEncoder> halve = [currentCommandBuffer blitCommandEncoder];
+    id<MTLBlitCommandEncoder> halve = blitPass("sky");
     [halve generateMipmapsForTexture:physicalCube];
     [halve endEncoding];
 
-    enc = [currentCommandBuffer computeCommandEncoder];
+    enc = computePass("sky");
     [enc setComputePipelineState:physicalPrefilterPipeline];
     [enc setTexture:physicalCube atIndex:1];
     for (uint32_t mip = 0; mip < Sizes::CUBE_ROUGH_MIPS; ++mip) {
@@ -3166,7 +3339,7 @@ void MetalRenderer::Impl::drawPhysicalAir() {
     const Vec3 forward = -row(2) + right * static_cast<Real>(proj.columns[2][0]) + up * static_cast<Real>(proj.columns[2][1]);
     const AerialVolumeParams params = aerialVolumeParams(physicalFrame, right, up, forward);
     const MTLSize group = MTLSizeMake(8, 8, 1);
-    id<MTLComputeCommandEncoder> enc = [currentCommandBuffer computeCommandEncoder];
+    id<MTLComputeCommandEncoder> enc = computePass("sky");
     [enc setComputePipelineState:physicalAerialPipeline];
     [enc setTexture:physicalAirLight atIndex:0];
     [enc setTexture:physicalAirThrough atIndex:1];
@@ -3182,7 +3355,7 @@ void MetalRenderer::Impl::drawPhysicalAir() {
 void MetalRenderer::Impl::meterLuminance(float low, float high, float centre) {
     if (!luminancePipeline || !sceneColorTexture) return;
     id<MTLBuffer> bins = luminanceBins[frameIndex];
-    id<MTLBlitCommandEncoder> clear = [currentCommandBuffer blitCommandEncoder];
+    id<MTLBlitCommandEncoder> clear = blitPass("exposure");
     [clear fillBuffer:bins range:NSMakeRange(0, bins.length) value:0];
     [clear endEncoding];
 
@@ -3195,7 +3368,7 @@ void MetalRenderer::Impl::meterLuminance(float low, float high, float centre) {
     const MTLSize counted = MTLSizeMake((sceneColorTexture.width + stride - 1) / stride,
                                         (sceneColorTexture.height + stride - 1) / stride, 1);
     const MTLSize group = MTLSizeMake(16, 16, 1);   // (at least one thread to a bin: each carries one out)
-    id<MTLComputeCommandEncoder> enc = [currentCommandBuffer computeCommandEncoder];
+    id<MTLComputeCommandEncoder> enc = computePass("exposure");
     [enc setComputePipelineState:luminancePipeline];
     [enc setTexture:sceneColorTexture atIndex:0];
     [enc setBuffer:bins offset:0 atIndex:0];
@@ -3332,7 +3505,7 @@ void MetalRenderer::Impl::drawClouds(int stepsOverride, const float* flash, bool
             pass.colorAttachments[1].loadAction = load;
             pass.colorAttachments[1].storeAction = MTLStoreActionStore;
         }
-        id<MTLRenderCommandEncoder> enc = [currentCommandBuffer renderCommandEncoderWithDescriptor:pass];
+        id<MTLRenderCommandEncoder> enc = renderPass("clouds", pass);
         [enc setRenderPipelineState:pipeline];
         return enc;
     };
@@ -4722,7 +4895,7 @@ void MetalRenderer::Impl::drawPrepass(const CameraUniforms& last, RenderStats& s
     pass.depthAttachment.storeAction = MTLStoreActionStore;
     pass.depthAttachment.clearDepth = 0.0;   // reverse-Z: far
 
-    id<MTLRenderCommandEncoder> enc = [currentCommandBuffer renderCommandEncoderWithDescriptor:pass];
+    id<MTLRenderCommandEncoder> enc = renderPass("prepass", pass);
     [enc setFrontFacingWinding:MTLWindingClockwise];
     [enc setDepthStencilState:depthStateOpaque];
     [enc setVertexBytes:&cameraUniforms length:sizeof(CameraUniforms) atIndex:1];
@@ -4752,7 +4925,7 @@ void MetalRenderer::Impl::drawPrepass(const CameraUniforms& last, RenderStats& s
 id<MTLTexture> MetalRenderer::Impl::drawAmbientOcclusion(const SSAOParams& params, bool keepHistory) {
     const MTLSize group = MTLSizeMake(8, 8, 1);
     const MTLSize groups = threadgroupsCovering(MTLSizeMake(aoTexture.width, aoTexture.height, 1), group);
-    id<MTLComputeCommandEncoder> enc = [currentCommandBuffer computeCommandEncoder];
+    id<MTLComputeCommandEncoder> enc = computePass("ao");
     [enc setBytes:&cameraUniforms length:sizeof(CameraUniforms) atIndex:0];
 
     // Per-frame rotation by the golden angle: successive frames sample
@@ -4801,7 +4974,7 @@ id<MTLTexture> MetalRenderer::Impl::drawAmbientOcclusion(const SSAOParams& param
     [enc endEncoding];
     aoHistoryValid = true;
 
-    id<MTLBlitCommandEncoder> keep = [currentCommandBuffer blitCommandEncoder];
+    id<MTLBlitCommandEncoder> keep = blitPass("ao");
     [keep copyFromTexture:aoBlurTemp toTexture:aoHistory];
     [keep endEncoding];
     return aoBlurTemp;
@@ -4880,6 +5053,7 @@ void MetalRenderer::endFrame() {
         setInstanceCapacities(static_cast<uint32_t>(frameDraws + frameDraws / 2), impl->shadowMaxInstances, 0);
 
     impl->currentCommandBuffer = [impl->commandQueue commandBuffer];
+    impl->beginPassTimes();
 
     // Wireframe line colour: the lit fragment returns this flat colour when .w > 0.5.
     // Mode 1 draws all geometry as lines, so enable it for the whole frame; mode 2
@@ -4911,8 +5085,9 @@ void MetalRenderer::endFrame() {
             shadowPassDesc.depthAttachment.storeAction = MTLStoreActionStore;
             shadowPassDesc.depthAttachment.clearDepth = 1.0;
 
-            id<MTLRenderCommandEncoder> shadowEncoder = [impl->currentCommandBuffer
-                renderCommandEncoderWithDescriptor:shadowPassDesc];
+            static constexpr const char* CASCADE_NAMES[] = {"shadow 0", "shadow 1", "shadow 2", "shadow 3"};
+            static_assert(std::size(CASCADE_NAMES) == RT_MAX_CASCADES, "a name for each cascade");
+            id<MTLRenderCommandEncoder> shadowEncoder = impl->renderPass(CASCADE_NAMES[c], shadowPassDesc);
             [shadowEncoder setFrontFacingWinding:MTLWindingClockwise];
             [shadowEncoder setCullMode:MTLCullModeBack];
             [shadowEncoder setDepthStencilState:impl->shadowDepthState];
@@ -5140,14 +5315,13 @@ void MetalRenderer::endFrame() {
         none.colorAttachments[0].loadAction = MTLLoadActionClear;
         none.colorAttachments[0].storeAction = MTLStoreActionStore;
         none.colorAttachments[0].clearColor = MTLClearColorMake(RT_NO_MOTION, 0.0, 0.0, 0.0);
-        [[impl->currentCommandBuffer renderCommandEncoderWithDescriptor:none] endEncoding];
+        [impl->renderPass("prepass", none) endEncoding];
     }
     if (sceneOcclusion == impl->defaultWhiteTexture) impl->aoHistoryValid = false;
     impl->currentPassDesc.depthAttachment.loadAction = prepass ? MTLLoadActionLoad : MTLLoadActionClear;
 
     // --- Main color pass ---
-    impl->currentEncoder = [impl->currentCommandBuffer
-        renderCommandEncoderWithDescriptor:impl->currentPassDesc];
+    impl->currentEncoder = impl->renderPass("scene", impl->currentPassDesc);
 
     // Winding convention: scene meshes are authored clockwise-front, so every
     // scene-geometry encoder fronts Clockwise (here and the shadow pass) — with
@@ -5592,8 +5766,7 @@ void MetalRenderer::endFrame() {
         atmPass.colorAttachments[0].texture = impl->sceneColorTexture;
         atmPass.colorAttachments[0].loadAction = MTLLoadActionLoad;    // keep the scene
         atmPass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTLRenderCommandEncoder> atmEnc =
-            [impl->currentCommandBuffer renderCommandEncoderWithDescriptor:atmPass];
+        id<MTLRenderCommandEncoder> atmEnc = impl->renderPass("atmosphere", atmPass);
         [atmEnc setRenderPipelineState:impl->atmospherePipeline];
         [atmEnc setFragmentBytes:&au length:sizeof(au) atIndex:0];
         [atmEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -5651,7 +5824,7 @@ void MetalRenderer::endFrame() {
     const bool ssrRuns = impl->ssrPipeline && impl->ssrTexture && (ssrEnabled || ssrDebug);
     const MTLSize group = MTLSizeMake(8, 8, 1);
     if (ssrRuns || scaled) {
-        id<MTLComputeCommandEncoder> enc = [impl->currentCommandBuffer computeCommandEncoder];
+        id<MTLComputeCommandEncoder> enc = impl->computePass("ssr + upscale inputs");
 
         // --- SSR ---
         if (ssrRuns) {
@@ -5733,13 +5906,14 @@ void MetalRenderer::endFrame() {
     id<MTLTexture> postImage = impl->sceneColorTexture;
     if (scaled) {
         impl->encodeScaler(jitterX, jitterY);
+        impl->passWithoutEncoder("metalfx");
         postImage = impl->upscaledTexture;
     }
 
     const bool bloomRuns = bloomEnabled && impl->bloomDownsamplePipeline && impl->bloomUpsamplePipeline &&
                            impl->bloomMips[0];
     if (bloomRuns || dofActive) {
-        id<MTLComputeCommandEncoder> enc = [impl->currentCommandBuffer computeCommandEncoder];
+        id<MTLComputeCommandEncoder> enc = impl->computePass("bloom + dof");
 
         // --- Bloom ---
         if (bloomRuns) {
@@ -5859,8 +6033,7 @@ void MetalRenderer::endFrame() {
 #endif
             }
         }
-        id<MTLRenderCommandEncoder> compEncoder = [impl->currentCommandBuffer
-            renderCommandEncoderWithDescriptor:compositeDesc];
+        id<MTLRenderCommandEncoder> compEncoder = impl->renderPass("composite + ui", compositeDesc);
         if (haveXrTarget) [compEncoder setViewport:xrViewport];
         [compEncoder setRenderPipelineState:impl->compositePipeline];
         [compEncoder setFragmentTexture:(dofActive ? impl->dofTexture : postImage) atIndex:0];
@@ -5931,8 +6104,7 @@ void MetalRenderer::endFrame() {
             lensPassDesc.colorAttachments[0].loadAction = MTLLoadActionDontCare;
             lensPassDesc.colorAttachments[0].storeAction = MTLStoreActionStore;
 
-            id<MTLRenderCommandEncoder> lensEncoder = [impl->currentCommandBuffer
-                renderCommandEncoderWithDescriptor:lensPassDesc];
+            id<MTLRenderCommandEncoder> lensEncoder = impl->renderPass("lens + ui", lensPassDesc);
             [lensEncoder setRenderPipelineState:impl->lensWarpPipeline];
             [lensEncoder setFragmentTexture:impl->postLDRTexture atIndex:0];
             LensPostUniforms lensP = {
@@ -6005,8 +6177,7 @@ void MetalRenderer::endFrame() {
             dp.depthAttachment.slice = xrSlice;
             dp.depthAttachment.loadAction = MTLLoadActionDontCare;
             dp.depthAttachment.storeAction = MTLStoreActionStore;
-            id<MTLRenderCommandEncoder> denc = [impl->currentCommandBuffer
-                renderCommandEncoderWithDescriptor:dp];
+            id<MTLRenderCommandEncoder> denc = impl->renderPass("headset depth", dp);
             [denc setRenderPipelineState:impl->depthCarryPipeline];
             [denc setDepthStencilState:impl->depthCarryDepthState];
             [denc setFragmentTexture:impl->depthTexture atIndex:0];
@@ -6070,6 +6241,8 @@ void MetalRenderer::endFrame() {
             }
         }];
     }
+
+    impl->endPassTimes();
 
     // Presentation goes through the surface seam, not presentDrawable directly:
     // visionOS has no CAMetalDrawable, and the compositor needs the depth

@@ -1020,6 +1020,7 @@ add_executable(run_tests
     tests/test_draw_index.cpp
     tests/test_light_jump.cpp
     tests/test_luminance_meter.cpp
+    tests/test_gpu_pass_times.cpp
     tests/test_cloud_march_params.cpp
     tests/test_temporal_aa.cpp
     tests/test_room_grids.cpp      # where a building's room probes stand (room-probes plan step 1)

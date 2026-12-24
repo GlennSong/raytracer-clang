@@ -215,7 +215,7 @@ How to read the columns:
 | Dear ImGui overlay | ✅ | ✅ | — | Vulkan backend (1.92 API) device-verified. The web build uses an HTML debug panel (`web/viewer.html`) instead. |
 | Editor viewport (hosted window) | ✅ | ✅ | — | Vulkan surface from the Qt viewport; device-verified on Windows. |
 | Gamepad | ✅ | ✅ | ⚠️ | Standalone viewer uses GLFW's joystick path off-Apple; the hosted editor's GCController poll is macOS-only. The web page feeds a virtual pad through `rt_web_axis` / `rt_web_button`. |
-| GPU pass timing (`RT_GPU_TIMES`) | ✅ | ⚠️ | ❌ | fcbdb2bf: per-pass timestamp queries. Metal logs whole-command-buffer time only (`RT_GPU_TIME`, `lastGpuFrameMs`). |
+| GPU pass timing (`RT_GPU_TIMES`) | ✅ | ✅ | ❌ | fcbdb2bf: per-pass timestamp queries. Metal since 2026-12-23, run on an M3: stamps at each pass's vertex and pixel work, shared out by `src/renderer/gpu_pass_times.h` because they overlap there (`docs/profiling.md`). |
 | GPU memory report (`mem?`) | ✅ | ❌ | ❌ | 533c3213: `memoryReport()`, what is on the GPU by kind. |
 | Game UI layer (map tool, UI text, wrist watch) | ✅ | ❌ | ❌ | ADR-0088 (4f3a599b), ADR-0248..0251: `submitUi` + `ui.vert/.frag`. A no-op on Metal/WebGPU, so the map tool and in-game text don't draw. |
 | XR stereo rendering (visionOS) | — | ✅ | — | Aug 2026 (57a43664 and on): per-eye rendering through the compositor's drawables, hand skeletons, gaze-pinch teleport. Metal-only by design. |
@@ -242,7 +242,7 @@ goes ✅/🟡.
 14. Game UI layer (map tool, UI text, watch).
 15. ~~SSAO distance fade; emission follows paint; gust wind~~ (written 2026-12-23, unrun).
 16. Run the blind Metal ports once on a Mac: everything struck out above, vehicle finishes, lamp mask, interior map, front-only panes, lit-pane decode, sprites, stars/moon/light pollution.
-17. Perf only: occlusion culling, GPU crowd, packed vertex, two-phase upload, clustered lights, per-pass GPU timing, `mem?`.
+17. Perf only: occlusion culling, GPU crowd, packed vertex, two-phase upload, clustered lights, ~~per-pass GPU timing~~, `mem?`.
 18. ~~Depth prepass for the whole near scene; occlusion on indirect light only; motion; anti-aliasing and upscaling~~ (written 2026-12-24, MetalFX unrun).
 
 ### WebGPU
@@ -428,6 +428,13 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   picture agrees: the road measures 29 of 255 beside a pavement at 148, about 36 times darker as light, and the squared
   colours predict about 31 times (once each would be about 4.5). Vulkan has the same arithmetic, so it should look the same there. Left alone, because
   putting it right brightens every road, pavement and parapet on every backend: Glenn's call.
+- **2026-12-23, evening, the first run on a real Mac (Apple M3, 2056 x 1302, `53aae9d`):** `prefab_street` and `ci_town`
+  at noon and at 22:00 draw with MetalFX on, and Metal's own checking reported nothing. Looked at, but with no Vulkan
+  picture beside them, so the rows stay 🟡. To check against Vulkan: the road under headlights breaks into large black
+  and white blotches, `ci_town` at 22:00 has a black sky with no stars, and a tower's sign there reads backwards (it may be
+  its back). Slow: with the new pass timing, 46 ms of GPU work a frame in `prefab_street` and 79 ms in `ci_town`. The
+  street's is in the pixels (scene 16 to 25 ms, MetalFX 7, occlusion 5, clouds 3 to 11); the town's scene pass is 23 ms of
+  vertices and 28 of pixels, for 3.6 million triangles, and its vertices cost the same at half the width and height.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

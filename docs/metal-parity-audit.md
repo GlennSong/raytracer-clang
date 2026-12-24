@@ -97,8 +97,8 @@ keep Metal's current bindings, so the lit pass moves over feature by feature.
 Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's saved cameras) and a ledger update.
 
 0. **Stop the breakage (done 2026-12-22).** Items 1 to 3 above, plus honouring `FLAG_SHADOW_ONLY`.
-1. **The Metal base (part written 2026-12-23, not yet run on a Mac).** Done: material flags as a uint, the per-draw
-   data (`DrawUniforms`, `rowData`). Still to do, and needing a Mac to measure: per-pass GPU timing, memoryless targets
+1. **The Metal base (part done, run on a Mac 2026-12-23).** Done: material flags as a uint, the per-draw
+   data (`DrawUniforms`, `rowData`), per-pass GPU timing (`RT_GPU_TIMES`). Still to do: memoryless targets
    and fewer full-screen loads and stores.
 2. **The lit pass, a feature at a time (all written 2026-12-23 and compiled on a Mac; only a street and a cafe
    have been seen drawn).** Foliage, grass, LOD bands,
