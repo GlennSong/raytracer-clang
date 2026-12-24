@@ -2,7 +2,8 @@
 // pixels and traces for one of them a frame, each in its turn: the lamps that cast shadows and light the point most (at
 // most 4), one ray to each, at a point of its glowing disc that moves every frame. The mask it writes is half the
 // picture's size. Vulkan leaves the averaging of hits and misses to its temporal resolve; MetalFX does not average a
-// lone dark pixel away, and every soft edge crawled with dots, so here lampShadowSmooth does most of it first.
+// lone dark pixel away, and every soft edge crawled with dots, so here lampShadowSmooth does it first: over the blocks
+// round each, and over the frames before.
 // Follows shaders/vulkan/lamp_shadow.comp at bda3be99 (but for the one-way panes, which the scene itself culls here:
 // ray_scene.h).
 #include <metal_raytracing>
@@ -110,22 +111,37 @@ kernel void lampShadows(
     mask.write(uint4(slots[0] | (slots[1] << 16u), slots[2] | (slots[3] << 16u), 0u, 0u), block);
 }
 
+// A lamp by where it stands: its place in the list changes as the camera moves
+static uint lampName(GPUClusterLight L) {
+    const uint3 p = uint3(int3(floor(L.positionIntensity.xyz * 16.0)));
+    return hashCell(p.x, p.y, p.z) & 0xFFFFu;
+}
+
 // THE MASK MADE SMOOTH: each lamp's visibility at a block, averaged over the 5 x 5 blocks round it that lie on the same
-// surface and traced the same lamp.
+// surface and traced the same lamp, then blended with what this point had last frame. That is held to the range of what
+// those blocks found, so a shadow that has moved on leaves nothing behind in the open. Kept a block: the four lamps'
+// names, how far the point was from the eye (a float's bits), and the four shares in 8 bits each.
 kernel void lampShadowSmooth(
     constant CameraUniforms& camera [[buffer(0)]],
     constant LampShadowUniforms& u [[buffer(1)]],
+    device const GPUClusterLight* lampData [[buffer(3)]],
     texture2d<float, access::read> depthTex [[texture(0)]],
     texture2d<float, access::read> normalTex [[texture(1)]],
     texture2d<uint, access::write> mask [[texture(2)]],
     texture2d<uint, access::read> traced [[texture(3)]],
+    texture2d<uint, access::read> before [[texture(4)]],
+    texture2d<uint, access::write> kept [[texture(5)]],
     uint2 block [[thread_position_in_grid]]
 ) {
     const int2 blocks = int2(mask.get_width(), mask.get_height());
     if (any(int2(block) >= blocks)) return;
     LampSlots slotRules;
     const uint2 own = traced.read(block).xy;
-    if (all(own == 0xFFFFFFFFu)) { mask.write(uint4(own, 0u, 0u), block); return; }
+    if (all(own == 0xFFFFFFFFu)) {
+        mask.write(uint4(own, 0u, 0u), block);
+        kept.write(uint4(0u), block);
+        return;
+    }
     const uint2 size = uint2(depthTex.get_width(), depthTex.get_height());
     const uint2 px = blockPixel(block, u.frame, size);
     const float3 P = ssrViewPos(depthTex.read(px).x, (float2(px) + 0.5) / float2(size), camera.invProjection);
@@ -134,6 +150,7 @@ kernel void lampShadowSmooth(
     const float thick = 0.01 + 0.004 * length(P);   // how far off the surface's plane still counts as on it (m)
     const uint slots[4] = {own.x & 0xFFFFu, own.x >> 16u, own.y & 0xFFFFu, own.y >> 16u};
     float sum[4] = {0.0, 0.0, 0.0, 0.0}, weight[4] = {0.0, 0.0, 0.0, 0.0};
+    float lowest[4] = {1.0, 1.0, 1.0, 1.0}, highest[4] = {0.0, 0.0, 0.0, 0.0};
     for (int y = -2; y <= 2; ++y) {
         for (int x = -2; x <= 2; ++x) {
             const int2 at = int2(block) + int2(x, y);
@@ -151,16 +168,45 @@ kernel void lampShadowSmooth(
                 if (slots[j] == 0xFFFFu) break;
                 for (int k = 0; k < 4 && near[k] != 0xFFFFu; ++k) {
                     if (((near[k] ^ slots[j]) & 4095u) != 0u) continue;
-                    sum[j] += w * slotRules.lampSlotVisibility(near[k]);
+                    const float seen = slotRules.lampSlotVisibility(near[k]);
+                    sum[j] += w * seen;
                     weight[j] += w;
+                    lowest[j] = min(lowest[j], seen);
+                    highest[j] = max(highest[j], seen);
                     break;
                 }
             }
         }
     }
-    uint made[4] = {0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu};
+    // where this point was on last frame's picture, if it was, and what was kept there
+    uint4 past = uint4(0u);
+    if (u.history > 0.0) {
+        const float3x3 toWorld = transpose(float3x3(camera.view[0].xyz, camera.view[1].xyz, camera.view[2].xyz));
+        const float3 world = toWorld * P + camera.cameraPosition;
+        const float4 clip = u.lastViewProjection * float4(world, 1.0);
+        const float2 uv = float2(clip.x, -clip.y) / clip.w * 0.5 + 0.5;
+        if (clip.w > 0.0 && all(uv >= 0.0) && all(uv < 1.0)) {
+            past = before.read(uint2(uv * float2(blocks)));
+            const float away = distance(world, u.lastEye);
+            if (abs(as_type<float>(past.z) - away) > 0.03 * away + 0.05) past = uint4(0u);   // (something else stood there)
+        }
+    }
+    const uint names[4] = {past.x & 0xFFFFu, past.x >> 16u, past.y & 0xFFFFu, past.y >> 16u};
+    uint made[4] = {0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu}, name[4] = {0u, 0u, 0u, 0u}, share[4] = {0u, 0u, 0u, 0u};
     const float dither = gradientNoise(float2(block) + float2(5.588238) * float(u.frame));
-    for (int j = 0; j < 4 && slots[j] != 0xFFFFu; ++j)
-        made[j] = slotRules.lampSlotPack(slots[j] & 4095u, weight[j] > 0.0 ? sum[j] / weight[j] : slotRules.lampSlotVisibility(slots[j]), dither);
+    for (int j = 0; j < 4 && slots[j] != 0xFFFFu; ++j) {
+        float seen = weight[j] > 0.0 ? sum[j] / weight[j] : slotRules.lampSlotVisibility(slots[j]);
+        name[j] = lampName(lampData[slots[j] & 4095u]);
+        for (int k = 0; k < 4 && past.z != 0u; ++k) {
+            if (names[k] != name[j]) continue;
+            const float then = float((past.w >> (8u * uint(k))) & 255u) / 255.0;
+            seen = mix(seen, clamp(then, min(lowest[j], highest[j]), highest[j]), u.history);
+            break;
+        }
+        made[j] = slotRules.lampSlotPack(slots[j] & 4095u, seen, dither);
+        share[j] = uint(min(floor(saturate(seen) * 255.0 + dither), 255.0));   // (dithered, or a slow change would stall)
+    }
     mask.write(uint4(made[0] | (made[1] << 16u), made[2] | (made[3] << 16u), 0u, 0u), block);
+    kept.write(uint4(name[0] | (name[1] << 16u), name[2] | (name[3] << 16u), as_type<uint>(length(P)),
+                     share[0] | (share[1] << 8u) | (share[2] << 16u) | (share[3] << 24u)), block);
 }

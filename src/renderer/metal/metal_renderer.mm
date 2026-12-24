@@ -1045,6 +1045,8 @@ struct MetalRenderer::Impl {
     // ...the lamps' shadows (ADR-0667; lamp_shadow.metal): the mask, half the render size; one texel of "none" without them
     id<MTLComputePipelineState> lampShadowPipeline, lampSmoothPipeline;
     id<MTLTexture> lampShadowTraced, lampShadowMask, noLampShadows;   // as the rays found it; made smooth; none
+    id<MTLTexture> lampShadowKept[2];   // what lampShadowSmooth keeps for the next frame, this one's and the last's in turn
+    uint64_t lampShadowKeptAt = 0;      // the frame it last did; 0: nothing kept
     int lampShadowCount = 0;
     float lampShadowShare = 0.0f;
     bool lampsShadow = false;               // one of the frame's lamps casts
@@ -1089,7 +1091,7 @@ struct MetalRenderer::Impl {
         [encoder setFragmentTexture:use ? lightProbes.reach : defaultWhiteTexture atIndex:25];
     }
     bool lampShadowsDue(bool averaged) const;
-    void traceLampShadows();
+    void traceLampShadows(bool keepHistory);   // (off with a headset's two eyes, as the occlusion's)
 
 
     // THE RAIN (shaders/metal/rain.metal; ADR-0612 to 0619, 0633, 0634, 0668). The rain map is the depth of what stands
@@ -4126,7 +4128,7 @@ bool MetalRenderer::Impl::lampShadowsDue(bool averaged) const {
            rayScene.ready();
 }
 
-void MetalRenderer::Impl::traceLampShadows() {
+void MetalRenderer::Impl::traceLampShadows(bool keepHistory) {
     const NSUInteger w = (depthTexture.width + 1) / 2, h = (depthTexture.height + 1) / 2;
     if (!lampShadowMask) {
         MTLTextureDescriptor* t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG32Uint
@@ -4137,8 +4139,14 @@ void MetalRenderer::Impl::traceLampShadows() {
         t.storageMode = MTLStorageModePrivate;
         lampShadowTraced = [device newTextureWithDescriptor:t];
         lampShadowMask = [device newTextureWithDescriptor:t];
+        t.pixelFormat = MTLPixelFormatRGBA32Uint;
+        for (id<MTLTexture> __strong& k : lampShadowKept) k = [device newTextureWithDescriptor:t];
+        lampShadowKeptAt = 0;
     }
-    const LampShadowUniforms u = {rayNear, rayFade, lampShadowCount, lampShadowShare, static_cast<uint32_t>(frameCount) & 1023u};
+    const uint64_t now = static_cast<uint64_t>(frameCount);
+    const bool past = keepHistory && lastCameraValid && lampShadowKeptAt != 0 && lampShadowKeptAt + 1 == now;
+    const LampShadowUniforms u = {rayNear, rayFade, lampShadowCount, lampShadowShare, static_cast<uint32_t>(frameCount) & 1023u,
+                                  past ? 0.9f : 0.0f, lastCamera.viewProjectionNoJitter, lastCamera.cameraPosition};
     id<MTLComputeCommandEncoder> enc = computePass("lamp shadows");
     [enc setComputePipelineState:lampShadowPipeline];
     [enc setBytes:&cameraUniforms length:sizeof(cameraUniforms) atIndex:0];
@@ -4158,8 +4166,11 @@ void MetalRenderer::Impl::traceLampShadows() {
     [enc setComputePipelineState:lampSmoothPipeline];
     [enc setTexture:lampShadowMask atIndex:2];
     [enc setTexture:lampShadowTraced atIndex:3];
+    [enc setTexture:lampShadowKept[(now + 1) & 1] atIndex:4];
+    [enc setTexture:lampShadowKept[now & 1] atIndex:5];
     [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
     [enc endEncoding];
+    lampShadowKeptAt = now;
 }
 
 // THIS FRAME'S SHARE OF THE LIGHT PROBES, before the scene reads them. (Metal waits for one pass's writes before a later
@@ -6951,7 +6962,7 @@ void MetalRenderer::endFrame() {
     }
     if (sceneOcclusion == impl->defaultWhiteTexture) impl->aoHistoryValid = false;
     const bool lampsTraced = lampShadows && impl->rayScene.hasTop();
-    if (lampsTraced) impl->traceLampShadows();
+    if (lampsTraced) impl->traceLampShadows(oneView);
     impl->currentPassDesc.depthAttachment.loadAction = prepass ? MTLLoadActionLoad : MTLLoadActionClear;
 
     // --- Main color pass ---

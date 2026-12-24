@@ -233,6 +233,9 @@ struct LampShadowUniforms {
     int32_t  lamps;        // a pixel traces to this many, at most
     float    share;        // ...the first's light times this, at the least
     uint32_t frame;
+    float    history;      // how much of last frame's answer is kept; 0: there is none to read
+    simd_float4x4 lastViewProjection;   // last frame's camera, un-jittered
+    simd_float3   lastEye;
 };
 
 // What a ray's hit is shaded from (ray_hit.metal), one an instance of the near scene (ray_scene.h)
