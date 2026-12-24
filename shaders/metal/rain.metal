@@ -167,7 +167,7 @@ Water onGround(Ground at, thread float3& albedo, thread float& roughness, thread
 
     // PUDDLES: standing water, once the ground is soaked past puddles.x, in a paving's dips (slow noise) and beside a
     // carriageway's kerbs, on the flat surfaces that hold it. They fill later and slower than the film (rainParts.z).
-    const uint pools = at.surface == SURF_CARRIAGEWAY ? 7u : at.surface == SURF_KERBEDWALK ? 8u : at.surface;   // (as above)
+    const uint pools = at.surface == SURF_CARRIAGEWAY || at.surface == SURF_ROADPAINT ? 7u : at.surface == SURF_KERBEDWALK ? 8u : at.surface;   // (as above)
     if (wet <= g.puddles.x || pools >= 24u || at.normal.y <= 0.96) return water;
     const float share = g.puddle[pools >> 2u][pools & 3u];
     if (share <= 0.0) return water;

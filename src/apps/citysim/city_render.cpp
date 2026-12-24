@@ -65,6 +65,8 @@
 #include <algorithm>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
+#include <array>
 #include <sstream>
 #include <chrono>
 #include <cstdlib>
@@ -193,6 +195,58 @@ void areaRuns(InstanceGroup* g, std::size_t kept, bool prefixAnew) {
 void layOutByArea(InstanceGroup& g) {
     std::stable_sort(g.transforms.begin(), g.transforms.end(), [](const Mat4& a, const Mat4& b) { return areaOf(a) < areaOf(b); });
     areaRuns(&g, g.transforms.size(), true);
+}
+
+// THE PARKING SPACES' OUTLINES, LAID ON THE ROAD (ADR-0793): `outline` at each of `at`'s places, cut along the asphalt's
+// own triangles (the ones the cars drive on) and drawn as road paint. False, and nothing made, where the level's road has
+// no asphalt to lie on.
+bool layOutlinesOnRoad(World& world, engine::AssetManager& assets, const engine::RenderMesh& outline, const InstanceGroup& at) {
+    if (at.transforms.empty()) return false;
+    engine::RenderMesh flat;
+    std::unordered_set<int64_t> near;   // the 8 m squares the outlines reach into: only the road there is looked at
+    auto square = [](Real x, Real z) {
+        return (static_cast<int64_t>(std::floor(x / 8)) << 32) ^ static_cast<int64_t>(static_cast<uint32_t>(static_cast<int32_t>(std::floor(z / 8))));
+    };
+    for (const Mat4& m : at.transforms) {
+        const uint32_t base = static_cast<uint32_t>(flat.vertices.size());
+        for (engine::Vertex v : outline.vertices) {
+            v.position = m.transformPoint(v.position);
+            near.insert(square(v.position.x, v.position.z));
+            flat.vertices.push_back(v);
+        }
+        for (const uint32_t i : outline.indices) flat.indices.push_back(base + i);
+    }
+    std::vector<std::array<Vec3, 3>> road;
+    world.each<engine::MeshCollider>([&](Entity, engine::MeshCollider& mc) {
+        if (mc.surface != engine::ColliderSurface::Asphalt) return;
+        for (std::size_t t = 0; t + 2 < mc.indices.size(); t += 3) {
+            const Vec3 &a = mc.vertices[mc.indices[t]], &b = mc.vertices[mc.indices[t + 1]], &c = mc.vertices[mc.indices[t + 2]];
+            const int x0 = static_cast<int>(std::floor(std::min({a.x, b.x, c.x}) / 8)), x1 = static_cast<int>(std::floor(std::max({a.x, b.x, c.x}) / 8));
+            const int z0 = static_cast<int>(std::floor(std::min({a.z, b.z, c.z}) / 8)), z1 = static_cast<int>(std::floor(std::max({a.z, b.z, c.z}) / 8));
+            bool wanted = false;
+            for (int x = x0; x <= x1 && !wanted; ++x)
+                for (int z = z0; z <= z1 && !wanted; ++z) wanted = near.count(square(x * Real(8) + 1, z * Real(8) + 1)) != 0;
+            if (wanted) road.push_back({a, b, c});
+        }
+    });
+    if (road.empty()) return false;
+    const engine::RenderMesh laid = MeshBuilder::drapeOnMesh(flat, road, 0.006, 1.0, 0.0005);   // (over the lanes' own paint, at 3 mm: an edge line lies under some)
+    if (laid.indices.empty()) return false;
+    // (in squares of 64 m, so the ground paint's short drawing distance still leaves the far ones out)
+    for (const MeshBuilder::CellChunk& c : MeshBuilder::chunkByCell(laid, 64.0)) {
+        const Entity e = world.create();
+        engine::Transform t;
+        world.add<engine::Transform>(e, t);
+        world.add<engine::PrevTransform>(e, engine::PrevTransform{t});
+        engine::Renderable r;
+        r.mesh = assets.acquireMesh(c.mesh, "city:parkbay:" + std::to_string(c.cx) + ":" + std::to_string(c.cz));
+        r.material.albedo = Vec3(1, 1, 1);
+        r.material.roughness = 0.92f;
+        r.material.setSurface(engine::RenderMaterial::Surface::RoadPaint);
+        r.drawClass = engine::DrawClass::GroundPaint;
+        world.add<engine::Renderable>(e, r);
+    }
+    return true;
 }
 
 // A MODEL'S PREFIX PATCHED (#364): its edits, by index, on one of its groups -- last bake's instances still in it, the
@@ -1627,6 +1681,10 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                                                      Vec3(space.width, 1, space.length / kOutlineDrawnFor)));
                 }
         }
+        // ON THE ROAD ITSELF (ADR-0793): the outlines cut along the road's own triangles, as the lanes' paint is.
+        // Placed level at the height of a space's middle, an outline hovered wherever the road slopes or cambers. The
+        // group then only lists the spaces, with no mesh of its own to draw.
+        if (assets && layOutlinesOnRoad(world, *assets, bay, g)) g.mesh = MeshHandle{};
         refreshBounds(&g);
         layOutByArea(g);   // (area by area: the renderer passes over the areas it cannot see, ADR-0587)
         world.add<InstanceGroup>(parkBayGroup_, g);

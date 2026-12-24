@@ -13,6 +13,7 @@
 #include "kerb_coords.h"
 
 #include "lanes/city_producer.h"
+#include "lanes/deck_mesh.h"
 #include "lanes/lots_producer.h"
 
 #include <memory>
@@ -21,6 +22,7 @@
 #include "../../../../job_system.h"
 #include "../../../../log.h"
 
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -67,6 +69,17 @@ public:
             const Vec3 part(pm.albedo[0], pm.albedo[1], pm.albedo[2]);
             for (Vertex& v : m.mesh.vertices)
                 if (v.color.x == 1.0f && v.color.y == 1.0f && v.color.z == 1.0f) v.color = part;
+            // PAINT LIES ON THE ROAD (ADR-0793): the mesher lifts it 2 cm so the asphalt cannot show through, and at that
+            // height it was a strip hovering over the road, with a contact shadow under its edges. Vulkan's and Metal's
+            // reversed float depth tells 3 mm apart from any height a camera flies at; the browser's (WebGPU, not
+            // reversed) would flicker down the street, so it keeps the 2 cm.
+#ifndef __EMSCRIPTEN__
+            if (pm.paint())
+                for (Vertex& v : m.mesh.vertices) v.position.y -= static_cast<Real>(lanes::kPaintLift - 0.003);
+#endif
+            // (and old concrete is not the near-white it was poured: kerb faces and parapets, beside the sidewalks)
+            if (pm.name == "concrete")
+                for (Vertex& v : m.mesh.vertices) v.color = v.color * Real(0.62);
             m.albedo = Vec3(1, 1, 1);
             m.roughness = pm.roughness;
             if (pm.name == "guardrail") m.metallic = 0.18f;   // weathered galvanising, not a mirror
@@ -76,12 +89,20 @@ public:
             m.cx = c.cx; m.cz = c.cz;
             out.meshes.push_back(std::move(m));
         }
-        // THE SIDEWALKS LEARN THEIR KERB (kerb_coords.h): u the metres in from it, v along it
-        std::vector<RoadMesh*> walks;
-        for (RoadMesh& m : out.meshes) if (m.name == "sidewalk") walks.push_back(&m);
-        parallelRows(static_cast<int>(walks.size()), [&](int i) {
-            layKerbCoords(walks[static_cast<std::size_t>(i)]->mesh, out.bands.loops, std::max(4.0, out.bands.sidewalkWidth) + 2.0);
+        // THE SIDEWALKS AND THE ROADS LEARN THEIR KERB (kerb_coords.h): u the metres from it, v along it
+        std::vector<RoadMesh*> laid;
+        for (RoadMesh& m : out.meshes) if (m.name == "sidewalk" || m.name == "asphalt") laid.push_back(&m);
+        const auto t0 = std::chrono::steady_clock::now();
+        std::size_t before = 0, after = 0;
+        for (const RoadMesh* m : laid) before += m->mesh.indices.size() / 3;
+        parallelRows(static_cast<int>(laid.size()), [&](int i) {
+            RoadMesh& m = *laid[static_cast<std::size_t>(i)];
+            if (m.name == "asphalt") layStreetCoords(m.mesh, out.bands.loops);
+            else layKerbCoords(m.mesh, out.bands.loops, std::max(4.0, out.bands.sidewalkWidth) + 2.0);
         }, 1);
+        for (const RoadMesh* m : laid) after += m->mesh.indices.size() / 3;
+        LOG_INFO << "[roads/lanes] kerb coordinates on " << laid.size() << " meshes, " << before << " -> " << after << " triangles, "
+                 << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s";
         return out;
     }
 

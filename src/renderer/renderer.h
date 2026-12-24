@@ -297,12 +297,14 @@ struct RenderMaterial {
         // PAINTED BOARDS: lapped house siding, near white -- the paint is the vertex colour. (WoodSiding is bare brown
         // timber: a tank's staves, a floor's planks. Paint over it came out brown whatever its colour.)
         PaintedBoards,
-        // A LANE-BUILT ROAD's asphalt (#450): Asphalt, with the wear of its traffic laid by its mesh UV -- u the metres
-        // from the lane's centre line, v along it (deck_mesh.cpp).
+        // A LANE-BUILT ROAD's asphalt (#450): Asphalt, with the wear of its street laid by its mesh UV -- u the metres
+        // from the nearest kerb, v along it (kerb_coords.h).
         Carriageway,
         // A LANE-BUILT ROAD's sidewalk: Pavement laid beside its kerb by its mesh UV -- u the metres in from the kerb, v
         // along it (kerb_coords.h).
         KerbedWalk,
+        // THE PAINT ON A ROAD: worn off the asphalt's stones, which show through it.
+        RoadPaint,
     };
     static constexpr uint32_t SURFACE_SHIFT = 8;
     static constexpr uint32_t SURFACE_MASK = 0xFF00u;
@@ -354,6 +356,7 @@ inline RenderMaterial::Surface surfaceFromName(const std::string& s) {
     if (s == "asphalt") return S::Asphalt;
     if (s == "carriageway") return S::Carriageway;
     if (s == "kerbedwalk") return S::KerbedWalk;
+    if (s == "roadpaint") return S::RoadPaint;
     if (s == "pavement" || s == "sidewalk") return S::Pavement;
     if (s == "cobblestone" || s == "cobble") return S::Cobblestone;
     if (s == "wood" || s == "woodsiding" || s == "siding") return S::WoodSiding;
@@ -387,6 +390,7 @@ inline const char* surfaceName(RenderMaterial::Surface s) {
         case S::Asphalt:         return "asphalt";
         case S::Carriageway:     return "carriageway";
         case S::KerbedWalk:      return "kerbedwalk";
+        case S::RoadPaint:       return "roadpaint";
         case S::Pavement:        return "pavement";
         case S::Cobblestone:     return "cobblestone";
         case S::WoodSiding:      return "wood";

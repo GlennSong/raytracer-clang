@@ -703,16 +703,17 @@ static const engine::roads::lanes::LevelBuiltRoads& lanesLevelRoads() {
 // carriageway is vertex-coloured and asks for RoadMarkings itself.
 static RenderMaterial::Surface surfaceForRoadMaterial(const std::string& name) {
     using S = RenderMaterial::Surface;
-    if (name == "asphalt") return S::Carriageway;                        // worn by its lanes
+    if (name == "asphalt") return S::Carriageway;                        // worn as its street is
     if (name == "shoulder") return S::Asphalt;                           // the hard shoulder
     if (name == "concrete") return S::Concrete;                          // parapets, piers, girders, slab sides
+    if (name.rfind("paint_", 0) == 0) return S::RoadPaint;               // white and yellow, worn
     if (name == "sidewalk") return S::KerbedWalk;                        // a kerbstone and concrete flags, laid along the street
     if (name == "terrain") return S::TerrainGround;                      // the lab's ground: micro-relief over the baked grass colour
     if (name == "guardrail") return S::CorrugatedMetal;                  // a W-beam is corrugated; the loader keeps it dull
     if (name == "ballast") return S::Asphalt;                            // crushed stone: asphalt's grain over its own colour (cobblestone read as blotches)
     if (name == "sleeper") return S::Concrete;                           // concrete sleepers
     if (name == "platform") return S::Pavement;                          // a platform is paving
-    return S::None;                                                      // median grass slabs, paint_white, paint_yellow
+    return S::None;                                                      // median grass slabs
 }
 
 // What a road mesh is underfoot (footsteps, engine/audio/footsteps.h), by the same names.

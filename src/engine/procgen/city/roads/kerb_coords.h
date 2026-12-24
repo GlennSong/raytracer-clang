@@ -23,6 +23,12 @@ constexpr double kNoKerb = 13.0;
 // corner) is cut into smaller ones on its own plane; the surface itself does not move.
 void layKerbCoords(RenderMesh& sidewalk, const std::vector<Poly2>& kerbs, double reach);
 
+// THE ROAD, FROM ITS KERBS: a street wears as a whole -- dirt and oil toward the kerbs, a middle the traffic polishes --
+// so its asphalt's UV is u, the metres from the nearest kerb (kMidStreet where that is further), and v, along that kerb.
+// u is right everywhere, across a junction too; v only near a kerb.
+constexpr double kMidStreet = 6.0;
+void layStreetCoords(RenderMesh& asphalt, const std::vector<Poly2>& kerbs);
+
 }  // namespace engine::roads
 
 #endif

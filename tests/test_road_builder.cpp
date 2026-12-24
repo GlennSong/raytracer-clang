@@ -135,3 +135,25 @@ TEST_CASE(kerb_coords_leave_a_footpath_and_a_far_square_without_a_kerbstone) {
     CHECK(far.indices.size() == 3u);
     for (const Vertex& v : far.vertices) CHECK(v.u > 12.0f);
 }
+
+// A STREET WEARS AS ONE ROAD (ADR-0793): its asphalt's u is the metres from the nearest kerb, kMidStreet at most.
+TEST_CASE(street_coords_give_the_distance_from_the_nearest_kerb) {
+    // a street 20 m wide between two blocks, in lanes 5 m wide, its triangles 100 m long
+    const std::vector<Poly2> kerb{{Vec2(-50, -60), Vec2(150, -60), Vec2(150, 0), Vec2(-50, 0)}, {Vec2(-50, 20), Vec2(150, 20), Vec2(150, 80), Vec2(-50, 80)}};
+    std::vector<Vec3> at;
+    std::vector<uint32_t> tris;
+    for (int i = 0; i <= 4; ++i) { at.push_back(Vec3(0, 0, static_cast<Real>(5 * i))); at.push_back(Vec3(100, 0, static_cast<Real>(5 * i))); }
+    for (uint32_t i = 0; i < 8; i += 2) tris.insert(tris.end(), {i, i + 1, i + 3, i, i + 3, i + 2});
+    RenderMesh m = flatMesh(at, tris);
+    for (Vertex& v : m.vertices) v.u = 1.5f;   // (the lane's own, which it replaces)
+    const double before = planArea(m);
+    roads::layStreetCoords(m, kerb);
+    CHECK(std::fabs(planArea(m) - before) < 1e-3 * before);
+    double worst = 0;
+    for (std::size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+        double u = 0, z = 0;
+        for (int k = 0; k < 3; ++k) { u += m.vertices[m.indices[t + k]].u / 3; z += m.vertices[m.indices[t + k]].position.z / 3; }
+        worst = std::max(worst, std::fabs(u - std::min(roads::kMidStreet, std::min(z, 20.0 - z))));
+    }
+    CHECK(worst < 0.5);
+}

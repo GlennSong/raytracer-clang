@@ -20,8 +20,8 @@ namespace roads::lanes {
 constexpr double kSidewalkLift = 0.12;
 
 // ROAD PAINT on the drawn road (MeshBuilder::drapeOnMesh): every stripe, bar and arrow lies this far above the road
-// triangle under it, so the depth test does not let the asphalt show through it. (The cure for that is a depth bias
-// when paint is drawn; until the renderer has one, the lift stays.)
+// triangle under it, so the depth test does not let the asphalt show through it. (lanes_builder.cpp lowers it
+// to 3 mm as the meshes are handed over, for the backends whose depth can tell that apart: ADR-0793.)
 constexpr double kPaintLift = 0.02;
 // ...and goes on the road surface nearest the height it was laid at, never on one further than this (a bridge over
 // the street, or the street under a bridge).

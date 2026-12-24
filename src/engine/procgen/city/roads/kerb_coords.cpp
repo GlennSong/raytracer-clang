@@ -12,6 +12,8 @@ namespace engine::roads {
 
 namespace {
 
+constexpr double kNoLength = 1e-6;   // metres: a loop or a piece of kerb this short has no direction
+
 struct OnKerb {
     double in = 0, along = 0;   // metres from the kerb, and along its loop (stretched: whole slabs)
     double length = 0;          // the loop's own length, so stretched
@@ -31,13 +33,13 @@ public:
             const Poly2& p = loops[li];
             double length = 0;
             for (std::size_t i = 0; i < p.size(); ++i) length += (p[(i + 1) % p.size()] - p[i]).length();
-            if (length < 1e-6) continue;
+            if (length < kNoLength) continue;
             const double stretch = std::max(1.0, std::round(length / kWalkSlab)) * kWalkSlab / length;
             double s = 0;
             for (std::size_t i = 0; i < p.size(); ++i) {
                 const Vec2 a = p[i], b = p[(i + 1) % p.size()];
                 const double len = (b - a).length();
-                if (len < 1e-9) continue;
+                if (len < kNoLength) continue;
                 const double x0 = std::min(a.x, b.x) - reach, x1 = std::max(a.x, b.x) + reach;
                 const double y0 = std::min(a.y, b.y) - reach, y1 = std::max(a.y, b.y) + reach;
                 if (x1 >= lo.x && x0 <= hi.x && y1 >= lo.y && y0 <= hi.y) {
@@ -95,7 +97,7 @@ Vertex middle(const Vertex& a, const Vertex& b) {
 
 class Layer {
 public:
-    Layer(const KerbLines& kerbs, RenderMesh& out) : kerbs_(kerbs), out_(out) {}
+    Layer(const KerbLines& kerbs, RenderMesh& out, bool street) : kerbs_(kerbs), out_(out), street_(street) {}
 
     void triangle(const Vertex& a, const Vertex& b, const Vertex& c, int depth) {
         // which edges bend: asked of the edge alone, so the triangle on its other side answers the same (no cracks)
@@ -124,10 +126,17 @@ public:
 
 private:
     static constexpr int kMaxCuts = 9;
+    static double midStreet(const OnKerb& k) { return k.loop < 0 ? kMidStreet : k.in; }
 
     bool bends(const Vertex& a, const Vertex& b) const {
         const Vec2 pa = plan(a.position), pb = plan(b.position);
-        if ((pb - pa).length() < 0.5) return false;
+        if ((pb - pa).length() < (street_ ? 2.0 : 0.5)) return false;
+        if (street_) {   // (the wear is broad: its distance alone, to a quarter metre)
+            const double ua = midStreet(kerbs_.at(pa)), ub = midStreet(kerbs_.at(pb));
+            for (const double t : {0.25, 0.5, 0.75})
+                if (std::fabs(ua + (ub - ua) * t - midStreet(kerbs_.at(pa + (pb - pa) * t))) > 0.25) return true;
+            return false;
+        }
         const OnKerb ka = kerbs_.at(pa), kb = kerbs_.at(pb);
         // asked at the quarters too: an edge from one bend to the next can be right at its middle by chance
         for (const double t : {0.25, 0.5, 0.75}) {
@@ -146,13 +155,14 @@ private:
         const OnKerb km = kerbs_.at(mid);
         for (const Vertex* v : {&a, &b, &c}) {
             const Vec2 p = plan(v->position);
+            if (km.loop < 0 && street_) { plain(*v, static_cast<float>(midStreet(kerbs_.at(p))), 0.0f); continue; }
             if (km.loop < 0) { plain(*v, static_cast<float>(1000 * kNoKerb + p.x), static_cast<float>(p.y)); continue; }
             // a corner that belongs to another stretch of kerb (across a sharp corner's diagonal) carries on this one's line
             const OnKerb kv = kerbs_.at(p);
             const Vec2 off = p - mid;
             double along = kv.loop == km.loop ? unwrapped(kv.along, km.along, km.length) : 1e30;
             if (std::fabs(along - km.along) > 1.5 * off.length() + 0.3) along = km.along + off.x * km.dir.x + off.y * km.dir.y;
-            plain(*v, static_cast<float>(kv.loop < 0 ? km.in : kv.in), static_cast<float>(along));
+            plain(*v, static_cast<float>(street_ ? midStreet(kv) : kv.loop < 0 ? km.in : kv.in), static_cast<float>(along));
         }
     }
 
@@ -169,27 +179,29 @@ private:
 
     const KerbLines& kerbs_;
     RenderMesh& out_;
+    const bool street_;
     std::map<std::tuple<Real, Real, Real, Real, float, float>, uint32_t> shared_;
 };
 
 }  // namespace
 
-void layKerbCoords(RenderMesh& sidewalk, const std::vector<Poly2>& kerbs, double reach) {
-    if (sidewalk.vertices.empty()) return;
-    Vec2 lo = plan(sidewalk.vertices[0].position), hi = lo;
-    for (const Vertex& v : sidewalk.vertices) {
+static void lay(RenderMesh& mesh, const std::vector<Poly2>& kerbs, double reach, bool street) {
+    if (mesh.vertices.empty()) return;
+    Vec2 lo = plan(mesh.vertices[0].position), hi = lo;
+    for (const Vertex& v : mesh.vertices) {
         const Vec2 p = plan(v.position);
         lo = Vec2(std::min(lo.x, p.x), std::min(lo.y, p.y));
         hi = Vec2(std::max(hi.x, p.x), std::max(hi.y, p.y));
     }
     const KerbLines lines(kerbs, reach, lo, hi);
-    const std::vector<Vertex> from = std::move(sidewalk.vertices);
-    const std::vector<uint32_t> tris = std::move(sidewalk.indices);
-    sidewalk.vertices.clear();
-    sidewalk.indices.clear();
-    Layer layer(lines, sidewalk);
+    const std::vector<Vertex> from = std::move(mesh.vertices);
+    const std::vector<uint32_t> tris = std::move(mesh.indices);
+    mesh.vertices.clear();
+    mesh.indices.clear();
+    Layer layer(lines, mesh, street);
     for (std::size_t t = 0; t + 2 < tris.size(); t += 3) {
         const std::array<const Vertex*, 3> v{&from[tris[t]], &from[tris[t + 1]], &from[tris[t + 2]]};
+        if (street) { layer.triangle(*v[0], *v[1], *v[2], 0); continue; }
         const bool flat = v[0]->normal.y > 0.9 && v[1]->normal.y > 0.9 && v[2]->normal.y > 0.9;
         // a footpath's deck came with its own lane's coordinates (deck_mesh.cpp): it keeps them, past any kerb's reach
         bool own = false;
@@ -199,5 +211,8 @@ void layKerbCoords(RenderMesh& sidewalk, const std::vector<Poly2>& kerbs, double
         else layer.triangle(*v[0], *v[1], *v[2], 0);
     }
 }
+
+void layKerbCoords(RenderMesh& sidewalk, const std::vector<Poly2>& kerbs, double reach) { lay(sidewalk, kerbs, reach, false); }
+void layStreetCoords(RenderMesh& asphalt, const std::vector<Poly2>& kerbs) { lay(asphalt, kerbs, kMidStreet, true); }
 
 }  // namespace engine::roads

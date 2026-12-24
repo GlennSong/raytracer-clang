@@ -322,7 +322,7 @@ vec3 applyCheckerboard(vec3 albedo, vec3 worldPos) {
 // perturbs whatever normal that produced — road and terrain add to it, water
 // replaces it outright.
 
-// The road's: asphalt's stones and the wear of its lanes (roadRelief, surfaces.glsl).
+// The road's: asphalt's stones and the wear of its street (roadRelief, surfaces.glsl).
 void surfaceReliefRoad(uint id, vec3 worldPos, vec2 meshUV, inout vec3 normal, inout float rough) {
     vec3 relief = roadRelief(id, worldPos, meshUV);
     normal = normalize(normal + vec3(relief.x, 0.0, relief.y));
@@ -1314,7 +1314,7 @@ void main() {
             // it (`puddle`, by id), only flat ground. A puddle is a flat mirror of water: the floor darkened under it,
             // the roughness water's, the normal the face's (the reflections show the street in it); rings while it
             // rains (the rain at the camera). As the ground dries they shrink back into the dips and the gutters.
-            const uint poolId = sid == SURF_CARRIAGEWAY ? 7u : sid == SURF_KERBEDWALK ? 8u : sid;   // (pools as asphalt's, as paving's)
+            const uint poolId = sid == SURF_CARRIAGEWAY || sid == SURF_ROADPAINT ? 7u : sid == SURF_KERBEDWALK ? 8u : sid;   // (pools as asphalt's, as paving's)
             if (wet > g.puddles.x && poolId < 24u && geomN.y > 0.96) {
                 const float share = g.puddle[poolId >> 2u][poolId & 3u];
                 if (share > 0.0) {

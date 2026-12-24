@@ -34201,7 +34201,7 @@ this is a deliberate exception to keeping one system for one job. WebGPU's shade
 
 ## ADR-0792 — Asphalt that looks driven on: its colour once, stones for bumps, and the wear of its lanes (#450)
 
-**Status:** Accepted (2026-12-24). Glenn: "that road asphalt material needs a lot of improvement."
+**Status:** Accepted (2026-12-24); its wear by lanes replaced by the street's in ADR-0793. Glenn: "that road asphalt material needs a lot of improvement."
 
 **Before.** The noon road was nearly black, and at night low lamps and headlights broke it into black and white blotches.
 - Its colour was applied twice: on the mesh's vertices, and again by the material. 0.085 was drawn as 0.007.
@@ -34228,3 +34228,32 @@ M3, a view that is nearly all road took about 5.7 ms in the scene pass against 6
 junction follows whichever lane owns each triangle.
 
 **Revisit** if the road wants detail a noise cannot give, or a second thing needs the wet tables past id 23.
+
+## ADR-0793 — Streets laid from their kerbs: sidewalks, one road's wear, and paint that lies on it
+
+**Status:** Accepted (2026-12-24). Glenn: "What about the side walks? They don't look like real side walks"; "not so much per
+lane but per street"; "is there a way to make the road markings look like they're apart of the road and not floating off of it".
+
+**Before.**
+- Sidewalks were a grid of 7 cm grey bands laid by the compass: slabs cut off at an angle, no kerbstone, one clean tone.
+- The road wore lane by lane (ADR-0792), with hard edges where lanes cross in a junction.
+- Markings were one flat colour, 2 cm above the road, with a contact shadow under them. The parking outlines were level
+  strips placed at one height each, so on a slope or a camber one end hovered or sank.
+
+**Now.**
+- *Kerb coordinates* (`kerb_coords.h`). As a city's meshes are handed over, the sidewalk's and the road's UVs become the
+  metres from the nearest kerb and along it, from the kerb loops the bake already holds. Triangles that bend round a corner
+  are cut smaller on their own plane. No re-bake. ci_town: 285,000 triangles to 491,000, in 0.16 s of its load.
+- *Sidewalks* (`Surface::KerbedWalk`, id 27): a 15 cm kerbstone, then 1.3 m concrete flags that follow the street and turn its
+  corners, parted by 1 cm grooves; uneven tones, stains, gum, a few cracks. Plain paving (id 8) is the same concrete on the
+  world's grid, and the baked paving beside buildings (`surface_maps.cpp`) matches it.
+- *The road wears as one street:* dark toward the kerbs, pale in the middle, on through junctions. This replaces ADR-0792's
+  wheel tracks. The road mesh no longer carries its lane's coordinates once handed over; the bake still does.
+- *Paint* (`Surface::RoadPaint`, id 28) is a worn coat on the asphalt's own stones, 3 mm up. The parking outlines are cut along
+  the road's triangles too, 6 mm up. WebGPU keeps the lanes' paint at 2 cm: its depth is not reversed, and would flicker.
+- *Concrete* (kerb faces, parapets, piers) is handed over at 0.62 of its colour: beside the new sidewalks it was near white.
+
+**Not checked.** Vulkan: the shaders were not compiled or looked at there. WebGPU draws 26 as plain asphalt, 27 as its older
+paving and 28 as flat paint.
+
+**Revisit** if the extra road triangles cost a big city too much load time or physics memory: coarser cuts, or cutting in the bake.
