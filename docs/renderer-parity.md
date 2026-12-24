@@ -557,7 +557,9 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
     once, when the camera comes near. Leaving out what is smaller than a face's pixel saved nothing. Relighting, under 1 ms.
   - *Put right with it.* A rough surface now mirrors nearer its normal, as on Vulkan. The light from all round loses what
     the surface mirrors (Fresnel). A pane's reflection is no longer dimmed by the occlusion of what stands behind it.
-  - *Debug views* 9, 10, 17 and 18 now draw on Metal, and 3, 4 and 8 use Vulkan's colours. 19 and 20 are still missing.
+  - *Debug views* 9, 10 and 17 to 20 now draw on Metal, and 3, 4 and 8 use Vulkan's colours. 20 has no blue: what comes out
+    from behind something is MetalFX's own affair. Its sky is green, as the command's help says; Vulkan's code would leave it
+    black (`composite.frag` blanks the sky in every debug view).
   - *Metal's own checking* reports nothing, in `ci_town`, `river_town` and `brick_loft_lab`.
 
 ## Known non-goals (all backends)

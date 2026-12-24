@@ -271,7 +271,8 @@ fragment float4 fragmentComposite(
         return encodeForTarget(depth <= 0.0 ? float3(0.0, 0.0, 0.3) : float3(gbufRoughness(normalTexture.read(at))),
                                params.targetEncodesSRGB, false);
     if (params.debugView >= 10)  // the rest are the lit pass's own, as it wrote them
-        return encodeForTarget(depth <= 0.0 ? float3(0.0) : sceneColor.sample(smp, in.uv).rgb, params.targetEncodesSRGB, false);
+        return encodeForTarget(depth <= 0.0 && params.debugView != 20 ? float3(0.0) : sceneColor.sample(smp, in.uv).rgb,
+                               params.targetEncodesSRGB, false);   // (20 marks the open sky)
 
     // --- Normal rendering ---
     float3 hdrColor;

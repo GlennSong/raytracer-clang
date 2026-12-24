@@ -22,14 +22,26 @@ kernel void upscaleInputs(
     const float2 uv = (float2(q) + 0.5) / float2(size);
     const float depth = depthTex.read(gid).x;
     float2 motion = motionTex.read(gid).rg;
+    if (u.view == 19) {   // red across, green up and down, 8 pixels full; blue where the prepass drew nothing
+        outColor.write(motion.x >= 1000.0 ? float4(0.0, 0.0, 0.15, 1.0)
+                                          : float4(saturate(abs(motion * float2(size)) / 8.0), any(motion < 0.0) ? 0.3 : 0.0, 1.0), gid);
+        return;
+    }
     if (motion.x >= 1000.0) {
         const float3 before = cameraPrevUv(uv, depth, u.reproject, u.jitter);
         motion = before.z > 0.5 ? float2(0.0) : uv - before.xy;
     }
-    float nearest = 0.0;   // (open sky: all nine at the far plane, so a silhouette against the sky keeps its history)
+    float nearest = 0.0, widest = 0.0;   // (open sky: all nine at the far plane, so a silhouette against the sky keeps its history)
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x)
             nearest = max(nearest, depthTex.read(uint2(clamp(q + int2(x, y), int2(0), size - 1))).x);
+    if (u.view == 20) {   // red the mask before its pull, a pixel wider as Vulkan's resolve reads it; green the open sky
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x)
+                widest = max(widest, 1.0 - sceneColor.read(uint2(clamp(q + int2(x, y), int2(0), size - 1))).a);
+        outColor.write(float4(widest, nearest <= 0.0 ? 0.25 : 0.0, 0.0, 1.0), gid);
+        return;
+    }
     float4 colour = sceneColor.read(gid);
     const float reactive = max((1.0 - colour.a) * u.reactivePull, nearest <= 0.0 ? u.skyPull : 0.0);
     if (u.ssrStrength > 0.0 && depth > 0.0) {   // (as the composite mixes it: never into the sky)

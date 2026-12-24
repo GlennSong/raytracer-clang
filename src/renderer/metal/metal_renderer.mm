@@ -6556,7 +6556,8 @@ void MetalRenderer::endFrame() {
         impl->lightBeforeValid = true;
         if (impl->clockJumped) resetTemporalHistory();
     }
-    const bool scaled = impl->hasScaler() && debugView == 0 && wireframe == 0;
+    const bool scalerView = debugView == 19 || debugView == 20;   // (what it is given: the motion, the mask)
+    const bool scaled = impl->hasScaler() && (debugView == 0 || scalerView) && wireframe == 0;
     double jitterX = 0.0, jitterY = 0.0;   // in render pixels, x right, y down
     if (scaled) upscaleJitterPixels(impl->jitterPhase++, impl->framebufferWidth, impl->displayWidth, jitterX, jitterY);
     else impl->scalerFresh = true;         // (back on later: it starts afresh, not from a stale picture)
@@ -7593,6 +7594,7 @@ void MetalRenderer::endFrame() {
             up.reactivePull = (taaGuards & 1) ? taaGuardPulls()[0] : 0.0f;
             up.skyPull = (taaGuards & 2) ? taaGuardPulls()[1] : 0.0f;
             up.ssrStrength = ssrRuns ? ssrParams.blendStrength : 0.0f;
+            up.view = scalerView ? debugView : 0;
             [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
             [enc setComputePipelineState:impl->upscaleInputsPipeline];
             [enc setTexture:impl->sceneColorTexture atIndex:0];
@@ -7611,7 +7613,10 @@ void MetalRenderer::endFrame() {
 
     // The scene as everything after this takes it: MetalFX's, of the window's size, or as it was drawn
     id<MTLTexture> postImage = impl->sceneColorTexture;
-    if (scaled) {
+    if (scaled && scalerView) {   // (shown as it is, not run through it)
+        postImage = impl->upscaleColor;
+        impl->scalerFresh = true;
+    } else if (scaled) {
         impl->encodeScaler(jitterX, jitterY);
         impl->passWithoutEncoder("metalfx");
         postImage = impl->upscaledTexture;

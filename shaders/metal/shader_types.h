@@ -70,7 +70,8 @@ struct UpscaleInputUniforms {
     float         reactivePull;   // how far glass, water and particles pull a pixel to the new frame (taaGuardPulls)
     float         skyPull;        // ...and the open sky
     float         ssrStrength;    // the screen-space reflection's share, mixed in here (0: none)
-    float         _pad[3];
+    int32_t       view;           // 19 the motion or 20 the mask, in the colour's place (debug views)
+    float         _pad[2];
 };
 
 // The material flags the shaders read: RenderMaterial::FLAG_* (renderer.h), which owns them; metal_renderer.mm asserts
