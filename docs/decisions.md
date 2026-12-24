@@ -7917,7 +7917,7 @@ compute pipelines and no depth readback.
   `FLAG_SHADOW_ONLY`, which the main pass skips and the shadow pass draws. A tree behind a ridge
   still shadows the ridge. Hidden grass is dropped outright, since grass casts no shadow.
 - **The switches:** `RT_NO_OCCLUSION=1` turns it off, and `RT_OCC_STATS=1` reports what it culled.
-  Metal has no readback, so it culls by frustum only.
+  Metal had no readback, so it culled by frustum only (it has one since 2026-12-23: docs/renderer-parity.md).
 
 **Consequences.** Measured with `tools/walk_probe.py`:
 - **river_valley, walking at 5 m/s:** about 215 of 800 instance groups are hidden per frame (grass

@@ -119,7 +119,7 @@ Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's save
    the anti-aliasing and FSR 2: it smooths the picture at full size, and at the three `upscale` presets it builds the
    window's picture from a smaller one. A Mac without it draws at full size with no smoothing. Still to measure: what
    all this does to the 14 ms.
-5. **Compute.** Clustered lights (32 lights today, 4,096 on Vulkan), GPU crowd, occlusion culling, rain map.
+5. **Compute.** Clustered lights (32 lights today, 4,096 on Vulkan), GPU crowd, ~~occlusion culling~~ (2026-12-23), rain map.
 6. **Ray tracing.** Metal's acceleration structures, then reflections, lamp shadows, light and room probes. Must be
    optional: M1 and M2 have no ray-tracing hardware.
 7. **The rest.** Rain and storm look, underwater, game UI layer, `mem?`.

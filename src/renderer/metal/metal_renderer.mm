@@ -1051,6 +1051,21 @@ struct MetalRenderer::Impl {
     std::shared_ptr<MeteredFrame> metered = std::make_shared<MeteredFrame>();
     void meterLuminance(float low, float high, float centre);
 
+    // OCCLUSION DEPTH (engine/occlusion.h, ADR-0100): the scene's depth reduced to 16 px tiles for the CPU, which then
+    // leaves out what was hidden behind them. Each slot of the ring says which frame wrote it and from where; the frame
+    // begins with the newest one the GPU has finished, one or two old when it keeps up.
+    static constexpr int OCCLUSION_TILE = 16;
+    static constexpr int OCCLUSION_MAX_TILES = 320 * 320;   // (as on Vulkan: 5120 x 5120 pixels)
+    id<MTLComputePipelineState> occlusionPipeline;
+    id<MTLBuffer> occlusionTiles[MAX_FRAMES_IN_FLIGHT];     // ring; see frameIndex
+    OcclusionDepth occlusionWritten[MAX_FRAMES_IN_FLIGHT];  // what each holds, but for the depths themselves
+    OcclusionDepth occlusionNewest;                         // the finished one the CPU reads
+    // The last frame the GPU finished (shared with the completion handlers, as gpuFrameMs is)
+    std::shared_ptr<std::atomic<uint64_t>> occlusionFinished = std::make_shared<std::atomic<uint64_t>>(0);
+    void createOcclusion(id<MTLLibrary> library);
+    void reduceOcclusion();
+    void readOcclusion();
+
     // Volumetric clouds (cinematic-sky phase): a half-res march, blended with last frame's result, then composited
     // onto the HDR scene with One+SourceAlpha blending (shaders/metal/clouds.metal). The targets are made on first use.
     id<MTLRenderPipelineState> cloudPipeline;
@@ -1485,6 +1500,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/post_bloom.metal",    // downsample/upsample pyramid
         @"shaders/metal/post_composite.metal",// tone map + grade → drawable
         @"shaders/metal/post_lens.metal",     // DOF gather + distortion/CA/vignette
+        @"shaders/metal/occlusion_depth.metal",// the depth the CPU culls against
 
         @"shaders/metal/atmosphere.metal", // planetary atmosphere glow (P3) + sky LUTs
         // --- the volumetric clouds: Vulkan's march, inside a struct the file before it opens and the next one closes ---
@@ -1777,6 +1793,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     }
 
     impl->createPhysicalSky(library);
+    impl->createOcclusion(library);
 
     // Volumetric cloud pipelines (cinematic-sky phase): the half-res march and
     // its full-res composite onto the HDR scene. The composite blends
@@ -3415,6 +3432,8 @@ void MetalRenderer::setCloudMap(TextureHandle map, double originX, double origin
 }
 
 void MetalRenderer::resetTemporalHistory() {
+    impl->occlusionNewest.valid = false;   // (another world hid other things)
+    for (OcclusionDepth& o : impl->occlusionWritten) o.valid = false;
     impl->cloudHistory.valid = false;
     impl->aoHistoryValid = false;
     impl->lastCameraValid = false;
@@ -3551,6 +3570,79 @@ bool MetalRenderer::measuredSceneHighlight(float& log2Units) const {
     const std::lock_guard<std::mutex> hold(impl->metered->lock);
     if (impl->metered->valid) log2Units = impl->metered->reading.highlightLog2;
     return impl->metered->valid;
+}
+
+// --- Occlusion depth (shaders/metal/occlusion_depth.metal) ---
+
+void MetalRenderer::Impl::createOcclusion(id<MTLLibrary> library) {
+    const char* off = std::getenv("RT_NO_OCCLUSION");   // (the A/B, as on Vulkan)
+    if (off && off[0] == '1') return;
+    NSError* error = nil;
+    id<MTLFunction> f = [library newFunctionWithName:@"occlusionReduce"];
+    occlusionPipeline = f ? [device newComputePipelineStateWithFunction:f error:&error] : nil;
+    if (!occlusionPipeline) {
+        NSLog(@"Occlusion depth: it did not build, so what is hidden is drawn as well: %@", error);
+        return;
+    }
+    for (auto& tiles : occlusionTiles)
+        tiles = [device newBufferWithLength:OCCLUSION_MAX_TILES * sizeof(float) options:MTLResourceStorageModeShared];
+}
+
+// Reduce the finished scene's depth into this frame's slot.
+void MetalRenderer::Impl::reduceOcclusion() {
+    if (!occlusionPipeline || !depthTexture) return;
+    const int across = (static_cast<int>(depthTexture.width) + OCCLUSION_TILE - 1) / OCCLUSION_TILE;
+    const int down = (static_cast<int>(depthTexture.height) + OCCLUSION_TILE - 1) / OCCLUSION_TILE;
+    if (across * down > OCCLUSION_MAX_TILES) return;
+    const simd_uint2 tiles = {static_cast<uint32_t>(across), static_cast<uint32_t>(down)};
+    const MTLSize group = MTLSizeMake(8, 8, 1);
+    id<MTLComputeCommandEncoder> enc = computePass("occlusion");
+    [enc setComputePipelineState:occlusionPipeline];
+    [enc setTexture:depthTexture atIndex:0];
+    [enc setBuffer:occlusionTiles[frameIndex] offset:0 atIndex:0];
+    [enc setBytes:&tiles length:sizeof(tiles) atIndex:1];
+    [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(tiles.x, tiles.y, 1), group) threadsPerThreadgroup:group];
+    [enc endEncoding];
+
+    OcclusionDepth& o = occlusionWritten[frameIndex];
+    o.width = across;
+    o.height = down;
+    o.tilePixels = OCCLUSION_TILE;
+    o.viewProj = steadyViewProjection;
+    for (int c = 0; c < 4; ++c) o.viewProj.m[1][c] = -o.viewProj.m[1][c];   // (row 0 is the picture's top)
+    const Vec3 look = lastCameraState.target - lastCameraState.position;
+    o.eye = lastCameraState.position;
+    o.forward = look.length() > 1e-9 ? look * (1.0 / look.length()) : Vec3(0, 0, -1);   // (as RenderSystem has it)
+    o.frame = frameCount;
+    o.valid = true;
+    auto finished = occlusionFinished;
+    const uint64_t frame = frameCount;
+    [currentCommandBuffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.status == MTLCommandBufferStatusCompleted) finished->store(frame, std::memory_order_release);
+    }];
+}
+
+// Take the newest finished slot. A slot the GPU is writing again names that later, unfinished frame, so it is passed over.
+void MetalRenderer::Impl::readOcclusion() {
+    const uint64_t finished = occlusionFinished->load(std::memory_order_acquire);
+    int newest = -1;
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        const OcclusionDepth& o = occlusionWritten[i];
+        if (o.valid && o.frame <= finished && (newest < 0 || o.frame > occlusionWritten[newest].frame)) newest = i;
+    }
+    if (newest < 0 || (occlusionNewest.valid && occlusionNewest.frame == occlusionWritten[newest].frame)) return;
+    std::vector<float> depths = std::move(occlusionNewest.depth);
+    occlusionNewest = occlusionWritten[newest];
+    const float* tiles = static_cast<const float*>([occlusionTiles[newest] contents]);
+    depths.assign(tiles, tiles + static_cast<size_t>(occlusionNewest.width) * static_cast<size_t>(occlusionNewest.height));
+    occlusionNewest.depth = std::move(depths);
+}
+
+const OcclusionDepth* MetalRenderer::occlusionDepth() const {
+    // (none on a frame that bakes the reflection probes from its own draws: a building hidden from the camera is only a
+    //  shadow in them, and would be missing from the probe for good)
+    if (impl->probesPendingBake && !impl->physicalOn) return nullptr;
+    return impl->occlusionNewest.valid ? &impl->occlusionNewest : nullptr;
 }
 
 // Scattering sky (cinematic-sky): recompute the LUTs and re-bake the sky cube +
@@ -3835,6 +3927,7 @@ void MetalRenderer::beginFrame() {
     // trees popping to a neighbor's transform for a frame).
     impl->frameIndex = (impl->frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
     impl->frameCount++;
+    impl->readOcclusion();
 
     // Acquire the drawable and build the pass descriptor up front so the debug
     // UI's new-frame (which needs the descriptor's formats) can run before
@@ -5802,6 +5895,8 @@ void MetalRenderer::endFrame() {
 
     // How bright the scene came out, for the exposure to follow (not a debug view's false colours)
     if (impl->physicalOn && debugView == 0 && viewPass == 0) impl->meterLuminance(meterLow, meterHigh, meterCentre);
+    // What it hides, for the next frames' culling. (Not in a headset: what one eye cannot see the other may.)
+    if (xrViewsToRender <= 0) impl->reduceOcclusion();
 
     // Lens effects (virtual-camera plan Phase 4). Both passes are skipped
     // entirely — zero GPU cost — when toggled off or visually inert (no

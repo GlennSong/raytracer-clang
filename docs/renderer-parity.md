@@ -200,8 +200,8 @@ How to read the columns:
 | GPU memory: one allocator (VMA), one upload queue, deferred destruction | ✅ | — | — | ADR-0094 (979a1f16). Backend-internal; Metal and WebGPU manage memory their own way. Part of the 9.6 → 3.6 GB metro peak. |
 | 32-byte packed vertex | ✅ | ❌ | ❌ | ADR-0096 (04d4d5fb): octahedral snorm16 normal/tangent + 8-bit colour, the full layout only where data needs it (`RT_VERTEX_FULL=1` A/B). Metal and WebGPU upload the full float vertex (WebGPU's `GpuVertex` is 56 bytes). Memory, not looks. |
 | Two-phase mesh upload (pack on a worker) | ✅ | ❌ | ❌ | 8749dba4: `prepareMesh` on a residency worker, `uploadPrepared` on the render thread. Others use the default raw path (hitches, not looks). |
-| Occlusion culling against a recent frame's depth | ✅ | ❌ | ❌ | ADR-0100 (a5e18463): `occlusion_reduce.comp` reduces depth, the CPU tests boxes; hidden objects still cast shadows via FLAG_SHADOW_ONLY. `occlusionDepth()` is null elsewhere, so they simply draw everything (graceful). |
-| FLAG_SHADOW_ONLY honoured | ✅ | 🟡 | ❌ | Shadow-map-only draws: occlusion (Vulkan only) and the shadow cards of the forest and the recipe trees. Metal drops them after the cascades (ADR-0790), not yet A/B'd by eye; WebGPU draws them visibly. |
+| Occlusion culling against a recent frame's depth | ✅ | ✅ | ❌ | ADR-0100 (a5e18463): `occlusion_reduce.comp` reduces depth, the CPU tests boxes; hidden objects still cast shadows via FLAG_SHADOW_ONLY. Metal: `occlusion_depth.metal` (2026-12-23), the same test and switches; not in a headset. `occlusionDepth()` is null on WebGPU, so it simply draws everything (graceful). |
+| FLAG_SHADOW_ONLY honoured | ✅ | 🟡 | ❌ | Shadow-map-only draws: occlusion (Vulkan and Metal) and the shadow cards of the forest and the recipe trees. Metal drops them after the cascades (ADR-0790), not yet A/B'd by eye; WebGPU draws them visibly. |
 | GPU crowd (far travellers placed by compute) | ✅ | ⚠️ | ⚠️ | 92308af3 (`crowd.comp`): far people placed from their route and clock on the GPU (100k–515k agents). Without `supportsGpuCrowd()` near walkers fall back to entities, and `CityRenderSystem::placeFarCrowd` places the same far records on the CPU each frame (ADR-0790; seen on Metal 2026-12-22, WebGPU not run). `RT_NO_GPU_CROWD=1` on Vulkan is the A/B. |
 | GPU erosion bake (compute) | ✅ | ✅ | ❌ | ADR-0122 / 0123: `erosion.comp` + `erosion_water.comp`, the Linux twin of the Metal bake. A bake, not a frame pass. |
 | Present sync off for benchmarks (`RT_VSYNC=0`) | ✅ | ✅ | — | `setPresentSync`. The browser owns WebGPU's present. |
@@ -242,7 +242,7 @@ goes ✅/🟡.
 14. Game UI layer (map tool, UI text, watch).
 15. ~~SSAO distance fade; emission follows paint; gust wind~~ (written 2026-12-23, unrun).
 16. Run the blind Metal ports once on a Mac: everything struck out above, vehicle finishes, lamp mask, interior map, front-only panes, lit-pane decode, sprites, stars/moon/light pollution.
-17. Perf only: occlusion culling, GPU crowd, packed vertex, two-phase upload, clustered lights, ~~per-pass GPU timing~~, `mem?`.
+17. Perf only: ~~occlusion culling~~, GPU crowd, packed vertex, two-phase upload, clustered lights, ~~per-pass GPU timing~~, `mem?`.
 18. ~~Depth prepass for the whole near scene; occlusion on indirect light only; motion; anti-aliasing and upscaling~~ (written 2026-12-24, MetalFX unrun).
 
 ### WebGPU
@@ -451,6 +451,19 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   - *The backwards sign* ("Sutherland's") is seen from behind; from its own street it reads correctly. The board stands at
     the edge of the tower's ground floor (`towerSignsOf`), but this tower is a stack of shifted boxes, so the upper
     storeys leave part of it standing free. The board is drawn from both sides, so its back shows the letters reversed.
+- **2026-12-23, occlusion culling on Metal (M3, plugged in, `ci_town` at noon, 2056 x 1302):** what stands hidden behind
+  buildings is no longer drawn.
+  - *Nothing goes missing.* On and off give the same picture from a street, from a roof and just after a 0.6 m step. Just
+    after a 2 degree turn, 0.21% of pixels differ, all thin edges.
+  - *It saves less than hoped.* From two street views the triangles fall from 4.0 to 2.9 million and from 5.3 to 4.3. The
+    GPU's frame is about 1 ms shorter in the first (67 to 66) and no better in the second, where two runs of the same
+    thing differ by 7 to 9 ms. The pass itself costs 0.8 to 0.9.
+  - *What is left* in the first view, 2.7 million triangles at `RT_UPSCALE=performance`: buildings about 0.95, trees and
+    plants 0.8, roads 0.24, the rest 0.7. Instance groups are hidden whole or not at all, all but the sim's bodies.
+  - *Those street views cost 66 to 82 ms of GPU work a frame,* about twice the 35 ms noted above from the player's start.
+  - *For Vulkan, from its code:* `occlusion_reduce.comp` cuts tiles of exactly 16 pixels, but `occludedBox` takes the
+    picture to be a whole number of them. When it is not (1080 rows are 67.5), the test reads up to a tile too far toward
+    the right and bottom edges, and could hide something in view there. Metal cuts the tiles evenly instead. Left alone.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

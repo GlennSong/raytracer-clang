@@ -54,6 +54,8 @@ the whole graph in one command buffer:
    `depthTexture` (**reverse-Z**, far 0, test Greater), kept from the prepass. Sub-stages in order: skybox → what the
    prepass drew (depth Equal, no write) → the rest of the opaque batches and terrain → the holed ones left over (grass,
    far leaves: depth, then lit where Equal) → water → transparent (back-to-front) → overlays → wireframe.
+   After it, the clouds, the exposure's count, and `reduceOcclusion`: the depth in 16 px tiles, which `readOcclusion`
+   hands to the CPU's culling at the start of a later frame (`occlusionDepth()`; not in a headset).
 5. **Post compute at the drawn size** — SSR (ray-march → bilateral blur), then `upscaleInputs`.
 6. **MetalFX** (`encodeScaler`) → `upscaledTexture`, the window's size. Skipped in debug views and wireframe, and where
    the GPU has none; `postImage` is then `sceneColorTexture`.
@@ -203,6 +205,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `post_bloom.metal` | `bloomDownsample`, `bloomUpsample` |
 | `post_composite.metal` | `applyGrade`, `tonemapACES`/`tonemapAgX`, `vertexComposite`/`fragmentComposite` |
 | `post_lens.metal` | `dofCocRadius`, `dofGather`, `fragmentLensWarp` |
+| `occlusion_depth.metal` | `occlusionReduce`: the farthest depth in each tile, for the CPU's occlusion culling |
 
 ## When you change something
 
