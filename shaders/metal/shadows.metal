@@ -25,6 +25,19 @@ vertex float4 vertexShadowInstanced(
     return lightCamera.viewProjection * worldPos;
 }
 
+// A crowd body (crowd.metal), in the pose it is drawn in
+vertex float4 vertexShadowCrowd(
+    const device Vertex* vertices [[buffer(0)]],
+    constant CameraUniforms& lightCamera [[buffer(1)]],
+    device const float4x4* rows [[buffer(6)]],
+    constant CrowdBody& body [[buffer(7)]],
+    uint vid [[vertex_id]],
+    uint row [[instance_id]]
+) {
+    const Vertex v = crowdVertex(vertices[vid], body, rows, row);
+    return lightCamera.viewProjection * crowdModel(rows, row) * float4(float3(v.position), 1.0);
+}
+
 // The leaf caster (ADR-0129; follows shaders/vulkan/mesh_shadow_alpha.vert/.frag): leaf cards cast dappled shade, not
 // their solid rectangles, and one in a LOD band casts only on its side of the middle of each band edge, so a near
 // tree and its far card never both cast. (A solid caster is kept or dropped whole, by the host.)

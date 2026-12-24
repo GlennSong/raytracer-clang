@@ -4085,7 +4085,7 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
     crowdDrawnSeen_ = static_cast<int>(ctx.renderer.crowdDrawn());
 }
 
-// THE FAR CROWD WITHOUT A GPU ONE (Metal until crowd.comp is ported, WebGPU): every record placed at the sim's clock,
+// THE FAR CROWD WITHOUT A GPU ONE (WebGPU, a headset): every record placed at the sim's clock,
 // those in the stand-in's range drawn as one instance group. Every frame, so they move smoothly between ticks.
 void CityRenderSystem::placeFarCrowd(engine::FrameContext& ctx) {
     InstanceGroup* g = ctx.world.get<InstanceGroup>(farPedGroup_);

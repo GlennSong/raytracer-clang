@@ -1,8 +1,9 @@
 #ifndef RAYTRACER_CITYSIM_FAR_TRAVELLER_H
 #define RAYTRACER_CITYSIM_FAR_TRAVELLER_H
 
-// WHERE A FAR TRAVELLER IS, on the CPU: the rule shaders/vulkan/crowd.comp (`placeAt`, `main`) places the far crowd by,
-// for a renderer with no GPU crowd (Renderer::supportsGpuCrowd) -- change one, change both. The records, links and
+// WHERE A FAR TRAVELLER IS, on the CPU: the rule shaders/vulkan/crowd.comp (`placeAt`, `main`) and
+// shaders/metal/crowd.metal place the far crowd by, for a renderer with no GPU crowd (Renderer::supportsGpuCrowd) --
+// change one, change them all. The records, links and
 // routes are the ones the GPU crowd is fed (Renderer::CrowdAgent, setCrowdLinks, setCrowdRoutes).
 
 #include "../../renderer/renderer.h"

@@ -4,8 +4,9 @@
 // THE SLIDE ALONG THE SIM'S TICK: the one rule for drawing a person between two of the city sim's ticks (it moves them
 // only when it ticks, 30 Hz on the island). Drawn at a fraction `t` (0..1) of the tick, from where they were as it began
 // to where they are; a placement of kTickSlideSnap or more snaps there instead of sliding. CityRenderSystem::
-// drawnAgentPos uses it for the walker entities; shaders/vulkan/crowd.comp (`posed`) is a copy of tickSlidePos and
-// tickSlideYaw for the posed walkers (ADR-0528) -- change one, change both.
+// drawnAgentPos uses it for the walker entities; shaders/vulkan/crowd.comp (`posed`) and
+// shaders/metal/crowd.metal are copies of tickSlidePos and tickSlideYaw for the posed walkers (ADR-0528) -- change one,
+// change them all.
 
 #include "../../rt_math.h"   // Vec2, Real, PI
 

@@ -951,6 +951,39 @@ struct MetalRenderer::Impl {
     void createClusters(id<MTLLibrary> library);
     void binLights();
     void checkClusters();
+    // THE CROWD ON THE GPU (ADR-0495, ADR-0528, ADR-0691; shaders/metal/crowd.metal): far travellers placed from their
+    // routes and the clock, near walkers slid along their step and posed, each kind one indirect draw. RT_NO_GPU_CROWD=1:
+    // the CPU places them, as in a headset (its two views are not the camera they are culled to).
+    struct Crowd {
+        id<MTLComputePipelineState> place;                          // nil: off
+        id<MTLRenderPipelineState> prepass, lit, alone, shadow;     // (`alone`: no prepass drew its depth)
+        std::vector<Renderer::CrowdKind> kinds;
+        std::vector<Renderer::CrowdPosed> walkers;
+        std::vector<uint32_t> farCount, nearCount, base;            // each kind's travellers, walkers and first row
+        uint32_t agentCount = 0, live = 0, runRows = 1, skinStart = 0, drawn = 0;
+        float clock = 0, clockBefore = 0, tick = 0, tickBefore = 0, step = 0, stepBefore = 0;
+        bool newTick = false, hasBefore = false;
+        // As the game last gave them. A whole new set goes into a new buffer (a frame in flight keeps the one it has);
+        // one traveller's new trip is written where its last one was.
+        id<MTLBuffer> links, routes, agents, frames, clips;
+        id<MTLBuffer> kindRing[MAX_FRAMES_IN_FLIGHT], walkerRing[MAX_FRAMES_IN_FLIGHT], drawRing[MAX_FRAMES_IN_FLIGHT];
+        uint32_t drawKinds[MAX_FRAMES_IN_FLIGHT] = {};              // how many of each drawRing's were asked for
+        id<MTLBuffer> rows;                                         // the GPU's own, made and read within a frame
+        struct Draw {                                               // this frame's, by kind
+            const GPUMesh* mesh;
+            const RenderMaterial* material;
+            GPUInstanceData instance;
+            DrawUniforms draw;
+            uint32_t kind;
+            bool skinned, castsShadow;
+        };
+        std::vector<Draw> draws;
+    } crowd;
+    void createCrowd(id<MTLLibrary> library);
+    void layOutCrowd();
+    void placeCrowd();
+    enum class CrowdPass { DEPTH, LIT, SHADOW };
+    uint32_t drawCrowd(id<MTLRenderCommandEncoder> encoder, CrowdPass pass);   // returns how many draws it made
     // Every lit encoder binds the lists, used or not: the lit fragment stages name their slots.
     void bindLampLists(id<MTLRenderCommandEncoder> encoder, bool use) {
         ClusterUniforms u = clusterUniforms;
@@ -1506,6 +1539,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/sky_physical.metal",     // the physical sky, sampled
         @"shaders/metal/environment.metal",// sky/HDR providers, IBL precompute
         @"shaders/metal/sky_physical_bake.metal",// ...its pictures each frame, and the brightness count
+        @"shaders/metal/crowd.metal",      // people placed, posed and drawn on the GPU
         @"shaders/metal/shadows.metal",    // shadow pass + PCF lookup
         @"shaders/metal/lighting_env.metal",     // IBL sampling + reflection probes
         @"shaders/metal/lighting_brdf.metal",    // GGX terms, the lamps' lists + evaluateLighting
@@ -1822,6 +1856,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     impl->createPhysicalSky(library);
     impl->createOcclusion(library);
     impl->createClusters(library);
+    impl->createCrowd(library);
 
     // Volumetric cloud pipelines (cinematic-sky phase): the half-res march and
     // its full-res composite onto the HDR scene. The composite blends
@@ -3465,6 +3500,7 @@ void MetalRenderer::resetTemporalHistory() {
     impl->cloudHistory.valid = false;
     impl->aoHistoryValid = false;
     impl->lastCameraValid = false;
+    impl->crowd.hasBefore = false;
     impl->scalerFresh = true;
 }
 
@@ -3691,6 +3727,233 @@ void MetalRenderer::Impl::checkClusters() {
 int MetalRenderer::lightCapacity() const {
     const bool headset = impl->surface && impl->surface->xrViewCount() > 0;
     return impl->clusterPipeline && !headset ? Impl::CLUSTER_MAX_LIGHTS : 31;
+}
+
+// --- The crowd on the GPU (shaders/metal/crowd.metal) ---
+
+void MetalRenderer::Impl::createCrowd(id<MTLLibrary> library) {
+    if (std::getenv("RT_NO_GPU_CROWD")) return;   // (the A/B, as on Vulkan)
+    NSError* error = nil;
+    id<MTLFunction> f = [library newFunctionWithName:@"crowdPlace"];
+    id<MTLComputePipelineState> place = f ? [device newComputePipelineStateWithFunction:f error:&error] : nil;
+    const auto pipeline = [&](NSString* vertexStage, NSString* fragmentStage, MTLPixelFormat first, MTLPixelFormat second) {
+        MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
+        d.vertexFunction = [library newFunctionWithName:vertexStage];
+        d.fragmentFunction = fragmentStage ? [library newFunctionWithName:fragmentStage] : nil;
+        d.colorAttachments[0].pixelFormat = first;
+        d.colorAttachments[1].pixelFormat = second;
+        d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        return [device newRenderPipelineStateWithDescriptor:d error:&error];
+    };
+    const MTLPixelFormat colour = MTLPixelFormatRGBA16Float, normal = MTLPixelFormatRGBA8Unorm, none = MTLPixelFormatInvalid;
+    crowd.prepass = pipeline(@"prepassVertexCrowd", @"fragmentPrepass", normal, MTLPixelFormatRG16Float);
+    crowd.lit = pipeline(@"vertexCrowd", @"fragmentMainInstancedPrepassed", colour, normal);
+    crowd.alone = pipeline(@"vertexCrowd", @"fragmentMainInstanced", colour, normal);
+    crowd.shadow = pipeline(@"vertexShadowCrowd", nil, none, none);
+    if (!place || !crowd.prepass || !crowd.lit || !crowd.alone || !crowd.shadow) {
+        NSLog(@"The GPU crowd did not build, so the CPU places it: %@", error);
+        return;
+    }
+    crowd.place = place;
+}
+
+bool MetalRenderer::supportsGpuCrowd() const {
+    const bool headset = impl->surface && impl->surface->xrViewCount() > 0;
+    return impl->crowd.place && !headset;
+}
+
+// Room for `bytes` in one of the crowd's buffers, with some to spare. True: it is a new one, and empty.
+static bool roomFor(id<MTLDevice> device, id<MTLBuffer> __strong& buffer, size_t bytes,
+                    MTLResourceOptions where = MTLResourceStorageModeShared) {
+    if (buffer && buffer.length >= bytes) return false;
+    buffer = [device newBufferWithLength:std::max<size_t>(bytes + bytes / 2, 256) options:where];
+    return true;
+}
+
+template <typename T>
+static id<MTLBuffer> bufferOf(id<MTLDevice> device, const std::vector<T>& v) {
+    id<MTLBuffer> b = nil;
+    roomFor(device, b, v.size() * sizeof(T));
+    if (!v.empty()) std::memcpy([b contents], v.data(), v.size() * sizeof(T));
+    return b;
+}
+
+void MetalRenderer::setCrowdKinds(const std::vector<CrowdKind>& kinds) {
+    impl->crowd.kinds = kinds;
+    impl->layOutCrowd();
+}
+
+void MetalRenderer::setCrowdLinks(const std::vector<float>& sixPerLink) {
+    impl->crowd.links = bufferOf(impl->device, sixPerLink);
+}
+
+void MetalRenderer::setCrowdRoutes(const std::vector<uint32_t>& pairs, std::size_t firstChanged) {
+    id<MTLBuffer> __strong& routes = impl->crowd.routes;
+    const size_t from = firstChanged * 2, bytes = pairs.size() * sizeof(uint32_t);
+    if (from == 0 || from >= pairs.size() || !routes || routes.length < bytes) routes = bufferOf(impl->device, pairs);
+    else std::memcpy(static_cast<uint32_t*>([routes contents]) + from, pairs.data() + from, bytes - from * sizeof(uint32_t));
+}
+
+void MetalRenderer::setCrowdAgents(const std::vector<CrowdAgent>& agents, const std::vector<uint32_t>& dirty, bool all) {
+    static_assert(sizeof(CrowdAgent) == 32, "crowd.metal reads 32-byte travellers");
+    Impl::Crowd& c = impl->crowd;
+    if (all || !c.agents || c.agents.length < agents.size() * sizeof(CrowdAgent)) {
+        c.agents = bufferOf(impl->device, agents);
+    } else {
+        CrowdAgent* out = static_cast<CrowdAgent*>([c.agents contents]);
+        for (uint32_t i : dirty)
+            if (i < agents.size()) out[i] = agents[i];
+    }
+    c.agentCount = static_cast<uint32_t>(agents.size());
+    c.farCount.assign(c.kinds.size(), 0);
+    for (const CrowdAgent& a : agents)
+        if (a.live && a.kind < c.farCount.size()) ++c.farCount[a.kind];
+    impl->layOutCrowd();
+}
+
+void MetalRenderer::setCrowdClock(float simSeconds) { impl->crowd.clock = simSeconds; }
+
+void MetalRenderer::setCrowdPosed(const std::vector<CrowdPosed>& posed, bool newTick) {
+    static_assert(sizeof(CrowdPosed) == 80, "crowd.metal reads 80-byte walkers");
+    Impl::Crowd& c = impl->crowd;
+    c.walkers = posed;   // (onto the GPU with the frame that draws them: placeCrowd)
+    if (newTick) c.newTick = true;
+    c.nearCount.assign(c.kinds.size(), 0);
+    for (const CrowdPosed& p : posed)
+        if (p.kind < c.nearCount.size()) ++c.nearCount[p.kind];
+    impl->layOutCrowd();
+}
+
+void MetalRenderer::setCrowdPosedClock(float tickFraction, float stepFraction, float stepPrevFraction) {
+    impl->crowd.tick = tickFraction;
+    impl->crowd.step = stepFraction;
+    impl->crowd.stepBefore = stepPrevFraction;
+}
+
+void MetalRenderer::setCrowdClips(const std::vector<float>& frames, const std::vector<CrowdClip>& clips) {
+    static_assert(sizeof(CrowdClip) == 16, "crowd.metal reads 16-byte clips");
+    impl->crowd.frames = bufferOf(impl->device, frames);
+    impl->crowd.clips = bufferOf(impl->device, clips);
+}
+
+uint32_t MetalRenderer::crowdTravellers() const { return impl->crowd.live; }
+uint32_t MetalRenderer::crowdDrawn() const { return impl->crowd.drawn; }
+
+// Each kind's run of rows, room for all it has: the skinned kinds last, so the poses' rows are one span too.
+void MetalRenderer::Impl::layOutCrowd() {
+    const size_t kinds = crowd.kinds.size();
+    crowd.farCount.resize(kinds, 0);
+    crowd.nearCount.resize(kinds, 0);
+    crowd.base.assign(kinds, 0);
+    uint32_t run = 0;
+    for (const bool skinned : {false, true}) {
+        if (skinned) crowd.skinStart = run;
+        for (size_t k = 0; k < kinds; ++k) {
+            if (crowd.kinds[k].skinned != skinned) continue;
+            crowd.base[k] = run;
+            run += crowd.farCount[k] + crowd.nearCount[k];
+        }
+    }
+    crowd.live = run;
+    crowd.runRows = std::max(run, 1u);
+}
+
+// The frame's crowd, before any pass draws it.
+void MetalRenderer::Impl::placeCrowd() {
+    Crowd& c = crowd;
+    c.draws.clear();
+    if (c.drawKinds[frameIndex] > 0) {   // (what this slot's last frame drew, its GPU work long done)
+        const auto* was = static_cast<const MTLDrawIndexedPrimitivesIndirectArguments*>([c.drawRing[frameIndex] contents]);
+        c.drawn = 0;
+        for (uint32_t k = 0; k < c.drawKinds[frameIndex]; ++k) c.drawn += was[k].instanceCount;
+        c.drawKinds[frameIndex] = 0;
+    }
+    if (!c.place || c.live == 0) return;
+
+    struct Kind { uint32_t base; float yOffset, maxDistance, minDistance; };
+    const size_t kinds = c.kinds.size();
+    roomFor(device, c.kindRing[frameIndex], kinds * sizeof(Kind));
+    roomFor(device, c.drawRing[frameIndex], kinds * sizeof(MTLDrawIndexedPrimitivesIndirectArguments));
+    roomFor(device, c.walkerRing[frameIndex], c.walkers.size() * sizeof(Renderer::CrowdPosed));
+    for (id<MTLBuffer> __strong* b : {&c.links, &c.routes, &c.agents, &c.frames, &c.clips}) roomFor(device, *b, 0);
+    const size_t skinnedRows = c.live - c.skinStart;
+    roomFor(device, c.rows, (c.runRows + skinnedRows * Renderer::kCrowdJoints) * 2 * sizeof(simd_float4x4), MTLResourceStorageModePrivate);
+    if (!c.walkers.empty())
+        std::memcpy([c.walkerRing[frameIndex] contents], c.walkers.data(), c.walkers.size() * sizeof(Renderer::CrowdPosed));
+    Kind* kind = static_cast<Kind*>([c.kindRing[frameIndex] contents]);
+    auto* args = static_cast<MTLDrawIndexedPrimitivesIndirectArguments*>([c.drawRing[frameIndex] contents]);
+    for (size_t k = 0; k < kinds; ++k) {
+        const Renderer::CrowdKind& of = c.kinds[k];
+        const GPUMesh* mesh = meshes.get(of.mesh);
+        kind[k] = {c.base[k], of.yOffset, of.maxDistance, of.minDistance};
+        args[k] = {mesh ? static_cast<uint32_t>(mesh->indexCount) : 0u, 0, 0, 0, c.base[k]};
+        if (!mesh || c.farCount[k] + c.nearCount[k] == 0) continue;
+        DrawCall body = {};
+        body.material = of.material;
+        c.draws.push_back({mesh, &of.material, body.instance(), drawUniformsOf(of.material), static_cast<uint32_t>(k),
+                           of.skinned, of.castsShadow});
+    }
+    c.drawKinds[frameIndex] = static_cast<uint32_t>(kinds);
+
+    CrowdUniforms u = {};
+    const simd_float4x4 rowsOf = simd_transpose(cameraUniforms.viewProjection);
+    const simd_float4 x = rowsOf.columns[0], y = rowsOf.columns[1], z = rowsOf.columns[2], w = rowsOf.columns[3];
+    const simd_float4 planes[5] = {w + x, w - x, w + y, w - y, z};
+    for (int i = 0; i < 5; ++i) u.planes[i] = planes[i] / std::max(simd_length(planes[i].xyz), 1e-10f);
+    u.eye = simd_make_float4(cameraUniforms.cameraPosition, c.clock);
+    u.clockBefore = c.hasBefore ? c.clockBefore : c.clock;
+    u.tick = c.tick;
+    u.tickBefore = !c.hasBefore ? c.tick : c.newTick ? c.tickBefore - 1.0f : c.tickBefore;
+    u.step = c.step;
+    u.stepBefore = c.stepBefore;
+    static const bool debug = std::getenv("RT_CROWD_DEBUG") != nullptr;
+    u.scale = debug ? 8.0f : 1.0f;
+    u.agents = c.agentCount;
+    u.walkers = static_cast<uint32_t>(c.walkers.size());
+    u.runRows = c.runRows;
+    u.skinStart = c.skinStart;
+    c.clockBefore = c.clock;
+    c.tickBefore = c.tick;
+    c.hasBefore = true;
+    c.newTick = false;
+
+    id<MTLComputeCommandEncoder> enc = computePass("crowd");
+    [enc setComputePipelineState:c.place];
+    [enc setBytes:&u length:sizeof(u) atIndex:0];
+    id<MTLBuffer> const buffers[] = {c.links, c.routes, c.agents, c.kindRing[frameIndex], c.drawRing[frameIndex],
+                                     c.rows, c.walkerRing[frameIndex], c.frames, c.clips};
+    for (NSUInteger i = 0; i < std::size(buffers); ++i) [enc setBuffer:buffers[i] offset:0 atIndex:i + 1];
+    [enc dispatchThreadgroups:MTLSizeMake((u.agents + u.walkers + 63) / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    [enc endEncoding];
+}
+
+// The crowd's draws in one pass, whose pipeline and depth state are the encoder's already, as is the camera.
+uint32_t MetalRenderer::Impl::drawCrowd(id<MTLRenderCommandEncoder> encoder, CrowdPass pass) {
+    uint32_t made = 0;
+    for (const Crowd::Draw& d : crowd.draws) {
+        if (pass == CrowdPass::SHADOW && !d.castsShadow) continue;   // (far travellers: past the cascades' reach)
+        const CrowdBody body = {crowd.runRows, crowd.skinStart, d.skinned ? 1u : 0u, 0u};
+        [encoder setVertexBuffer:d.mesh->vertexBuffer offset:0 atIndex:0];
+        [encoder setVertexBuffer:crowd.rows offset:0 atIndex:6];
+        [encoder setVertexBytes:&body length:sizeof(body) atIndex:7];
+        if (pass != CrowdPass::SHADOW) {
+            [encoder setCullMode:cullModeOf(*d.material)];
+            [encoder setVertexBytes:&d.instance length:sizeof(d.instance) atIndex:2];
+            [encoder setVertexBytes:&d.draw length:sizeof(d.draw) atIndex:3];
+        }
+        if (pass == CrowdPass::LIT) {
+            [encoder setFragmentBytes:&d.draw length:sizeof(d.draw) atIndex:9];
+            bindMaterialTextures(encoder, *d.material);
+        }
+        [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                             indexType:MTLIndexTypeUInt32
+                           indexBuffer:d.mesh->indexBuffer
+                     indexBufferOffset:0
+                        indirectBuffer:crowd.drawRing[frameIndex]
+                  indirectBufferOffset:d.kind * sizeof(MTLDrawIndexedPrimitivesIndirectArguments)];
+        ++made;
+    }
+    return made;
 }
 
 // --- Occlusion depth (shaders/metal/occlusion_depth.metal) ---
@@ -5123,6 +5386,10 @@ void MetalRenderer::Impl::drawPrepass(const CameraUniforms& last, RenderStats& s
         drawBatch(enc, b);
         stats.prepassDraws++;
     }
+    if (!crowd.draws.empty()) {
+        [enc setRenderPipelineState:crowd.prepass];
+        stats.prepassDraws += drawCrowd(enc, CrowdPass::DEPTH);
+    }
     [enc setRenderPipelineState:prepassTerrainPipeline];
     [enc setCullMode:MTLCullModeBack];
     for (const TerrainDrawCall& node : terrainDrawCalls) {
@@ -5269,6 +5536,7 @@ void MetalRenderer::endFrame() {
     impl->currentCommandBuffer = [impl->commandQueue commandBuffer];
     impl->beginPassTimes();
     impl->binLights();
+    impl->placeCrowd();
 
     // Wireframe line colour: the lit fragment returns this flat colour when .w > 0.5.
     // Mode 1 draws all geometry as lines, so enable it for the whole frame; mode 2
@@ -5422,6 +5690,13 @@ void MetalRenderer::endFrame() {
                                        indexBufferOffset:0
                                            instanceCount:runCount];
                 }
+            }
+
+            if (!impl->crowd.draws.empty()) {
+                [shadowEncoder setCullMode:MTLCullModeBack];
+                [shadowEncoder setRenderPipelineState:impl->crowd.shadow];
+                [shadowEncoder setVertexBytes:&cascadeCam length:sizeof(CameraUniforms) atIndex:1];
+                impl->drawCrowd(shadowEncoder, Impl::CrowdPass::SHADOW);
             }
 
             // CDLOD terrain casters (ADR-0036): render the selected nodes into the
@@ -5874,6 +6149,11 @@ void MetalRenderer::endFrame() {
     if (prepass) {
         issueOpaque(DepthBy::PREPASS, impl->litInstancedPipeline, impl->depthStateEqual);
         issueTerrain(true);
+    }
+    if (!impl->crowd.draws.empty()) {
+        [impl->currentEncoder setRenderPipelineState:(prepass ? impl->crowd.lit : impl->crowd.alone)];
+        [impl->currentEncoder setDepthStencilState:(prepass ? impl->depthStateEqual : impl->depthStateOpaque)];
+        stats.drawCalls += impl->drawCrowd(impl->currentEncoder, Impl::CrowdPass::LIT);
     }
     issueOpaque(DepthBy::ITSELF, impl->opaqueInstancedPipeline, impl->depthStateOpaque);
     if (impl->terrainPipeline) issueTerrain(false);

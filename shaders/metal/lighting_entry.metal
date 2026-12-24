@@ -126,10 +126,10 @@ float2 windSway(float3 w, float baseY, bool grass, constant CameraUniforms& came
 }
 
 // The instanced stage. Its grass, wind, signal and lamp rules follow shaders/vulkan/mesh.vert at 3a19d8b.
-FragmentData instancedVertex(const device Vertex* vertices, constant CameraUniforms& camera, GPUInstanceData inst,
-                             constant DrawUniforms& draw, uint vid) {
+FragmentData instancedVertex(Vertex v, constant CameraUniforms& camera, GPUInstanceData inst,
+                             constant DrawUniforms& draw) {
     FragmentData out;
-    const float3 local = float3(vertices[vid].position);
+    const float3 local = float3(v.position);
     const float3 origin = inst.model[3].xyz;
     float4 worldPos = inst.model * float4(local, 1.0);
 
@@ -168,12 +168,12 @@ FragmentData instancedVertex(const device Vertex* vertices, constant CameraUnifo
 
     out.position = camera.viewProjection * worldPos;
     out.worldPosition = worldPos.xyz;
-    out.worldNormal = normalize((inst.normalMatrix * float4(vertices[vid].normal, 0.0)).xyz);
+    out.worldNormal = normalize((inst.normalMatrix * float4(v.normal, 0.0)).xyz);
     out.worldTangent = (inst.flags & MaterialFlag_UvBlend)
-                           ? float3(vertices[vid].tangent)
-                           : normalize((inst.model * float4(float3(vertices[vid].tangent), 0.0)).xyz);
-    out.texcoord = vertices[vid].texcoord;
-    out.vertexColor = vertices[vid].color;
+                           ? float3(v.tangent)
+                           : normalize((inst.model * float4(float3(v.tangent), 0.0)).xyz);
+    out.texcoord = v.texcoord;
+    out.vertexColor = v.color;
     out.origin = origin;
     out.albedo = inst.albedo.xyz;
     out.metallic = inst.metallic;
@@ -188,7 +188,7 @@ FragmentData instancedVertex(const device Vertex* vertices, constant CameraUnifo
     if (inst.flags & MaterialFlag_SignalState) {
         const float3 kLens[3] = {float3(0.12, 0.72, 0.28), float3(0.85, 0.62, 0.10), float3(0.85, 0.12, 0.10)};
         const int state = int(inst.rowData[0] + 0.5);
-        const float3 paint = float3(vertices[vid].color);
+        const float3 paint = float3(v.color);
         for (int lens = 0; lens < 3; ++lens) {
             if (any(abs(paint - kLens[lens]) >= 0.03)) continue;
             if (state == lens + 1) out.emission = paint * 6.0;
@@ -199,10 +199,10 @@ FragmentData instancedVertex(const device Vertex* vertices, constant CameraUnifo
     // (u = -1000 - role: 1 head, 2 tail, 3 indicator, 4 marker), and the lamps lit ride the bottom row as a mask (1
     // head, 2 brake, 4 left indicator lit, 8 right). +x is the left.
     const uint mask = (inst.flags & MaterialFlag_LampState) ? uint(inst.rowData[0] + 0.5) : 0u;
-    const float u = vertices[vid].texcoord[0];
+    const float u = v.texcoord[0];
     if (mask != 0u && u < -1000.5) {
         const int role = int(-1000.0 - u + 0.5);
-        const float x = vertices[vid].position[0];
+        const float x = v.position[0];
         const bool blink = (x > 0.05 && (mask & 4u) != 0u) || (x < -0.05 && (mask & 8u) != 0u);
         const float3 amber = float3(1.0, 0.52, 0.04), red = float3(1.0, 0.05, 0.03);
         float3 c = float3(0.0);
@@ -226,9 +226,9 @@ FragmentData instancedVertex(const device Vertex* vertices, constant CameraUnifo
     // the corner in the uv, the window and yaw in the tangent, its pictures' place in the normal and the colour's g.
     // Follows shaders/vulkan/mesh.vert at cc84070.
     if (inst.flags & MaterialFlag_ImpostorViews) {
-        const float2 corner = vertices[vid].texcoord;
-        const float3 window = float3(vertices[vid].tangent), place = float3(vertices[vid].normal);
-        const float3 shade = float3(vertices[vid].color);
+        const float2 corner = v.texcoord;
+        const float3 window = float3(v.tangent), place = float3(v.normal);
+        const float3 shade = float3(v.color);
         const float3 reach = float3(corner.x * window.x, corner.y * window.y, corner.x * window.x);
         const float3 centre = (inst.model * float4(local - reach, 1.0)).xyz;
         const float3 toCam = normalize(camera.cameraPosition - centre);
@@ -256,7 +256,21 @@ vertex FragmentData vertexMainInstanced(
     uint vid [[vertex_id]],
     uint iid [[instance_id]]
 ) {
-    return instancedVertex(vertices, camera, instances[iid], draw, vid);
+    return instancedVertex(vertices[vid], camera, instances[iid], draw);
+}
+
+// A crowd body (crowd.metal): the kind's material, at the row the GPU gave it.
+vertex FragmentData vertexCrowd(
+    const device Vertex* vertices [[buffer(0)]],
+    constant CameraUniforms& camera [[buffer(1)]],
+    constant GPUInstanceData& kind [[buffer(2)]],
+    constant DrawUniforms& draw [[buffer(3)]],
+    device const float4x4* rows [[buffer(6)]],
+    constant CrowdBody& body [[buffer(7)]],
+    uint vid [[vertex_id]],
+    uint row [[instance_id]]
+) {
+    return instancedVertex(crowdVertex(vertices[vid], body, rows, row), camera, crowdInstance(kind, rows, row), draw);
 }
 
 // What every lit fragment stage is bound, whatever it draws, and the same handed on to shadeSurface.

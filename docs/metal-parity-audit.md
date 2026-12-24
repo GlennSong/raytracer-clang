@@ -53,7 +53,7 @@ Vulkan-only work the ledger had no row for, or only touched in passing:
 | Glass and rooms | Sun through glass (the glass map); ~~room lights kept inside their room's box and ceiling~~ (2026-12-24) | 0365, 0657, 0658 |
 | Rain | Rain map, wet ground and materials, puddles, drops and sheets, rings and spray, storms, lightning | 0612 to 0619, 0633 to 0635 |
 | Sea | Camera rings and sea map, wind and fetch, colour from the sky, seabed fill, wave height | 0620, 0621, 0630 to 0632 |
-| Crowd | Far walkers on routes; near walkers posed, then skinned, on the GPU | 0495, 0528, 0691 |
+| Crowd | ~~Far walkers on routes; near walkers posed, then skinned, on the GPU~~ (2026-12-24) | 0495, 0528, 0691 |
 | Shadows | Per-cascade instance lists; far-form tree casters | 0580 to 0584 |
 
 ## The route (#390)
@@ -119,7 +119,7 @@ Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's save
    the anti-aliasing and FSR 2: it smooths the picture at full size, and at the three `upscale` presets it builds the
    window's picture from a smaller one. A Mac without it draws at full size with no smoothing. Still to measure: what
    all this does to the 14 ms.
-5. **Compute.** ~~Clustered lights~~ (2026-12-24: 4,096, as on Vulkan), GPU crowd, ~~occlusion culling~~ (2026-12-23), rain map.
+5. **Compute.** ~~Clustered lights~~ (2026-12-24: 4,096, as on Vulkan), ~~GPU crowd~~ (2026-12-24), ~~occlusion culling~~ (2026-12-23), rain map.
 6. **Ray tracing.** Metal's acceleration structures, then reflections, lamp shadows, light and room probes. Must be
    optional: M1 and M2 have no ray-tracing hardware.
 7. **The rest.** Rain and storm look, underwater, game UI layer, `mem?`.

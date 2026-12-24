@@ -120,6 +120,11 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   the frame's command buffer lists them by froxel. A lit fragment stage reads its own froxel's list at fragment buffers 11
   to 14, so an encoder that draws with one calls `bindLampLists`; with `use` false (the reflection probes) or in a headset
   it takes the 32 of `LightUniforms` instead. Those 32 hold the sun and the first 31 lamps, always.
+- **The crowd** (`placeCrowd`, `drawCrowd`): people the game hands over as routes and records, never as draw calls. A kernel
+  at the head of the frame writes each one's matrix and pose into `Crowd::rows` and counts them into an indirect draw a
+  kind; the prepass, the lit pass and the shadow maps draw from those with their own vertex stages (`vertexCrowd` and its
+  two twins, vertex buffers 6 and 7), where `instance_id` is the row. A kind's rows are reserved from the CPU's own count,
+  so they cannot overflow. They are culled to the frame's one camera, so a headset has the CPU place them.
 - **The jitter** (`jitterCamera`, at the top of `endFrame`) is in `CameraUniforms::viewProjection`, `projection` and
   their inverses, and nowhere else. Whatever compares two frames, or must not swim (shadows, clouds, the occlusion's
   history), uses `viewProjectionNoJitter` or the `steady*` matrices.
@@ -193,7 +198,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `sky_physical.metal` | The physical sky, read: `skyViewRadiance`, `skyLightDisc`, `skyIrradianceSH`, `indoorSkyFill`, `throughTheAir`. After the two sky GLSL files, before `environment` |
 | `sky_physical_bake.metal` | Compute: `physicalSkyView`, `physicalSkyCube`, `physicalSkyPrefilter`, `physicalAerialVolume`, and `luminanceHistogram`. After `environment` |
 | `environment.metal` | `vertexSkybox`/`fragmentSkybox`, `fragmentEquirectBake`, compute `integrateBRDF`/`prefilterEnvMap`/`convolveIrradiance` |
-| `shadows.metal` | `vertexShadow`(+`Instanced`), `terrainVertexShadow`, `computeShadow` (cascade select + PCF + cross-fade) |
+| `crowd.metal` | Compute: `crowdPlace`, the people placed and posed. Then what their vertex stages share: `crowdVertex` (skinning), `crowdInstance` |
+| `shadows.metal` | `vertexShadow`(+`Instanced`, `Crowd`), `terrainVertexShadow`, `computeShadow` (cascade select + PCF + cross-fade) |
 | `lighting_env.metal` | `envIrradiance`, `envPrefilteredRadiance`, `boxProjectReflection`, `sampleReflectionProbes` |
 | `lighting_brdf.metal` | `distributionGGX`, `visibilitySmithGGX`, `distanceAttenuation`; the lamps that reach a point: `LampLists`, `clusterCellAt`, `shadeLamp`, `roomLightInside`, `roomBounce`; `evaluateLighting` (Cook-Torrance) |
 | `cluster_bin.metal` | Compute: `clusterBin`, which lamps reach which froxel of the view. After `lighting_brdf` (`clusterSliceOf`) |

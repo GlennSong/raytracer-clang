@@ -45,6 +45,17 @@ public:
     bool measuredSceneHighlight(float& log2Units) const override;
     const OcclusionDepth* occlusionDepth() const override;
     int lightCapacity() const override;
+    bool supportsGpuCrowd() const override;
+    void setCrowdKinds(const std::vector<CrowdKind>& kinds) override;
+    void setCrowdLinks(const std::vector<float>& sixPerLink) override;
+    void setCrowdRoutes(const std::vector<uint32_t>& pairs, std::size_t firstChanged) override;
+    void setCrowdAgents(const std::vector<CrowdAgent>& agents, const std::vector<uint32_t>& dirty, bool all) override;
+    void setCrowdClock(float simSeconds) override;
+    void setCrowdPosed(const std::vector<CrowdPosed>& posed, bool newTick) override;
+    void setCrowdPosedClock(float tickFraction, float stepFraction, float stepPrevFraction) override;
+    void setCrowdClips(const std::vector<float>& frames, const std::vector<CrowdClip>& clips) override;
+    uint32_t crowdTravellers() const override;
+    uint32_t crowdDrawn() const override;
     bool setPresentSync(bool enabled) override;
     bool requestFrameDump(const std::string& path) override;
 

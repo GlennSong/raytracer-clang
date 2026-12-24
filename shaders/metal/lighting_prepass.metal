@@ -67,7 +67,7 @@ vertex PrepassData prepassVertexInstanced(
     uint iid [[instance_id]]
 ) {
     const GPUInstanceData inst = instances[iid];
-    const FragmentData at = instancedVertex(vertices, camera, inst, draw, vid);
+    const FragmentData at = instancedVertex(vertices[vid], camera, inst, draw);
     // It has moved if its model has, or the wind has moved it. (a far tree's card turns with the camera, about a tree
     // that stands still)
     float3 moved = float3(0.0);
@@ -80,6 +80,26 @@ vertex PrepassData prepassVertexInstanced(
     }
     return PrepassData{at.position, at.worldPosition, moved, at.worldNormal, at.worldTangent, at.texcoord, at.origin,
                        at.groundXZ, inst.flags, inst.textureFlags};
+}
+
+// A crowd body: where it was is its last row, and its pose then.
+vertex PrepassData prepassVertexCrowd(
+    const device Vertex* vertices [[buffer(0)]],
+    constant CameraUniforms& camera [[buffer(1)]],
+    constant GPUInstanceData& kind [[buffer(2)]],
+    constant DrawUniforms& draw [[buffer(3)]],
+    device const float4x4* rows [[buffer(6)]],
+    constant CrowdBody& body [[buffer(7)]],
+    uint vid [[vertex_id]],
+    uint row [[instance_id]]
+) {
+    const Vertex v = vertices[vid];
+    const FragmentData at = instancedVertex(crowdVertex(v, body, rows, row), camera, crowdInstance(kind, rows, row), draw);
+    float4 was = float4(float3(v.position), 1.0);
+    if (body.skinned != 0u) was = crowdSkin(rows, crowdPoseOf(body, row, true), v.texcoord) * was;
+    const float3 before = (crowdModel(rows, body.runRows + row) * float4(was.xyz, 1.0)).xyz;
+    return PrepassData{at.position, at.worldPosition, before - at.worldPosition, at.worldNormal, at.worldTangent, at.texcoord,
+                       at.origin, at.groundXZ, at.flags, at.textureFlags};
 }
 
 // --- The fragment stages: one that cuts, and one for what is solid (nothing to cut lets the GPU skip hidden pixels) ---

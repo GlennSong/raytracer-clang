@@ -167,6 +167,27 @@ struct GPUInstanceData {
     uint32_t      _instPad[3];
 };
 
+// THE CROWD ON THE GPU (crowd.metal). Its rows, a matrix each: one a person this frame, kind after kind with the skinned
+// kinds last; then one each for where they stood last frame; then the skinned ones' joints now, and last frame's.
+struct CrowdUniforms {
+    simd_float4 planes[5];   // the view's sides and the plane at its far end or near one, inward (xyz, d)
+    simd_float4 eye;         // xyz; w the sim's clock (s)
+    float    clockBefore;    // ...last frame
+    float    tick, tickBefore;   // how far along the sim's tick the frame is drawn, and last frame's in this tick's terms
+    float    step, stepBefore;   // ...and along the engine's step
+    float    scale;              // 1 (RT_CROWD_DEBUG: 8, to be seen from anywhere)
+    uint32_t agents, walkers;    // far travellers, near walkers
+    uint32_t runRows;            // rows a person's own
+    uint32_t skinStart;          // the first of a skinned kind
+};
+
+// What the crowd's vertex stages need to find a body's pose.
+struct CrowdBody {
+    uint32_t runRows, skinStart;   // CrowdUniforms'
+    uint32_t skinned;              // 1: this kind's bodies are posed by their joints
+    uint32_t _pad;
+};
+
 enum GPULightType : int {
     LightType_Point       = 0,
     LightType_Directional = 1,

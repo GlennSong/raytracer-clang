@@ -173,7 +173,7 @@ How to read the columns:
 | AO on indirect light only (not sun, moon, lamps) | ✅ | 🟡 | ❌ | ADR-0651. Needs the occlusion before the lit pass (a depth prepass). |
 | SSAO temporal reprojection | ❌ | ✅ | ❌ | Vulkan is spatial-only (blur). Needs motion vectors + history. Quality refinement, not a hard gap. |
 | Temporal anti-aliasing (TAA: sub-pixel jitter + history resolve) | ✅ | 🟡 | ❌ | ADR-0661 (2026-12-07): Halton jitter in `setCamera`, `taa.frag` after SSR (SSR mixed there), camera-motion reprojection, YCoCg variance clip, clamped sharpen in the composite, overlays after it un-jittered. Metal: MetalFX at the window's size, its overlays drawn before it; a GPU without MetalFX has no anti-aliasing. WebGPU: none. |
-| Motion vectors (per-pixel motion for the TAA history) | ✅ | 🟡 | ❌ | ADR-0662 (2026-12-07): RG16F motion target from the depth prepass; `drawMeshMoving` / `drawMeshInstancedMoving` carry last frame's pose (render system derives it from the step poses); GPU crowd, wind sway and sea from last frame's clocks; debug `view 19`. Metal: the same from its prepass, without the GPU crowd (it has none) or the debug view. WebGPU: the moving draws fall back to `drawMesh` (still). |
+| Motion vectors (per-pixel motion for the TAA history) | ✅ | 🟡 | ❌ | ADR-0662 (2026-12-07): RG16F motion target from the depth prepass; `drawMeshMoving` / `drawMeshInstancedMoving` carry last frame's pose (render system derives it from the step poses); GPU crowd, wind sway and sea from last frame's clocks; debug `view 19`. Metal: the same from its prepass (the GPU crowd too, since 2026-12-24), without the debug view. WebGPU: the moving draws fall back to `drawMesh` (still). |
 | DLSS upscaling and DLAA (`upscale dlss-quality|dlss-balanced|dlss-performance|dlaa`) | ✅ (NVIDIA RTX, with the fetched SDK) | ❌ | ❌ | ADR-0665 (2026-12-08): NGX behind the same switch as FSR 2, the same inputs; the SDK fetched by `tools/fetch_dlss.sh`, never committed; falls back to FSR 2 (DLAA to native) where NGX cannot start. |
 | Render size apart from display size; FSR 2 upscaling (presets native/quality/balanced/performance) | ✅ | 🟡 | ❌ | ADR-0664 (2026-12-08): scene passes at render size, post at display size via `postImage`; FSR 2 v2.2.1 submodule, its GLSL built by our shader build; LOD bias on the material sampler; `upscale <name>`, `RT_UPSCALE`. Metal: MetalFX at the same sizes, whatever preset is named; the LOD bias needs macOS 26 (softer textures before it). WebGPU stays native. |
 | TAA guards (reactive mask, open sky, disocclusion) | ✅ | 🟡 | ❌ | ADR-0663 (2026-12-07): the transparent pipeline's alpha blend makes `1 - HDR alpha` the reactive mask (water a fixed 0.35); the resolve stores each pixel's own motion in the history alpha and takes the new frame where it disagrees; debug `view 20`; `overlay taaguards <0-7>`. Metal: the first two go to MetalFX as its reactive mask (macOS 14.4 on); disocclusion is MetalFX's own affair, so bit 4 does nothing there, and there is no debug view. |
@@ -203,7 +203,7 @@ How to read the columns:
 | Two-phase mesh upload (pack on a worker) | ✅ | ❌ | ❌ | 8749dba4: `prepareMesh` on a residency worker, `uploadPrepared` on the render thread. Others use the default raw path (hitches, not looks). |
 | Occlusion culling against a recent frame's depth | ✅ | ✅ | ❌ | ADR-0100 (a5e18463): `occlusion_reduce.comp` reduces depth, the CPU tests boxes; hidden objects still cast shadows via FLAG_SHADOW_ONLY. Metal: `occlusion_depth.metal` (2026-12-23), the same test and switches; not in a headset. `occlusionDepth()` is null on WebGPU, so it simply draws everything (graceful). |
 | FLAG_SHADOW_ONLY honoured | ✅ | 🟡 | ❌ | Shadow-map-only draws: occlusion (Vulkan and Metal) and the shadow cards of the forest and the recipe trees. Metal drops them after the cascades (ADR-0790), not yet A/B'd by eye; WebGPU draws them visibly. |
-| GPU crowd (far travellers placed by compute) | ✅ | ⚠️ | ⚠️ | 92308af3 (`crowd.comp`): far people placed from their route and clock on the GPU (100k–515k agents). Without `supportsGpuCrowd()` near walkers fall back to entities, and `CityRenderSystem::placeFarCrowd` places the same far records on the CPU each frame (ADR-0790; seen on Metal 2026-12-22, WebGPU not run). `RT_NO_GPU_CROWD=1` on Vulkan is the A/B. |
+| GPU crowd (far travellers placed by compute, near walkers slid and posed: ADR-0495, 0528, 0691) | ✅ | ✅ | ⚠️ | 92308af3 (`crowd.comp`): far people placed from their route and clock on the GPU (100k–515k agents). Without `supportsGpuCrowd()` near walkers fall back to entities, and `CityRenderSystem::placeFarCrowd` places the same far records on the CPU each frame (ADR-0790; WebGPU not run; a headset takes this path too). `RT_NO_GPU_CROWD=1` is the A/B. Metal since 2026-12-24 (`crowd.metal`). How wet a person is comes with each row, but nothing on Metal draws it until the rain does. |
 | GPU erosion bake (compute) | ✅ | ✅ | ❌ | ADR-0122 / 0123: `erosion.comp` + `erosion_water.comp`, the Linux twin of the Metal bake. A bake, not a frame pass. |
 | Present sync off for benchmarks (`RT_VSYNC=0`) | ✅ | ✅ | — | `setPresentSync`. The browser owns WebGPU's present. |
 
@@ -243,7 +243,7 @@ goes ✅/🟡.
 14. Game UI layer (map tool, UI text, watch).
 15. ~~SSAO distance fade; emission follows paint; gust wind~~ (written 2026-12-23, unrun).
 16. Run the blind Metal ports once on a Mac: everything struck out above, vehicle finishes, lamp mask, interior map, front-only panes, lit-pane decode, sprites, stars/moon/light pollution.
-17. Perf only: ~~occlusion culling~~, GPU crowd, packed vertex, two-phase upload, ~~clustered lights~~, ~~per-pass GPU timing~~, `mem?`.
+17. Perf only: ~~occlusion culling~~, ~~GPU crowd~~, packed vertex, two-phase upload, ~~clustered lights~~, ~~per-pass GPU timing~~, `mem?`.
 18. ~~Depth prepass for the whole near scene; occlusion on indirect light only; motion; anti-aliasing and upscaling~~ (written 2026-12-24, MetalFX unrun).
 
 ### WebGPU
@@ -482,6 +482,18 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   - *Not the cause:* what each corner carries to the pixels (a much thinner set saved about 2 ms), and the heaviest trees or
     the big merged buildings alone (hiding them saves triangle work, and the pixels behind them take it back).
   - *Found on the way:* the parks' big trees keep nearly all their triangles far away, on every backend (issue #451).
+- **2026-12-24, the GPU crowd on Metal (M3, `ci_town`):** the GPU places, poses and draws the people, one draw a kind.
+  - *They stand where the CPU puts them.* The shader was run by itself on 20,000 random trips and 5,000 walkers and held
+    against the CPU's rules (`far_traveller.h`, `tick_slide.h`): the same 8,044 people are drawn, and no number in their
+    matrices, this frame's or last frame's, is more than 0.0001 out.
+  - *They look the same.* Side by side with `RT_NO_GPU_CROWD=1` at noon, sitting, standing and with their shadows, 0.08%
+    of pixels differ. Metal's own checking reports nothing.
+  - *Smoother poses.* The GPU blends between a clip's frames; the CPU has a few fixed poses for each clip.
+  - *Cost.* Placing them takes 0.1 ms. Few people are out in `ci_town` (43 drawn), so there is no gain to see there: 50 to
+    51 ms of GPU work a frame against 52 to 54 on the CPU's way. The two near shadow maps cost about 1 ms more each,
+    because every walker in view is drawn into every one, as on Vulkan. A town with thousands out was not timed.
+  - *Found on the way, in shared code:* without the GPU crowd, a walker posed from its plan never gets its own height
+    (`driveWalkers` sets its place but not its scale), so a child can stand as tall as an adult. Seen here; from the code, WebGPU has it too.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray
