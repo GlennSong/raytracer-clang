@@ -34,6 +34,7 @@
 #include "../luminance_meter.h"      // the brightness histogram's bins and its reading (ADR-0368)
 #include "../physical_sky_params.h"  // what the physical sky's passes are given (ADR-0367)
 #include "../cloud_noise.h"   // Perlin-Worley 3D noise bake (volumetric clouds)
+#include "ray_scene.h"
 #include "../temporal_aa.h"   // the jitter, the reprojection, a camera cut, the upscaling presets (ADR-0661, 0664)
 
 #include <atomic>
@@ -60,6 +61,7 @@
 
 namespace engine {
 
+static constexpr size_t MESH_VERTEX_BYTES = 56;   // a vertex on the GPU (uploadMesh)
 struct GPUMesh {
     id<MTLBuffer> vertexBuffer;
     id<MTLBuffer> indexBuffer;
@@ -899,6 +901,7 @@ struct MetalRenderer::Impl {
     id<MTLRenderCommandEncoder> renderPass(const char* name, MTLRenderPassDescriptor* desc);
     id<MTLComputeCommandEncoder> computePass(const char* name);
     id<MTLBlitCommandEncoder> blitPass(const char* name);
+    id<MTLAccelerationStructureCommandEncoder> rayPass(const char* name);
     // Work whose encoder is Apple's (MetalFX), which takes no stamps: timed from the end of the pass before it to the
     // start of the one after, which waits for it.
     void passWithoutEncoder(const char* name) { unmarkedPass = name; }
@@ -999,6 +1002,23 @@ struct MetalRenderer::Impl {
         [encoder setFragmentBuffer:made ? clusterCells[frameIndex] : lightBufferCurrent() offset:0 atIndex:13];
         [encoder setFragmentBuffer:made ? clusterIndices[frameIndex] : lightBufferCurrent() offset:0 atIndex:14];
     }
+
+    // THE NEAR SCENE FOR RAYS (ray_scene.h; ADR-0376) and what is traced in it. `raysOn`: the GPU has the hardware for it
+    // (an M3 or later), or RT_RAYS=1 asked for it anyway; RT_RAYS=0 does without.
+    bool raysOn = false;
+    RayScene rayScene;
+    uint64_t rayStillRevision = ~0ull;
+    float rayNear = 0.0f, rayFade = 0.0f;
+    // ...the lamps' shadows (ADR-0667; lamp_shadow.metal): the mask, half the render size; one texel of "none" without them
+    id<MTLComputePipelineState> lampShadowPipeline, lampSmoothPipeline;
+    id<MTLTexture> lampShadowTraced, lampShadowMask, noLampShadows;   // as the rays found it; made smooth; none
+    int lampShadowCount = 0;
+    float lampShadowShare = 0.0f;
+    bool lampsShadow = false;               // one of the frame's lamps casts
+    void createRays(id<MTLLibrary> library);
+    void buildRayScene();
+    bool lampShadowsDue(bool averaged) const;
+    void traceLampShadows();
 
     // THE RAIN (shaders/metal/rain.metal; ADR-0612 to 0619, 0633, 0634, 0668). The rain map is the depth of what stands
     // round the camera seen straight down, kept while it rains there or the ground is still wet.
@@ -1604,6 +1624,9 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/crowd.metal",      // people placed, posed and drawn on the GPU
         @"shaders/metal/shadows.metal",    // shadow pass + PCF lookup
         @"shaders/metal/lighting_env.metal",     // IBL sampling + reflection probes
+        @"shaders/metal/lamp_slots.metal",       // what the lamps' shadow mask holds: a struct opened,
+        @"shaders/vulkan/lamp_shadows.glsl",     // ...filled
+        @"shaders/metal/lamp_slots_close.metal", // ...and closed
         @"shaders/metal/lighting_brdf.metal",    // GGX terms, the lamps' lists + evaluateLighting
         @"shaders/metal/cluster_bin.metal",      // ...and the lists made (needs its clusterSliceOf)
         @"shaders/metal/rain_open.metal",        // the rain: opens a struct whose functions rain.glsl's become
@@ -1619,6 +1642,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
 
         // --- post stack --- (post_common first: SSR, AO *and* composite use it)
         @"shaders/metal/post_common.metal",   // unproject, linearize, bilateral
+        @"shaders/metal/lamp_shadow.metal",   // the lamps' shadows, by rays
         @"shaders/metal/post_ssr.metal",      // ray march + separable blur
         @"shaders/metal/post_ao.metal",       // GTAO + blurs + temporal reproject
         @"shaders/vulkan/taa_common.glsl",    // the camera's own motion at a pixel
@@ -2020,6 +2044,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
 
     impl->createUi(library);
     impl->createSunGlass(library);
+    impl->createRays(library);
 
     // Linear clamp sampler (for post-processing texture reads)
     {
@@ -2563,6 +2588,7 @@ void MetalRenderer::resize(int width, int height) {
     impl->aoBlurTemp = [impl->device newTextureWithDescriptor:aoDesc];
     impl->aoHistory = [impl->device newTextureWithDescriptor:aoDesc];
     impl->aoHistoryValid = false;   // contents undefined until the first resolve
+    impl->lampShadowMask = nil;     // (made again at the size, when next wanted)
 
     // Bloom mip chain. The base is QUARTER-res, not half: bloom is a very
     // low-frequency signal (a wide, soft halo), so the top mip carries almost no
@@ -2643,7 +2669,7 @@ MeshHandle MetalRenderer::uploadMesh(const RenderMesh& mesh) {
     GPUMesh gpuMesh;
     gpuMesh.materialIndex = mesh.materialIndex;
 
-    // Layout must match `struct Vertex` in shaders/metal/common.metal.
+    // Layout must match `struct Vertex` in shaders/metal/common.metal, and be MESH_VERTEX_BYTES long.
     struct GPUVertex {
         float position[3];
         float normal[3];
@@ -2651,6 +2677,8 @@ MeshHandle MetalRenderer::uploadMesh(const RenderMesh& mesh) {
         float texcoord[2];
         float color[3];
     };
+
+    static_assert(sizeof(GPUVertex) == MESH_VERTEX_BYTES, "the rays read these too");
 
     std::vector<GPUVertex> gpuVertices(mesh.vertices.size());
     for (size_t i = 0; i < mesh.vertices.size(); i++) {
@@ -2687,6 +2715,7 @@ MeshHandle MetalRenderer::uploadMesh(const RenderMesh& mesh) {
 }
 
 void MetalRenderer::removeMesh(MeshHandle handle) {
+    impl->rayScene.forget(handle);
     impl->meshes.erase(handle);
 }
 
@@ -3401,6 +3430,19 @@ id<MTLBlitCommandEncoder> MetalRenderer::Impl::blitPass(const char* name) {
     return enc;
 }
 
+id<MTLAccelerationStructureCommandEncoder> MetalRenderer::Impl::rayPass(const char* name) {
+    MTLAccelerationStructurePassDescriptor* desc = [MTLAccelerationStructurePassDescriptor accelerationStructurePassDescriptor];
+    if (passStamps && passStampsUsed + 2 <= PASS_STAMPS) {
+        desc.sampleBufferAttachments[0].sampleBuffer = passStamps;
+        desc.sampleBufferAttachments[0].startOfEncoderSampleIndex = passStampsUsed;
+        desc.sampleBufferAttachments[0].endOfEncoderSampleIndex = passStampsUsed + 1;
+        markPass(name, GpuSpan::Part::WHOLE, passStampsUsed);
+    }
+    id<MTLAccelerationStructureCommandEncoder> enc = [currentCommandBuffer accelerationStructureCommandEncoderWithDescriptor:desc];
+    enc.label = @(name);
+    return enc;
+}
+
 void MetalRenderer::Impl::endPassTimes() {
     if (!passStamps) return;
     id<MTLCounterSampleBuffer> stamps = passStamps;
@@ -3873,6 +3915,134 @@ std::vector<Renderer::RainAnswer> MetalRenderer::rainCoverAnswers() {
     std::lock_guard<std::mutex> hold(impl->rainAnswers->lock);
     out.swap(impl->rainAnswers->ready);
     return out;
+}
+
+// --- The near scene for rays (ray_scene.h), and the lamps' shadows traced in it (shaders/metal/lamp_shadow.metal) ---
+
+void MetalRenderer::Impl::createRays(id<MTLLibrary> library) {
+    MTLTextureDescriptor* t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG32Uint
+                                                                                width:1
+                                                                               height:1
+                                                                            mipmapped:NO];
+    noLampShadows = [device newTextureWithDescriptor:t];
+    const uint32_t none[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+    [noLampShadows replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:none bytesPerRow:sizeof(none)];
+
+    // (an M1 or M2 can trace, but with its ordinary cores, which have the picture to draw)
+    const char* asked = std::getenv("RT_RAYS");
+    const std::string rays = asked ? asked : "";
+    if (rays == "0" || !device.supportsRaytracing) return;
+    if (rays != "1" && ![device supportsFamily:MTLGPUFamilyApple9]) return;
+    if (surface && surface->xrViewCount() > 0) return;
+    NSError* error = nil;
+    const auto kernel = [&](NSString* name) -> id<MTLComputePipelineState> {
+        id<MTLFunction> f = [library newFunctionWithName:name];
+        id<MTLComputePipelineState> made = f ? [device newComputePipelineStateWithFunction:f error:&error] : nil;
+        if (!made) NSLog(@"Ray pipeline error (%@): %@", name, error);
+        return made;
+    };
+    lampShadowPipeline = kernel(@"lampShadows");
+    lampSmoothPipeline = kernel(@"lampShadowSmooth");
+    raysOn = lampShadowPipeline && lampSmoothPipeline;
+}
+
+bool MetalRenderer::supportsRayQuery() const { return impl->raysOn; }
+
+// What rays may meet, as the engine picked it: the still half when it was picked again, the movers every frame.
+void MetalRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t staticRevision, const RayNear& moversNearestFirst,
+                                float memoryShare, const float rules[7]) {
+    if (!impl->raysOn) return;
+    RayScene& scene = impl->rayScene;
+    if (!scene.ready()) {   // a share of what is free now, and never more than 1.5 GB (as on Vulkan)
+        const double advised = static_cast<double>(impl->device.recommendedMaxWorkingSetSize);
+        const double spare = std::max(0.0, advised - static_cast<double>(impl->device.currentAllocatedSize));
+        scene.init(impl->device, static_cast<size_t>(std::min(spare * std::clamp(memoryShare, 0.0f, 0.5f), 1536.0 * 1048576.0)));
+        NSLog(@"[rt] near scene: at most %.0f MB", scene.budget() / 1048576.0);
+    }
+    impl->rayNear = rules[0];
+    impl->rayFade = rules[1];
+    impl->lampShadowCount = std::clamp(static_cast<int>(rules[5]), 0, 4);
+    impl->lampShadowShare = std::clamp(rules[6], 0.0f, 1.0f);
+    const auto placed = [](const RayNear& from) {
+        std::vector<RayScene::Instance> to;
+        to.reserve(from.size());
+        for (const auto& [distance, r] : from) {
+            RayScene::Instance in;
+            in.mesh = r.mesh;
+            in.mask = r.material.opacity < 0.999f                               ? RayScene::GLASS
+                      : (r.material.flags & RenderMaterial::FLAG_ALPHA_TEST) ? RayScene::CUTOUT
+                                                                             : RayScene::SOLID;
+            in.frontOnly = (r.material.flags & RenderMaterial::FLAG_FRONT_ONLY) != 0;
+            rayTransformRows(r.transform, in.rows);
+            to.push_back(in);
+        }
+        return to;
+    };
+    if (staticRevision != impl->rayStillRevision) {
+        impl->rayStillRevision = staticRevision;
+        scene.setStill(placed(staticNearestFirst));
+    }
+    scene.setMovers(placed(moversNearestFirst));
+}
+
+void MetalRenderer::Impl::buildRayScene() {
+    rayScene.record([this] { return rayPass("ray scene"); }, frameIndex, static_cast<uint64_t>(frameCount),
+                    [this](MeshHandle handle, RayScene::Mesh& m) {
+                        const GPUMesh* mesh = meshes.get(handle);
+                        if (!mesh) return false;
+                        m = {mesh->vertexBuffer, mesh->indexBuffer, mesh->indexCount, MESH_VERTEX_BYTES};
+                        return true;
+                    });
+    static const bool log = std::getenv("RT_DUMP_STATS") != nullptr;
+    if (log && frameCount % 300 == 0) {
+        const RayScene::Stats& s = rayScene.stats;
+        NSLog(@"[rt] near scene: %u instances (%u left out), %u meshes, %u built this frame; %.0f of %.0f MB", s.instances,
+              s.leftOut, s.structures, s.built, s.bytes / 1048576.0, rayScene.budget() / 1048576.0);
+    }
+}
+
+// `averaged`: something gathers the frames (MetalFX), without which a pixel in four a frame would crawl. RT_LAMP_SHADOWS=0
+// is the A/B. By day no lamp shines, and nothing is built or traced for them.
+bool MetalRenderer::Impl::lampShadowsDue(bool averaged) const {
+    static const bool off = [] { const char* e = std::getenv("RT_LAMP_SHADOWS"); return e && std::strcmp(e, "0") == 0; }();
+    return raysOn && !off && averaged && lampsShadow && lampShadowCount > 0 && physicalOn && clusterUniforms.on != 0 &&
+           rayScene.ready();
+}
+
+void MetalRenderer::Impl::traceLampShadows() {
+    const NSUInteger w = (depthTexture.width + 1) / 2, h = (depthTexture.height + 1) / 2;
+    if (!lampShadowMask) {
+        MTLTextureDescriptor* t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG32Uint
+                                                                                    width:w
+                                                                                   height:h
+                                                                                mipmapped:NO];
+        t.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        t.storageMode = MTLStorageModePrivate;
+        lampShadowTraced = [device newTextureWithDescriptor:t];
+        lampShadowMask = [device newTextureWithDescriptor:t];
+    }
+    const LampShadowUniforms u = {rayNear, rayFade, lampShadowCount, lampShadowShare, static_cast<uint32_t>(frameCount) & 1023u};
+    id<MTLComputeCommandEncoder> enc = computePass("lamp shadows");
+    [enc setComputePipelineState:lampShadowPipeline];
+    [enc setBytes:&cameraUniforms length:sizeof(cameraUniforms) atIndex:0];
+    [enc setBytes:&u length:sizeof(u) atIndex:1];
+    [enc setBytes:&clusterUniforms length:sizeof(clusterUniforms) atIndex:2];
+    [enc setBuffer:clusterLightRing[lightRingIndex] offset:0 atIndex:3];
+    [enc setBuffer:clusterCells[frameIndex] offset:0 atIndex:4];
+    [enc setBuffer:clusterIndices[frameIndex] offset:0 atIndex:5];
+    rayScene.bind(enc, 6);
+    [enc setTexture:depthTexture atIndex:0];
+    [enc setTexture:viewNormalTexture atIndex:1];
+    [enc setTexture:lampShadowTraced atIndex:2];
+    const MTLSize group = MTLSizeMake(8, 8, 1);
+    const MTLSize groups = threadgroupsCovering(MTLSizeMake(w, h, 1), group);
+    [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
+    [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+    [enc setComputePipelineState:lampSmoothPipeline];
+    [enc setTexture:lampShadowMask atIndex:2];
+    [enc setTexture:lampShadowTraced atIndex:3];
+    [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
+    [enc endEncoding];
 }
 
 // --- The sun through glass (shaders/metal/shadows.metal) ---
@@ -4924,6 +5094,7 @@ static GPUClusterLight lampOf(const PointLight& p) {
     l.positionIntensity = simd_make_float4(toSimd3(p.position), p.intensity);
     l.colorOuter = simd_make_float4(toSimd3(p.color), 0.0f);
     l.typeRange = simd_make_float4(LightType_Point, p.range, 0.0f, 0.0f);
+    l.shadow.x = p.shadowSize;
     if (p.roomBox) {
         l.directionInner = simd_make_float4(p.boxCx, p.boxCz, p.boxUx, p.boxUz);
         l.colorOuter.w = p.boxFloorY;
@@ -4937,6 +5108,7 @@ static GPUClusterLight lampOf(const SpotLight& s) {
     l.directionInner = simd_make_float4(toSimd3(normalize(s.direction)), std::cos(s.innerConeAngle));
     l.colorOuter = simd_make_float4(toSimd3(s.color), std::cos(s.outerConeAngle));
     l.typeRange = simd_make_float4(LightType_Spot, s.range, 0.0f, 0.0f);
+    l.shadow.x = s.shadowSize;
     return l;
 }
 
@@ -5063,6 +5235,7 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
         lamps.push_back(lampOf(lighting.pointLights[i]));
     for (size_t i = 0; i < lighting.spotLights.size() && lamps.size() < lampCap; i++)
         lamps.push_back(lampOf(lighting.spotLights[i]));
+    impl->lampsShadow = std::any_of(lamps.begin(), lamps.end(), [](const GPUClusterLight& l) { return l.shadow.x > 0.0f; });
     for (size_t i = 0; i < lamps.size() && idx < MAX_LIGHTS; i++, idx++) {
         GPULight& g = lu.lights[idx];
         g = {};
@@ -6171,6 +6344,9 @@ void MetalRenderer::endFrame() {
                          impl->prepassTerrainPipeline && impl->litTerrainPipeline;
     const uint32_t opaqueInstances = impl->layOutOpaque(prepass, depthFirst && impl->foliageDepthPipeline);
 
+    const bool lampShadows = prepass && impl->lampShadowsDue(scaled || debugView != 0);
+    if (lampShadows) impl->buildRayScene();
+
     // --- Per-view render loop -------------------------------------------
     // XR surfaces render the entire view-dependent pipeline (scene color,
     // atmosphere, post, composite) once per eye, each pass reading the
@@ -6217,6 +6393,8 @@ void MetalRenderer::endFrame() {
         [impl->renderPass("prepass", none) endEncoding];
     }
     if (sceneOcclusion == impl->defaultWhiteTexture) impl->aoHistoryValid = false;
+    const bool lampsTraced = lampShadows && impl->rayScene.hasTop();
+    if (lampsTraced) impl->traceLampShadows();
     impl->currentPassDesc.depthAttachment.loadAction = prepass ? MTLLoadActionLoad : MTLLoadActionClear;
 
     // --- Main color pass ---
@@ -6292,6 +6470,7 @@ void MetalRenderer::endFrame() {
                                          atIndex:16];
         [impl->currentEncoder setFragmentTexture:(impl->cloudMapTexture ?: impl->defaultWhiteTexture) atIndex:17];
         [impl->currentEncoder setFragmentTexture:sceneOcclusion atIndex:18];
+        [impl->currentEncoder setFragmentTexture:(lampsTraced ? impl->lampShadowMask : impl->noLampShadows) atIndex:23];
         [impl->currentEncoder setFragmentBytes:&litEnv length:sizeof(litEnv) atIndex:8];
         [impl->currentEncoder setFragmentTexture:pre atIndex:8];
         [impl->currentEncoder setFragmentTexture:irr atIndex:9];

@@ -32,7 +32,7 @@ float distanceAttenuation(float dist, float range) {
 // --- The lamps that reach a point (clustered lights, ADR-0361) ---
 //
 // The rest of this file follows shaders/vulkan/lighting_common.glsl at ea0bca24 and globals.glsl's clusterCellAt. Not
-// here yet: the lamps' shadows (ADR-0667) and the world boxes round the camera (ADR-0640), which need ray tracing.
+// here yet: the world boxes round the camera (ADR-0640), which light what a ray hits.
 
 // Every lamp of the frame, and each froxel's list of those that reach it
 struct LampLists {
@@ -40,6 +40,7 @@ struct LampLists {
     device const GPUClusterLight* lights;
     device const uint* cells;     // where a froxel's list starts (low 24 bits) and how many it holds (high 8)
     device const uint* indices;
+    uint2 shadows = uint2(0xFFFFFFFFu);   // this pixel's of the lamps' shadow mask (lamp_shadow.metal): none traced
 };
 
 int clusterSliceOf(constant ClusterUniforms& c, float depth) {
@@ -136,6 +137,7 @@ float3 evaluateLighting(float3 worldPos, float3 normal, float3 viewDir,
 
     uint first, count;
     const bool listed = clusterCellAt(lamps, worldPos, first, count);
+    LampSlots slots;
     for (int i = 0; i < lightData.lightCount && i < RT_MAX_LIGHTS; i++) {
         device const GPULight& l = lightData.lights[i];
         if (l.type == LightType_Directional) {
@@ -148,8 +150,9 @@ float3 evaluateLighting(float3 worldPos, float3 normal, float3 viewDir,
         }
     }
     for (uint k = 0u; k < count; ++k) {
-        const GPUClusterLight lamp = lamps.lights[lamps.indices[first + k]];
-        light += shadeLamp(p, lamp);
+        const uint index = lamps.indices[first + k];
+        const GPUClusterLight lamp = lamps.lights[index];
+        light += shadeLamp(p, lamp) * slots.lampShadowLookup(lamps.shadows.x, lamps.shadows.y, index);
         if (bounceShare > 0.0) bounce += roomBounce(lamp, worldPos);
     }
     return light + bounce * (bounceShare * (1.0 - metallic) / M_PI_F) * albedo;

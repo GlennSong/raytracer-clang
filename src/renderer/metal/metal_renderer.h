@@ -79,6 +79,9 @@ public:
                         const RenderMaterial& material) override;
     void drawMeshInstancedMoving(MeshHandle handle, const std::vector<Mat4>& transforms,
                                  const std::vector<Mat4>& prevTransforms, const RenderMaterial& material) override;
+    bool supportsRayQuery() const override;
+    void setRayScene(const RayNear& staticNearestFirst, uint64_t staticRevision, const RayNear& moversNearestFirst, float memoryShare,
+                     const float rules[7]) override;
     void setReflectionProbes(const std::vector<ReflectionProbe>& probes) override;
     void setAtmosphere(const AtmosphereRenderParams& atmosphere) override;
     void drawTerrain(MeshHandle handle, const RenderMaterial& material,

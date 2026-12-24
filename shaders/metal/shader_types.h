@@ -205,6 +205,7 @@ struct GPUClusterLight {
     simd_float4 colorOuter;          // w a spot's outer cosine, or the room's floor
     simd_float4 typeRange;           // x the type (a room's height is in its fraction, roomLightType); y the range;
                                      // zw the room's half extents
+    simd_float4 shadow;              // x how big its glow is (m), which softens its shadow; 0: it casts none (ADR-0667)
 };
 
 // CLUSTERED LIGHTS (ADR-0361): the view cut into tiles by depth slices, and the lamps that reach each (cluster_bin.metal).
@@ -217,6 +218,14 @@ struct ClusterUniforms {
     float   slicesPerLog;     // slices / log(zFar / zNear)
     int32_t on;
     float   _clusterPad[2];
+};
+
+// THE LAMPS' SHADOWS (ADR-0667; lamp_shadow.metal)
+struct LampShadowUniforms {
+    float    near, fade;   // how far from the camera they reach, and over how much of that they fade out (m)
+    int32_t  lamps;        // a pixel traces to this many, at most
+    float    share;        // ...the first's light times this, at the least
+    uint32_t frame;
 };
 
 struct GPULight {

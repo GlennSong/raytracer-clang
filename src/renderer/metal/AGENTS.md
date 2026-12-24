@@ -158,6 +158,14 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 - **Glass** is what is left in the transparent list once water and sprites (`FLAG_ALPHA_FROM_MAP`) are set aside. It
   writes neither depth nor normal, so reflections and occlusion belong to what is behind the pane. Its settings and the
   viewer's box come from `../glass_look.h`, which Vulkan reads too.
+- **The near scene for rays** (`ray_scene.h`, `buildRayScene`; ADR-0376): one acceleration structure a mesh, built from
+  the mesh's own buffers a few a frame, and a top level that places them, built again when something moved. The engine
+  picks what is in it (`setRayScene`) once `supportsRayQuery` says the GPU traces in hardware. A kernel binds it with
+  `RayScene::bind`, culls back faces and masks by `RayScene::SOLID` and the rest. A new vertex layout must keep the
+  position first and `MESH_VERTEX_BYTES` true.
+- **The lamps' shadows** (`traceLampShadows`, `lamp_shadow.metal`; ADR-0667): a half-size mask between the prepass and
+  the lit pass, up to 4 lamps a texel by their place in the clustered list. Only the prepassed lit stages read it
+  (fragment texture 23); `noLampShadows`, one texel, stands in when nothing was traced. `view 21` shows it.
 - **The sun through glass** (`drawPanes`, `glassSunShadow`; ADR-0658): each cascade has a second layer, `sunGlass`, with
   the depth of the pane nearest the sun and what it lets through, both as a float's bits; fragment texture 22, bound in
   `bindRain` because every lit encoder calls it. Do not write what `pack_float_to_unorm4x8` gives to an integer target:
@@ -208,6 +216,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `crowd.metal` | Compute: `crowdPlace`, the people placed and posed. Then what their vertex stages share: `crowdVertex` (skinning), `crowdInstance` |
 | `shadows.metal` | `vertexShadow`(+`Instanced`, `Crowd`), `terrainVertexShadow`, `computeShadow` (cascade select + PCF + cross-fade) |
 | `lighting_env.metal` | `envIrradiance`, `envPrefilteredRadiance`, `boxProjectReflection`, `sampleReflectionProbes` |
+| `lamp_slots.metal`, `lamp_slots_close.metal` | Open and close `struct LampSlots` round Vulkan's `lamp_shadows.glsl`: what the lamps' shadow mask holds |
+| `lamp_shadow.metal` | Compute, by rays: `lampShadows`, then `lampShadowSmooth`. After `post_common` (`ssrViewPos`) |
 | `lighting_brdf.metal` | `distributionGGX`, `visibilitySmithGGX`, `distanceAttenuation`; the lamps that reach a point: `LampLists`, `clusterCellAt`, `shadeLamp`, `roomLightInside`, `roomBounce`; `evaluateLighting` (Cook-Torrance) |
 | `cluster_bin.metal` | Compute: `clusterBin`, which lamps reach which froxel of the view. After `lighting_brdf` (`clusterSliceOf`) |
 | `ui.metal` | `vertexUi`/`fragmentUi`: the game's own UI, quads over the finished picture |

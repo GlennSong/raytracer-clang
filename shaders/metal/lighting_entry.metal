@@ -313,13 +313,22 @@ vertex FragmentData vertexCrowd(
     sampler shadowSampler [[sampler(0)]],                 \
     sampler envSampler [[sampler(1)]],                    \
     sampler texSampler [[sampler(2)]]
-#define LIT_ARGUMENTS                                                                                            \
-    draw, camera, lightData, LampLists{&clusters, lamps, lampCells, lampIndices},                                \
+// (what a lit stage reads over the depth prepass alone: the lamps' shadows there, a block of 2x2 pixels a texel)
+#define PREPASSED_BINDINGS LIT_BINDINGS, texture2d<uint> lampShadowMask [[texture(23)]]
+#define LIT_ARGUMENTS LIT_ARGUMENTS_WITH(uint2(0xFFFFFFFFu))
+#define PREPASSED_ARGUMENTS LIT_ARGUMENTS_WITH(lampShadowsAt(lampShadowMask, in.position.xy))
+#define LIT_ARGUMENTS_WITH(shadows)                                                                                     \
+    draw, camera, lightData, LampLists{&clusters, lamps, lampCells, lampIndices, shadows},                       \
     Rain{rainState, rainMap, shadowSampler, sampler2D{rainLight}, lightData,                                     \
          LampLists{&clusters, lamps, lampCells, lampIndices}}, shadowData, probeParams,                          \
     probes, env, ground, groundNormalMap, groundCoverMap, groundMacroMap, groundHorizonMap,                      \
     shadowMap, glassMap, cubemapArray, brdfLUT, albedoMap, metalRoughMap, normalMap, aoMap, emissiveMap,   \
     prefilteredEnv, irradianceEnv, airLight, airThrough, cloudMap, occlusionMap, shadowSampler, envSampler, texSampler
+
+// (where none were traced the mask is a single texel that says so)
+uint2 lampShadowsAt(texture2d<uint> mask, float2 pixel) {
+    return mask.read(min(uint2(pixel) >> 1u, uint2(mask.get_width(), mask.get_height()) - 1u)).xy;
+}
 
 // Wireframe lines bypass shading and draw the flat override colour.
 GBufferOut wireLine(constant CameraUniforms& camera) {
@@ -370,12 +379,12 @@ fragment GBufferOut fragmentMainInstanced(FragmentData in [[stage_in]], LIT_BIND
 // kept by the same cuts.
 [[early_fragment_tests]]
 fragment GBufferOut fragmentMainPrepassed(VertexOut in [[stage_in]], constant MaterialUniforms& material [[buffer(3)]],
-                                          LIT_BINDINGS) {
-    return shadeSurface(geometryOf(in), materialOf(in, material), LIT_ARGUMENTS);
+                                          PREPASSED_BINDINGS) {
+    return shadeSurface(geometryOf(in), materialOf(in, material), PREPASSED_ARGUMENTS);
 }
 
 [[early_fragment_tests]]
-fragment GBufferOut fragmentMainInstancedPrepassed(FragmentData in [[stage_in]], LIT_BINDINGS) {
+fragment GBufferOut fragmentMainInstancedPrepassed(FragmentData in [[stage_in]], PREPASSED_BINDINGS) {
     if (camera.wireColor.w > 0.5) return wireLine(camera);
-    return shadeSurface(geometryOf(in), materialOf(in), LIT_ARGUMENTS);
+    return shadeSurface(geometryOf(in), materialOf(in), PREPASSED_ARGUMENTS);
 }

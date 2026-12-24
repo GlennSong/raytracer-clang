@@ -538,6 +538,20 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     const float3 diffuseVisibility = occlusionMultiBounce(occlusion, albedo);
     envSpecular *= specularOcclusion(NdotV, occlusion, rough);
 
+    // The lamps' shadows debug view (ADR-0667): the share of the lamps' light that gets past their rays, grey; dark blue
+    // where no lamp reaches.
+    if (shadowData.debugShadow == 21) {
+        LampLists open = lamps;
+        open.shadows = uint2(0xFFFFFFFFu);
+        const float3 luma = float3(0.2126, 0.7152, 0.0722);
+        const float got = dot(evaluateLighting(geom.worldPosition, normal, viewDir, albedo, mtl, rough, f0, lightData, lamps, float3(0.0), 0.0), luma);
+        const float all = dot(evaluateLighting(geom.worldPosition, normal, viewDir, albedo, mtl, rough, f0, lightData, open, float3(0.0), 0.0), luma);
+        GBufferOut dbg;
+        dbg.color = all > 1e-6 ? float4(float3(got / all), 1.0) : float4(0.0, 0.0, 0.15, 1.0);
+        dbg.viewNormal = float4(0.5, 0.5, 1.0, 1.0);
+        return dbg;
+    }
+
     float3 directLight = evaluateLighting(geom.worldPosition, normal, viewDir,
                                            albedo, mtl, rough,
                                            f0, lightData, lamps, directShadow,

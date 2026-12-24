@@ -120,8 +120,9 @@ Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's save
    window's picture from a smaller one. A Mac without it draws at full size with no smoothing. Still to measure: what
    all this does to the 14 ms.
 5. **Compute.** ~~Clustered lights~~ (2026-12-24: 4,096, as on Vulkan), ~~GPU crowd~~ (2026-12-24), ~~occlusion culling~~ (2026-12-23), ~~rain map~~ (2026-12-24).
-6. **Ray tracing.** Metal's acceleration structures, then reflections, lamp shadows, light and room probes. Must be
-   optional: M1 and M2 have no ray-tracing hardware.
+6. **Ray tracing (begun 2026-12-24).** ~~Metal's acceleration structures, lamp shadows~~; then reflections, light and
+   room probes, the real room in the nearest panes. Optional: M1 and M2 have no ray-tracing hardware, so rays are on
+   from an M3 up.
 7. **The rest.** ~~Rain, underwater~~ (2026-12-24), ~~game UI layer, `mem?`~~ (2026-12-24).
 
 The game UI layer (map tool, in-game text, watch) is small and can go earlier if the Mac is used for play.
