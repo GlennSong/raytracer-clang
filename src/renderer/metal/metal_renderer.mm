@@ -4144,7 +4144,8 @@ void MetalRenderer::Impl::traceLampShadows(bool keepHistory) {
         lampShadowKeptAt = 0;
     }
     const uint64_t now = static_cast<uint64_t>(frameCount);
-    const bool past = keepHistory && lastCameraValid && lampShadowKeptAt != 0 && lampShadowKeptAt + 1 == now;
+    static const bool average = !cloud_params_detail::envOff("RT_LAMP_SHADOW_HISTORY");   // (=0: each frame by itself, the A/B)
+    const bool past = average && keepHistory && lastCameraValid && lampShadowKeptAt != 0 && lampShadowKeptAt + 1 == now;
     const LampShadowUniforms u = {rayNear, rayFade, lampShadowCount, lampShadowShare, static_cast<uint32_t>(frameCount) & 1023u,
                                   past ? 0.9f : 0.0f, lastCamera.viewProjectionNoJitter, lastCamera.cameraPosition};
     id<MTLComputeCommandEncoder> enc = computePass("lamp shadows");

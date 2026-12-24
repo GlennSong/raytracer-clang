@@ -192,7 +192,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   the lit pass, up to 4 lamps a texel by their place in the clustered list. Only the prepassed lit stages read it
   (fragment texture 23); `noLampShadows`, one texel, stands in when nothing was traced. `view 21` shows it.
   `lampShadowSmooth` keeps each lamp's share for the next frame (`lampShadowKept`), by a name made from where the lamp
-  stands: its place in the list changes as the camera moves.
+  stands: its place in the list changes as the camera moves. The old share is held close to the average round the point,
+  not to its range: in a soft edge that range is 0 to 1, and a moving bus left ragged edges.
 - **The sun through glass** (`drawPanes`, `glassSunShadow`; ADR-0658): each cascade has a second layer, `sunGlass`, with
   the depth of the pane nearest the sun and what it lets through, both as a float's bits; fragment texture 22, bound in
   `bindRain` because every lit encoder calls it. Do not write what `pack_float_to_unorm4x8` gives to an integer target:

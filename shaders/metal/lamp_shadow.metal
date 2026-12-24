@@ -118,7 +118,7 @@ static uint lampName(GPUClusterLight L) {
 }
 
 // THE MASK MADE SMOOTH: each lamp's visibility at a block, averaged over the 5 x 5 blocks round it that lie on the same
-// surface and traced the same lamp, then blended with what this point had last frame. That is held to the range of what
+// surface and traced the same lamp, then blended with what this point had last frame. That is held close to what
 // those blocks found, so a shadow that has moved on leaves nothing behind in the open. Kept a block: the four lamps'
 // names, how far the point was from the eye (a float's bits), and the four shares in 8 bits each.
 kernel void lampShadowSmooth(
@@ -150,7 +150,7 @@ kernel void lampShadowSmooth(
     const float thick = 0.01 + 0.004 * length(P);   // how far off the surface's plane still counts as on it (m)
     const uint slots[4] = {own.x & 0xFFFFu, own.x >> 16u, own.y & 0xFFFFu, own.y >> 16u};
     float sum[4] = {0.0, 0.0, 0.0, 0.0}, weight[4] = {0.0, 0.0, 0.0, 0.0};
-    float lowest[4] = {1.0, 1.0, 1.0, 1.0}, highest[4] = {0.0, 0.0, 0.0, 0.0};
+    float squares[4] = {0.0, 0.0, 0.0, 0.0};
     for (int y = -2; y <= 2; ++y) {
         for (int x = -2; x <= 2; ++x) {
             const int2 at = int2(block) + int2(x, y);
@@ -171,8 +171,7 @@ kernel void lampShadowSmooth(
                     const float seen = slotRules.lampSlotVisibility(near[k]);
                     sum[j] += w * seen;
                     weight[j] += w;
-                    lowest[j] = min(lowest[j], seen);
-                    highest[j] = max(highest[j], seen);
+                    squares[j] += w * seen * seen;
                     break;
                 }
             }
@@ -200,7 +199,10 @@ kernel void lampShadowSmooth(
         for (int k = 0; k < 4 && past.z != 0u; ++k) {
             if (names[k] != name[j]) continue;
             const float then = float((past.w >> (8u * uint(k))) & 255u) / 255.0;
-            seen = mix(seen, clamp(then, min(lowest[j], highest[j]), highest[j]), u.history);
+            // (in a soft edge the rays round here say both 0 and 1, so their range would let anything through: a
+            // moving bus left ragged edges. Their average can be off by a part of their spread, and no more is let by.)
+            const float spread = weight[j] > 0.0 ? sqrt(max(squares[j] / weight[j] - seen * seen, 0.0)) : 0.0;
+            seen = mix(seen, clamp(then, seen - 0.4 * spread, seen + 0.4 * spread), u.history);
             break;
         }
         made[j] = slotRules.lampSlotPack(slots[j] & 4095u, seen, dither);
