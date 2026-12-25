@@ -12,8 +12,10 @@
 //
 // A LOOK, NOT A CLAIM (sitting 6, two-drivers-meeting-design.md section 10: "is there room beyond for me" is the
 // driver's own judgement). A driver asks (in the plan step) and is answered (in the settle step) from where the cars
-// ARE: the cars on the stretch and those whose fronts are on a connector into it. Nobody's grant counts against another
-// driver's room, and there is no queue of earlier askers: two drivers from different approaches can both see the same
+// ARE: the cars on the stretch, those whose fronts are on a connector into it, and those AHEAD OF IT IN ITS OWN LANE that
+// are going there (ADR-0792: they get there first, and the driver sees them; left out, two cars nose to tail were each
+// let in to one car's worth of room). No other driver's grant counts against its room, and there is no queue of earlier
+// askers: two drivers from different approaches can both see the same
 // one car's worth of room and both go -- the one that gives way at the crossing (conflict.h) is the one that waits, and a
 // car that then has to stop in the box is counted (the box-stops row), never prevented by an arbiter. A car not seeing
 // room stops at the line, through the rule set (the fact `no_room_beyond` and the place `room_line`: StopFor::NoRoom),
@@ -378,11 +380,15 @@ private:
     // The car ahead of the claimant in its lane, short of the plan's line, that holds no grant there (none: nobody).
     CarId aheadWithoutRoom(const RoomWorld& world, const std::vector<RoomSeat>& seats, const RoomSeat& seat,
                            const JunctionPlan& plan);
+    // Into `ahead_`, sorted by (lane, car): the grants of the cars ahead of the claimant in its own lane, short of the
+    // plan's line (ADR-0792).
+    void grantsAheadInLane(const RoomWorld& world, const std::vector<RoomSeat>& seats, const RoomSeat& seat,
+                           const JunctionPlan& plan);
     void addGrant(const RoomGrant& g);
 
     RoomCounts counts_;
     std::vector<RoomGrant> grants_;
-    const std::vector<RoomGrant> noGrants_;   // (a driver judges room from where cars are, never from others' grants)
+    std::vector<RoomGrant> ahead_;   // grantsAheadInLane: what the asker sees being taken in front of it
     std::vector<Claim> claims_;
     std::vector<Seg> segs_;
     std::vector<Stretch> stretches_;

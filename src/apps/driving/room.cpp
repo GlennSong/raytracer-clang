@@ -835,6 +835,35 @@ CarId RoomLedger::aheadWithoutRoom(const RoomWorld& world, const std::vector<Roo
     return n.car;
 }
 
+void RoomLedger::grantsAheadInLane(const RoomWorld& world, const std::vector<RoomSeat>& seats, const RoomSeat& seat,
+                                   const JunctionPlan& plan) {
+    ahead_.clear();
+    const Car& c = *seat.car;
+    const std::vector<engine::PathId>& way = seat.way->paths;
+    if (way.empty() || way[0] != c.path) return;
+    for (std::size_t i = 0; i < way.size() && way[i] != plan.connector; ++i)
+        for (const PathEntry& e : world.lists.on(way[i])) {
+            if (e.car == c.id || e.why != OnPath::Front || (i == 0 && !(e.front > c.along))) continue;
+            const std::vector<RoomSeat>::const_iterator s = std::lower_bound(
+                seats.begin(), seats.end(), e.car, [](const RoomSeat& x, CarId want) { return x.car->id < want; });
+            if (s == seats.end() || s->car->id != e.car) continue;   // nobody drives it: it is going nowhere
+            for (std::size_t k = 0; k < s->plans->count && k < kMaxJunctionPlans; ++k) {
+                const RoomClaim& r = s->plans->plans[k].room;
+                if (r.state != RoomState::Granted) continue;
+                RoomGrant g;
+                g.lane = r.lane;
+                g.car = e.car.index;
+                g.laneAt = r.laneAt;
+                g.odometer = s->car->odometer;
+                g.need = r.need;
+                ahead_.push_back(g);
+            }
+        }
+    std::sort(ahead_.begin(), ahead_.end(), [](const RoomGrant& a, const RoomGrant& b) {
+        return std::make_tuple(a.lane.index, a.car) < std::make_tuple(b.lane.index, b.car);
+    });
+}
+
 RoomAnswer RoomLedger::measure(const RoomWorld& world, const RoomSeat& seat, std::size_t k,
                                const std::vector<RoomGrant>& grants) {
     RoomAnswer ans;
@@ -1115,7 +1144,9 @@ void RoomLedger::settle(const RoomWorld& world, std::vector<RoomSeat>& seats) {
             a.by = ahead;
             a.need = r.need;
         } else {
-            a = measure(world, seat, cl.plan, noGrants_);   // (what the driver sees: where cars are, nobody's grant)
+            // (what the driver sees: where cars are, and the cars ahead of it in its own lane going into the same room)
+            grantsAheadInLane(world, seats, seat, p);
+            a = measure(world, seat, cl.plan, ahead_);
             if (a.granted && r.toWaitInside && a.junctions > 1) {
                 a.granted = false;
                 a.refusal = RoomRefusal::NoStopToWait;
@@ -1139,7 +1170,8 @@ void RoomLedger::settle(const RoomWorld& world, std::vector<RoomSeat>& seats) {
         // A RING OF WAITS BROKEN HERE (ADR-0705): granted, through its own junction only, into the lane measured.
         if (!a.granted && r.forced) {
             if (a.junctions == 0) {
-                const RoomAnswer m = measure(world, seat, cl.plan, noGrants_);
+                grantsAheadInLane(world, seats, seat, p);
+                const RoomAnswer m = measure(world, seat, cl.plan, ahead_);
                 if (m.junctions > 0) a = m;
             }
             if (a.junctions > 0) {

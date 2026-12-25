@@ -2745,6 +2745,53 @@ TEST_CASE(room_34_the_back_of_a_moving_queue_is_where_it_would_come_to_rest) {
     }
 }
 
+TEST_CASE(room_37_the_car_in_front_in_my_lane_going_there_takes_its_room) {
+    // ADR-0792. Two cars in one lane, room beyond for one, the first let in but still short of the line when the second
+    // asks. Going to the same lane, the first gets there first: the second is refused, behind it. Left out, both were let
+    // in and the second stood in the box (the lab: 8.5 car-seconds). Turning off elsewhere, it takes nothing.
+    for (const Heading firstGoes : {kEast, kNorth}) {
+        Sim s(driving_test::gridRoads(3, 3), kUncontrolled, kStep, false, true);
+        CHECK(s.ok);
+        const engine::PathId beyond = s.t.laneLeaving(1, 1, kEast, 0);
+        park(s, 100, beyond, 14.0);
+        approach(s, 0, 1, 1, kEast, 60, firstGoes);
+        approach(s, 1, 1, 1, kEast, 70, kEast);
+        const auto letIn = [&]() {
+            const JunctionPlans* a = s.d.junctionPlans(CarId(0));
+            const JunctionPlans* b = s.d.junctionPlans(CarId(1));
+            return a && b && a->count > 0 && b->count > 0 && a->plans[0].room.state == RoomState::Granted;
+        };
+        for (int i = 0; i < 1200 && !letIn(); ++i) s.step();
+        CHECK(letIn());
+        if (!letIn()) continue;
+        std::vector<Car> cars{*s.d.car(CarId(0)), *s.d.car(CarId(1))};
+        std::vector<JunctionPlans> plans{*s.d.junctionPlans(CarId(0)), *s.d.junctionPlans(CarId(1))};
+        CHECK(cars[0].path == cars[1].path && plans[0].plans[0].startOdometer > cars[0].odometer);   // short of the line
+        std::vector<RoomSeat> seats(2);
+        for (uint32_t i = 0; i < 2; ++i) {
+            const Trip* trip = s.d.trip(s.d.tripOf(CarId(i)));
+            seats[i].car = &cars[i];
+            seats[i].plans = &plans[i];
+            seats[i].way = &trip->way;
+            seats[i].holds = &trip->holds;
+            seats[i].cls = &s.d.vehicleClasses().at(0);
+        }
+        askForRoom(plans[1], 0, false, s.d.tickCount());
+        const RoomRoads layout = studyRoomRoads(s.t.model.laneLevel, s.d.roomNumbers().clearOfCrosswalk);
+        const RoomWorld world{s.t.model.laneLevel,  s.d.rightOfWay(), s.d.ruleSet(),    s.d.roadRules(), s.d.vehicleClasses(),
+                              s.d.cars(), s.d.pathLists(),  layout,           s.d.roomNumbers(), s.d.resolver(),
+                              false,      2.0,              s.d.tickCount(),  s.d.clockSeconds()};
+        RoomLedger ledger;
+        ledger.settle(world, seats);
+        const RoomClaim& second = plans[1].plans[0].room;
+        std::printf("    the first goes %s: the second is %s (it needs %.1f m, there were %.1f m)\n",
+                    firstGoes == kEast ? "there too" : "elsewhere", roomStateWords(second.state), second.need, second.had);
+        CHECK(plans[0].plans[0].room.state == RoomState::Granted);
+        CHECK(second.state == (firstGoes == kEast ? RoomState::Refused : RoomState::Granted));
+        if (firstGoes == kEast) CHECK(second.refusal == RoomRefusal::NoRoom && second.by == CarId(0));
+    }
+}
+
 // ---- Issue #284 (continued): the hard gap, claims through close junctions, congested traffic --------------------------
 
 TEST_CASE(give_way_284_a_the_hard_gap_is_never_below_the_cars_own_stopping_time) {

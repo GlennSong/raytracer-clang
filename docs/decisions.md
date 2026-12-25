@@ -34198,3 +34198,25 @@ this is a deliberate exception to keeping one system for one job. WebGPU's shade
 - The look must match; the method need not. The Vulkan GLSL is the reference for the look.
 - A ported Metal shader names the GLSL file and commit it follows, so what has changed since can be listed.
 - `docs/renderer-parity.md` stays the ledger; a new Vulkan feature does not wait for Metal.
+
+## ADR-0792 — A driver counts the car in front of it when it looks for room beyond a junction
+
+**Why.** A driver enters a junction only if it sees room to stop clear of it on the far side (`src/apps/driving/room.h`).
+It counted the cars already on that stretch and those inside the junction heading into it, but not the car just in front
+in its own lane that was let in and had not reached the line yet. So two cars nose to tail were each let in to the same
+one car's worth of room, and the second came to rest in the junction. The traffic lab showed it once the redrawn sedan
+(ADR-0762), 8 cm longer between its axles, shifted who met whom: at junction 127 a gap of 10.6 m was given to car 232
+(6.4 m) and to car 97 behind it (6.7 m), and car 97 stood in the junction for the last 8.5 s of the run. The rule had
+the gap before; the old sedan's traffic did not happen to meet it.
+
+**Decision.** The cars ahead of the asker in its own lane, short of the line and let in to the same lane, take their room
+first (`RoomLedger::grantsAheadInLane`). This is still the driver's own look, as sitting 6 decided: it sees the car in
+front and where it is signalling to go. A car from another approach still does not count, and one in front that turns off
+elsewhere takes nothing.
+
+**Measured** (traffic lab, 300 cars, five minutes). At rest in a junction for no allowed reason: 8.5 car-seconds before, 0
+after, and 0 too with the old sedan's axles and with a sedan 1 cm longer between them. Time lost a trip: 80.1 s before,
+80.2 s after.
+
+**Still failing in that test, as before the sedan:** the small "jump" car-ticks and how fast queues empty (#372), and its
+pinned state hash.

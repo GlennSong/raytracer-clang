@@ -585,19 +585,19 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
         CHECK(homeMarkers == 315u);
         CHECK(mostOnRoad == 71);
         CHECK(mostOnRoadAt == 26);   // (27 -> 15, ADR-0760: the lane drops' joins)
-        CHECK(b.counts().tripsBegun == 48u);   // (41 -> 37, ADR-0760)
-        CHECK(b.counts().parkedReports == 42u);   // (35 -> 32, ADR-0760)
+        CHECK(b.counts().tripsBegun == 52u);   // (41 -> 37, ADR-0760; 48 -> 52, ADR-0792)
+        CHECK(b.counts().parkedReports == 47u);   // (35 -> 32, ADR-0760; 42 -> 47, ADR-0792)
         CHECK(b.counts().walksBlocked == 0u);
         CHECK(b.counts().otherPlaces == 0u);
-        CHECK(b.machine()->counts().arrivals == 616u);
+        CHECK(b.machine()->counts().arrivals == 622u);   // (616 -> 622, ADR-0792)
         // THE DAY (ADR-0491): nobody arrives at a place that is shut; every worker reaching their job does so inside their
         // shift; 436 trips begun, 392 arrived, 218 at work. Nowhere to go twice (one person's job has no street beside
         // it: their day tries again each quarter hour), no way 0.
         CHECK(b.counts().dayArrivedShut == 0u);
         CHECK(b.counts().dayToWorkOffShift == 0u);
-        CHECK(b.counts().daySetOut == 756u);   // (694 -> 681, ADR-0760)
-        CHECK(b.counts().dayArrivals == 616u);
-        CHECK(b.counts().dayToWork == 170u);   // (154 -> 155, ADR-0760)
+        CHECK(b.counts().daySetOut == 748u);   // (694 -> 681, ADR-0760; 756 -> 748, ADR-0792)
+        CHECK(b.counts().dayArrivals == 622u);
+        CHECK(b.counts().dayToWork == 171u);   // (154 -> 155, ADR-0760; 170 -> 171, ADR-0792)
         CHECK(b.counts().dayNowhere == 0u);
         CHECK(b.counts().dayNoWay == 0u);
         CHECK(b.machine()->counts().noPlans == 0u);
@@ -711,7 +711,9 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
         // 0x9ca264bfed921239 -> 0x12fa09e6398ff906 (ADR-0760: every lane drop has its join record, so cars at a drop
         // take turns; the counts above moved with who reached where)
         // 0x12fa09e6398ff906 -> 0xdb85afe8374a485b (ADR-0768..0780: the homes, the trees and the lawns; the counts above)
-        CHECK(hash == 0xdb85afe8374a485bull);
+        // 0xdb85afe8374a485b -> 0x4c444d586e3c87a1 (ADR-0792: a driver counts the car in front when it looks for room
+        // beyond a junction; the counts above)
+        CHECK(hash == 0x4c444d586e3c87a1ull);
         // THE BUSES (ADR-0483, ADR-0484): 13 on the 3 lines (the service file's headway over each round trip at the
         // measured traffic factor), calling at 154 stops in the 30 minutes
         CHECK(sim.drivingHost().counts().buses == 4u);   // (13 -> 4, ADR-0751: ci_town's 3 lines)
@@ -746,8 +748,9 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
             // (ADR-0751, ci_town: residents ride -- waits 20, boardings 10, got off 8; the residents' waits 20, rides 8)
             // (ADR-0760, the lane drops' joins: waits 14, boardings 13, got off 10; the residents' waits 14, rides 10)
             // (ADR-0768..0780: waits 20, boardings 16, got off 8; the residents' waits 20, rides 8)
-            CHECK(rc.waits == 20u && rc.boardings == 16u && rc.alightings == 8u && rc.leftFull == 0u);
-            CHECK(b.counts().busWaits == 20u && b.counts().busRides == 8u);
+            // (ADR-0792: waits 19, boardings 14, got off 8; the residents' waits 19, rides 8)
+            CHECK(rc.waits == 19u && rc.boardings == 14u && rc.alightings == 8u && rc.leftFull == 0u);
+            CHECK(b.counts().busWaits == 19u && b.counts().busRides == 8u);
             // (the check that some of the sim's own walkers rode too went with them, ADR-0499: every rider is the brain's)
         }
     }
@@ -943,7 +946,8 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
         // its route as its own class rather than the first household car's; every count above the same)
         // 0xbf7f65d04dd579cf -> 0x2963a8b721666747 (ADR-0760: the lane drops' joins)
         // 0x2963a8b721666747 -> 0xe5889b808c31eb2c (ADR-0768..0780)
-        CHECK(hash == 0xe5889b808c31eb2cull);
+        // 0xe5889b808c31eb2c -> 0xbd4127e800e1a235 (ADR-0792; every count above the same)
+        CHECK(hash == 0xbd4127e800e1a235ull);
     }
 }
 
