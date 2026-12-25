@@ -1668,6 +1668,21 @@ TEST_CASE(lots_that_do_not_build_get_a_use) {
                 Real nearest = 1e30;
                 for (const ModelWalkway& w : lb.walkways) nearest = std::min(nearest, nearestOnPolyline(aisle, w.line).dist);
                 CHECK(nearest < 1.0);
+                // ITS ASPHALT KNOWS IT (ADR-0795): in the middle of a stall the mesh UV says half a stall in from the aisle,
+                // half way between two lines -- the surface draws the lines and the oil from that
+                bool found = false;
+                for (std::size_t t = 0; t + 2 < lb.padMesh.indices.size() && !found; t += 3) {
+                    const Vertex &va = lb.padMesh.vertices[lb.padMesh.indices[t]], &vb = lb.padMesh.vertices[lb.padMesh.indices[t + 1]], &vc = lb.padMesh.vertices[lb.padMesh.indices[t + 2]];
+                    const Vec2 pa(va.position.x, va.position.z), pb(vb.position.x, vb.position.z), pc(vc.position.x, vc.position.z);
+                    const Real det = cross(pb - pa, pc - pa); if (std::fabs(det) < 1e-9) continue;
+                    const Real wb = cross(ar.center - pa, pc - pa) / det, wc = cross(pb - pa, ar.center - pa) / det;
+                    if (wb < -1e-6 || wc < -1e-6 || wb + wc > 1 + 1e-6) continue;
+                    found = true;
+                    const double u = va.u + wb * (vb.u - va.u) + wc * (vc.u - va.u), v = va.v + wb * (vb.v - va.v) + wc * (vc.v - va.v);
+                    CHECK_APPROX(std::fabs(u), kCarParkAisle * 0.5 + kCarParkStallL * 0.5, 0.01);
+                    CHECK_APPROX(v / kCarParkStallW - std::floor(v / kCarParkStallW), 0.5, 0.01);
+                }
+                CHECK(found);
             }
         }
         std::printf("    [open lots] downtown, seed %u: %d car parks (%d stalls), %d pocket parks, %d gardens\n", seed,

@@ -142,6 +142,14 @@ void slab(RenderMesh& top, RenderMesh& side, const std::vector<DeckVertex>& vert
             if (coverTopA - gA < 0.03 && coverTopB - gB < 0.03) continue;
             botA = std::max(botA, std::min(coverTopA, gA) - 0.05);
             botB = std::max(botB, std::min(coverTopB, gB) - 0.05);
+            // ...and between its ends: where a bridge meets its bank the ground falls away faster than the straight line
+            // from end to end, and a wedge under that line stood open. Then the side goes the slab's full depth.
+            constexpr double kGroundLook = 1.0, kWedge = 0.02;   // metres between looks at the ground; an opening this high counts
+            const int looks = static_cast<int>(d.length() / kGroundLook);
+            for (int k = 1; k <= looks; ++k) {
+                const double t = static_cast<double>(k) / (looks + 1), bottom = botA + (botB - botA) * t, slabs = topA - thick + (topB - topA) * t;
+                if (bottom > slabs + kWedge && bottom > (*groundAt)(a.xy + d * t + out * 0.3) + kWedge) { botA = topA - thick; botB = topB - thick; break; }
+            }
         }
         sides.push_back({e.first, e.second, coverTopA, coverTopB, botA, botB});
     }
@@ -388,6 +396,15 @@ bool footwayLane(const Result& r, int li) {
     if (li < 0 || li >= static_cast<int>(r.lanes.lanes.size())) return false;
     const Lane& l = r.lanes.lanes[static_cast<size_t>(li)];
     return !l.isConnector() && l.road() >= 0 && footwayClass(r.graph, r.graph.edges[static_cast<size_t>(l.road())].cls);
+}
+
+// A freeway's lane or a ramp's: no kerb, no crossing, barriers where the outline is a drop.
+static bool freewayLane(const Result& r, int li) {
+    if (li < 0 || li >= static_cast<int>(r.lanes.lanes.size())) return false;
+    const Lane& l = r.lanes.lanes[static_cast<size_t>(li)];
+    if (l.isConnector() || l.road() < 0) return false;
+    const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.road())];
+    return e.isRamp() || r.graph.cls(e).limitedAccess;
 }
 
 // A STATION STAIR (Glenn, 2026-10-11: "make it accessible"): where a footway crosses a track over its platforms
@@ -921,7 +938,7 @@ std::vector<RailTrack> railTracks(const Result& r) {
 
 std::vector<NamedMesh> buildMeshes(const Result& r, RoadPaint* paint) {
     const RoadLabGraph& g = r.graph; const LaneSet& L = r.lanes; const DeckHeight& H = *r.heights;
-    RenderMesh asphalt, concrete, sidewalk, shoulder, median, paintW, paintY, terrain, guardrail, ballast, sleepers, rails, platform;
+    RenderMesh asphalt, freeway, concrete, sidewalk, shoulder, median, paintW, paintY, terrain, guardrail, ballast, sleepers, rails, platform;
     RenderMesh canopy, stationSteel, stationLamp;
     // The ground under a deck, for the underside rule (slab): the conformed grid AS DRAWN (its two triangles a
     // cell, not the bilinear patch), or 0 on a flat level. Bilinear stood a metre and more above the drawn ground
@@ -962,11 +979,9 @@ std::vector<NamedMesh> buildMeshes(const Result& r, RoadPaint* paint) {
     // What is DRAWN, not the footprints: a lane's footprint or a layer's polygon covers ground where no triangle
     // stands (a layer triangle dropped for joining two levels, a deck split from its shoulder at an interchange), and a
     // side "hidden" by a surface that is not there left the slab open -- the island's see-through audit, 2026-10-14.
-    const std::vector<int> layerRoadsOf[3] = {layerRoads(g, false), layerRoads(g, false), layerRoads(g, true)};
-    const PolySet* layerSet[3] = {&r.pavement.sidewalk, &r.pavement.shoulder, &r.pavement.median};
     const double layerLift[3] = {kSidewalkLift, 0.0, 0.10}, layerThick[3] = {kSidewalkThick, kShoulderThick, kMedianThick};
-    std::vector<FlatMesh> layerMesh[3];
-    for (int k = 0; k < 3; ++k) if (!layerRoadsOf[k].empty()) { const std::vector<double> band = layerBands(g, static_cast<LayerKind>(k)); layerMesh[k] = layerMeshes(g, H, *layerSet[k], layerRoadsOf[k], nullptr, &band); }
+    std::vector<FlatMesh> layerMesh[3]; std::vector<int> layerStorey[3];   // (and the storey each piece is of)
+    for (int k = 0; k < 3; ++k) layerMesh[k] = layerMeshes(g, H, r.pavement, static_cast<LayerKind>(k), nullptr, &layerStorey[k]);
     struct Drawn { Vec2 a, b, c; double za, zb, zc, thick; bool road; };
     std::vector<Drawn> drawn;
     auto addDrawn = [&](const std::vector<DeckVertex>& v, const std::vector<std::array<int, 3>>& tris, double lift, double thick, bool road) {
@@ -1030,15 +1045,43 @@ std::vector<NamedMesh> buildMeshes(const Result& r, RoadPaint* paint) {
         bool track = !s.triOwner.empty(), foot = !s.triOwner.empty();
         for (int o : s.triOwner) if (!trackLane(r, o)) { track = false; break; }
         for (int o : s.triOwner) if (!footwayLane(r, o)) { foot = false; break; }   // ...and one all of footway is paved like a sidewalk
-        slab(track ? ballast : foot ? sidewalk : asphalt, concrete, s.verts, s.tris, s.boundary, s.thick, 0.0, track ? kBallast : foot ? kSidewalk : kAsphalt, kConcrete, &uv, &seamFn, &groundUnder, &hiddenFn);
+        if (track || foot) { slab(track ? ballast : sidewalk, concrete, s.verts, s.tris, s.boundary, s.thick, 0.0, track ? kBallast : kSidewalk, kConcrete, &uv, &seamFn, &groundUnder, &hiddenFn); continue; }
+        // A FREEWAY'S ASPHALT IS ITS OWN PART (ADR-0795): it wears lane by lane, a street from its kerbs. One deck can hold
+        // both, where a ramp lands on a street, so each triangle goes by the lane that owns it.
+        std::vector<std::array<int, 3>> tris[2]; std::vector<std::array<float, 6>> uvs[2];
+        for (size_t ti = 0; ti < s.tris.size(); ++ti) { const int f = freewayLane(r, s.triOwner[ti]); tris[f].push_back(s.tris[ti]); uvs[f].push_back(uv[ti]); }
+        slab(asphalt, concrete, s.verts, tris[0], s.boundary, s.thick, 0.0, kAsphalt, kConcrete, &uvs[0], &seamFn, &groundUnder, &hiddenFn);
+        slab(freeway, concrete, s.verts, tris[1], {}, s.thick, 0.0, kAsphalt, kConcrete, &uvs[1], &seamFn, &groundUnder, &hiddenFn);
     }
     // layers
-    auto layer = [&](int k, RenderMesh& top, const Vec3& color) {
-        for (const FlatMesh& m : layerMesh[k]) slab(top, concrete, m.verts, m.tris, m.boundary, layerThick[k], layerLift[k], color, kConcrete, nullptr, nullptr, &groundUnder, &hiddenFn);
+    auto layer = [&](int k, RenderMesh& top, const Vec3& color, const std::vector<std::vector<std::array<float, 6>>>* uv = nullptr) {
+        for (size_t i = 0; i < layerMesh[k].size(); ++i) { const FlatMesh& m = layerMesh[k][i]; slab(top, concrete, m.verts, m.tris, m.boundary, layerThick[k], layerLift[k], color, kConcrete, uv ? &(*uv)[i] : nullptr, nullptr, &groundUnder, &hiddenFn); }
     };
+    // WHERE A SHOULDER LIES BESIDE ITS ROAD (ADR-0795): the metres out from the lanes' edge, and along the road -- of the
+    // nearest road of its own storey that has one, one road to a triangle.
+    std::vector<std::vector<std::array<float, 6>>> shoulderUv(layerMesh[kShoulderLayer].size());
+    {
+        std::vector<std::vector<char>> of(r.pavement.storeys.size(), std::vector<char>(g.edges.size(), 0));
+        for (size_t s = 0; s < of.size(); ++s)
+            for (const int e : r.pavement.storeys[s].roads) of[s][static_cast<size_t>(e)] = g.edges[static_cast<size_t>(e)].laneCount() > 0 && g.cls(g.edges[static_cast<size_t>(e)]).shoulder > 0;
+        parallelRows(static_cast<int>(shoulderUv.size()), [&](int i) {
+            const FlatMesh& m = layerMesh[kShoulderLayer][static_cast<size_t>(i)]; std::vector<std::array<float, 6>>& uv = shoulderUv[static_cast<size_t>(i)];
+            const std::vector<char>& roads = of[static_cast<size_t>(layerStorey[kShoulderLayer][static_cast<size_t>(i)])];
+            uv.assign(m.tris.size(), {});
+            for (size_t ti = 0; ti < m.tris.size(); ++ti) {
+                Vec2 mid; for (const int v : m.tris[ti]) mid += m.verts[static_cast<size_t>(v)].xy;
+                const int li = H.nearestLane(roads, mid / 3.0); if (li < 0) continue;
+                const int road = L.lanes[static_cast<size_t>(li)].road(); const double lanes = g.hw(g.edges[static_cast<size_t>(road)]);
+                for (size_t k = 0; k < 3; ++k) {
+                    const Projection pr = H.onRoad(road, m.verts[static_cast<size_t>(m.tris[ti][k])].xy);
+                    uv[ti][2 * k] = static_cast<float>(std::max(0.0, pr.distance - lanes)); uv[ti][2 * k + 1] = static_cast<float>(pr.station);
+                }
+            }
+        }, 1);
+    }
     mark("deck sides");
     layer(0, sidewalk, kSidewalk); mark("sidewalk sides");
-    layer(1, shoulder, kShoulder); mark("shoulder sides");
+    layer(1, shoulder, kShoulder, &shoulderUv); mark("shoulder sides");
     layer(2, median, kMedian); mark("median sides");
     // Parapets and girders on elevated decks (Glenn: "the elevated ones need walls so you don't drive
     // off", "an undercarriage"). The runs come from parapetRuns() so a diagnostic sees exactly what is swept;
@@ -1562,7 +1605,7 @@ std::vector<NamedMesh> buildMeshes(const Result& r, RoadPaint* paint) {
     for (RenderMesh* paint : {&paintW, &paintY}) *paint = MeshBuilder::drapeOnMesh(*paint, roadTris, kPaintLift, kPaintReach, kPaintFlush);
     std::vector<NamedMesh> out;
     auto add = [&](const char* n, RenderMesh& m, const Vec3& c) { if (!m.indices.empty()) out.push_back({n, std::move(m), c}); };
-    add("asphalt", asphalt, kAsphalt); add("concrete", concrete, kConcrete); add("guardrail", guardrail, kGuardrail); add("sidewalk", sidewalk, kSidewalk); add("shoulder", shoulder, kShoulder); add("median", median, kMedian);
+    add("asphalt", asphalt, kAsphalt); add("freeway", freeway, kAsphalt); add("concrete", concrete, kConcrete); add("guardrail", guardrail, kGuardrail); add("sidewalk", sidewalk, kSidewalk); add("shoulder", shoulder, kShoulder); add("median", median, kMedian);
     add("paint_white", paintW, kPaintWhite); add("paint_yellow", paintY, kPaintYellow); add("terrain", terrain, kGrass);
     add("ballast", ballast, kBallast); add("sleeper", sleepers, kSleeper); add("rail", rails, kRailSteel); add("platform", platform, kPlatform);
     add("canopy", canopy, kCanopySheet); add("station_steel", stationSteel, kStationSteel); add("station_lamp", stationLamp, kStationLamp);
@@ -1603,10 +1646,7 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
     const std::vector<Box2> laneBox = laneBoxes(r.pavement.footprints); const LaneGrid laneGrid(laneBox, r.pavement.footprints); const std::vector<PreparedSet> footprint = prepareAll(r.pavement.footprints);
     // freeways and ramps -- the pavement whose outline is a barrier line by default; anything else a ramp
     // meets is a road it carries on into (a mouth, never walled)
-    auto isFreewayLane = [&](int li) {
-        if (li < 0 || li >= static_cast<int>(L.lanes.size())) return false; const Lane& l = L.lanes[static_cast<size_t>(li)];
-        if (l.isConnector() || l.road() < 0) return false; const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.road())]; return e.isRamp() || r.graph.cls(e).limitedAccess;
-    };
+    auto isFreewayLane = [&](int li) { return freewayLane(r, li); };
     // ...and every road whose class AUTHORS a barrier (the island's mountain road, ADR-0117)
     auto authored = [&](const std::string& cls) {
         auto it = r.graph.classes.find(cls); if (it == r.graph.classes.end()) return false;
@@ -1624,17 +1664,6 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
             if (deckOnly && !isDeckLane(ojI)) continue;
             if (q.x < bb.minX || q.x > bb.maxX || q.y < bb.minY || q.y > bb.maxY || !footprint[oj].contains(q)) continue;
             if (std::fabs(r.heights->deck(ojI, q) - z) < 1.0) return ojI;
-        }
-        return -1;
-    };
-    // which deck lane's footprint covers q, height irrelevant: used to find the road the outline belongs to
-    int ringFoot = 0;   // the ring being walked is a footway's (1) or the other decks' (0): its owner is one of those
-    auto deckLaneAt = [&](const Vec2& q) {
-        for (int ojI : laneGrid.at(q)) {
-            const size_t oj = static_cast<size_t>(ojI); const Box2& bb = laneBox[oj];
-            if (!isDeckLane(ojI) || static_cast<int>(footwayLane(r, ojI)) != ringFoot) continue;
-            if (q.x < bb.minX || q.x > bb.maxX || q.y < bb.minY || q.y > bb.maxY || !footprint[oj].contains(q)) continue;
-            return ojI;
         }
         return -1;
     };
@@ -1657,37 +1686,70 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
     // chained by vertex index: any edge that failed a test ended the chain (775 runs over 25 km), and a sharp
     // joint had to be mitred by hand. Offsetting the freeway and ramp pavement gives the same line as one
     // polygon, already mitred and closed, and its boundary rings are the ordered curves a sweep wants.
-    // A FOOTWAY's outline is its own: a footbridge crosses the tracks it clears, and in one plan union with them its
-    // edges over the line vanished inside theirs -- no parapet the whole way across (the rail lab's first bridge)
-    PolySet deckPaved, footPaved;
-    for (size_t li = 0; li < L.lanes.size(); ++li)
-        if (isDeckLane(static_cast<int>(li)) && !r.pavement.footprints[li].empty()) {
-            PolySet& into = footwayLane(r, static_cast<int>(li)) ? footPaved : deckPaved;
-            into = unionSets(into, r.pavement.footprints[li]);
-        }
-    if (deckPaved.empty() && footPaved.empty()) return out;
-    // ...and the SHOULDER is the road's: the barrier stands at its outer edge, not between it and the lanes (Glenn,
-    // 2026-11-05, on a mountain road: "the shoulder is wider but the guardrails are right next to the road ... There's
-    // literally no space to manuver for a player" -- the shoulder ran outside the rail)
-    if (!deckPaved.empty() && !r.pavement.shoulder.empty()) deckPaved = unionSets(deckPaved, r.pavement.shoulder);
-    const double standOff = 0.05;                    // the barrier hugs the pavement edge; its body lies outside it
-    std::vector<Ring> rings; std::vector<int> ringIsFoot;
-    for (const PolySet* set : {&deckPaved, &footPaved}) {
-        if (set->empty()) continue;
-        const int foot = set == &footPaved ? 1 : 0;
-        for (const Polygon2& pg : offsetSet(*set, standOff)) {
-            if (pg.outer.size() >= 8) { rings.push_back(pg.outer); ringIsFoot.push_back(foot); }
-            for (const Ring& h : pg.holes) if (h.size() >= 8) { rings.push_back(h); ringIsFoot.push_back(foot); }
+    // ONE OUTLINE A STOREY (pavement.h Storey, ADR-0794): where a freeway passes over a street, a ramp or another freeway, the
+    // two are one shape in plan and both their edges were lost inside it, the deck open at the sides just where it is a
+    // bridge. A FOOTWAY's outline is its own too: a footbridge lands on a street's sidewalk, never on its lanes.
+    // The SHOULDER is the road's: the barrier stands at its outer edge, not between it and the lanes (Glenn, 2026-11-05, on
+    // a mountain road: "the shoulder is wider but the guardrails are right next to the road ... There's literally no space
+    // to manuver for a player" -- the shoulder ran outside the rail).
+    struct Outline { PolySet paved; PreparedSet holds; int storey = -1; bool foot = false; };
+    std::vector<Outline> outlines;
+    std::vector<int> storeyOf(r.graph.edges.size(), -1);
+    for (size_t s = 0; s < r.pavement.storeys.size(); ++s) {
+        const Storey& st = r.pavement.storeys[s];
+        for (const int e : st.roads) storeyOf[static_cast<size_t>(e)] = static_cast<int>(s);
+        for (const bool foot : {false, true}) {
+            Outline o; o.storey = static_cast<int>(s); o.foot = foot;
+            for (size_t li = 0; li < L.lanes.size(); ++li)
+                if (isDeckLane(static_cast<int>(li)) && storeyOf[static_cast<size_t>(L.lanes[li].road())] == o.storey && footwayLane(r, static_cast<int>(li)) == foot)
+                    o.paved.insert(o.paved.end(), r.pavement.footprints[li].begin(), r.pavement.footprints[li].end());
+            if (o.paved.empty()) continue;
+            o.paved = unionSets(o.paved, foot ? PolySet{} : st.shoulder);
+            o.holds = PreparedSet(o.paved);
+            outlines.push_back(std::move(o));
         }
     }
+    if (outlines.empty()) return out;
+    const double standOff = 0.05;                    // the barrier hugs the pavement edge; its body lies outside it
+    std::vector<Ring> rings; std::vector<int> ringOutline;
+    for (size_t k = 0; k < outlines.size(); ++k)
+        for (const Polygon2& pg : offsetSet(outlines[k].paved, standOff)) {
+            if (pg.outer.size() >= 8) { rings.push_back(pg.outer); ringOutline.push_back(static_cast<int>(k)); }
+            for (const Ring& h : pg.holes) if (h.size() >= 8) { rings.push_back(h); ringOutline.push_back(static_cast<int>(k)); }
+        }
+    // which deck lane of a storey covers q: the road an outline belongs to there (its storey has one at most, so no height)
+    auto deckLaneAt = [&](const Vec2& q, int storey, bool foot) {
+        for (int ojI : laneGrid.at(q)) {
+            const size_t oj = static_cast<size_t>(ojI); const Box2& bb = laneBox[oj];
+            if (!isDeckLane(ojI) || storeyOf[static_cast<size_t>(L.lanes[oj].road())] != storey || footwayLane(r, ojI) != foot) continue;
+            if (q.x < bb.minX || q.x > bb.maxX || q.y < bb.minY || q.y > bb.maxY || !footprint[oj].contains(q)) continue;
+            return ojI;
+        }
+        return -1;
+    };
+    // ANOTHER STOREY'S PAVEMENT CARRIES ON HERE: q (at height z) lies on it, at this level. A ramp that crosses a freeway is
+    // on another storey than the freeway, and joins it all the same; its outline is no edge where it runs into it.
+    const std::vector<int> shoulderRoads = layerRoads(r.graph, false);
+    const std::vector<char> shoulderWant = r.heights->edgeFlags(shoulderRoads); const std::vector<double> shoulderBand = layerBands(r.graph, kShoulderLayer);
+    std::vector<std::vector<char>> storeyFlags; for (const Storey& st : r.pavement.storeys) storeyFlags.push_back(r.heights->edgeFlags(st.roads));
+    auto onAnotherStorey = [&](const Outline& mine, const Vec2& q, double z) {
+        for (const Outline& o : outlines) {
+            if (o.storey == mine.storey || o.foot != mine.foot || !o.holds.contains(q)) continue;
+            const int li = deckLaneAt(q, o.storey, o.foot);
+            const double there = li >= 0 ? r.heights->deck(li, q) : r.heights->layerHeight(shoulderWant, shoulderRoads, q, &shoulderBand, &storeyFlags[static_cast<size_t>(o.storey)]);
+            if (std::fabs(there - z) < r.graph.rules.sameLevelDz) return true;
+        }
+        return false;
+    };
 
     int walled = 0; double bandM = 0;
     for (size_t ri = 0; ri < rings.size(); ++ri) {
-        const Ring& ring = rings[ri]; ringFoot = ringIsFoot[ri];
+        const Ring& ring = rings[ri]; const Outline& outline = outlines[static_cast<size_t>(ringOutline[ri])];
         std::vector<Vec2> pts = resample(ring, 1.0); if (pts.size() < 8) continue;
         const size_t n = pts.size();
         // Per point: which deck lane owns it, its height, what the edge faces, and so what to build.
         std::vector<int> lane(n, -1); std::vector<double> z(n, 0.0); std::vector<EdgeRole> role(n, EdgeRole::Seam); std::vector<BarrierSpec> spec(n);
+        std::vector<char> joins(n, 0);   // the outline runs into another storey's pavement here
         // each point on the shared pool (#317 step 2): it writes only its own lane, height, role and spec
         parallelRows(static_cast<int>(n), [&](int row) {
             const size_t i = static_cast<size_t>(row);
@@ -1696,11 +1758,12 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
             // (in across the shoulder, to its lane: a shoulder is up to a ramp's 2.5 m)
             int inLane = -1, outLane = -1; double sign = -1.0;
             for (const double in : {0.6, 1.6, 2.7, 3.2}) {
-                if ((inLane = deckLaneAt(pts[i] - nrm * in)) >= 0) { sign = -1.0; break; }
-                if ((inLane = deckLaneAt(pts[i] + nrm * in)) >= 0) { sign = +1.0; break; }
+                if ((inLane = deckLaneAt(pts[i] - nrm * in, outline.storey, outline.foot)) >= 0) { sign = -1.0; break; }
+                if ((inLane = deckLaneAt(pts[i] + nrm * in, outline.storey, outline.foot)) >= 0) { sign = +1.0; break; }
             }
             if (inLane < 0) return;                                     // no deck lane either side: not our line
             lane[i] = inLane; z[i] = r.heights->deck(inLane, pts[i]);
+            if (onAnotherStorey(outline, pts[i], z[i])) { joins[i] = 1; return; }
             const Vec2 outward = nrm * -sign;
             // what lies beyond, walking out
             double nd = 1e300; int nb = -1;
@@ -1755,12 +1818,18 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
         // Only a TERMINAL tapers: an arc that stops because the road wants no barrier there (a junction mouth,
         // a seam) ends beside drivable ground and needs a ramp down. An arc that stops because the next
         // stretch is a different barrier is continuous and stays square, or every transition grows a wedge.
-        auto wantsNothing = [&](size_t k) { return lane[k] < 0 || spec[k].kind == BarrierKind::None; };
+        // One that stops because its road joins another storey's (`joins`) meets that road's barrier there: it runs on to
+        // the first point past the edge, square, so the two close on each other.
+        auto wantsNothing = [&](size_t k) { return !joins[k] && (lane[k] < 0 || spec[k].kind == BarrierKind::None); };
+        auto extend = [&](ParapetRun& run, size_t k, size_t like) {
+            run.pts.push_back(pts[k]); run.z.push_back(z[k]); run.offOuter.push_back(spec[like].offset + spec[like].thick); run.offInner.push_back(spec[like].offset);
+        };
         size_t i = start; ParapetRun run; bool open = false;
         for (size_t k = 0; k <= n; ++k, i = (i + 1) % n) {
             const bool build = k < n && lane[i] >= 0 && spec[i].kind != BarrierKind::None;
             const bool cont = open && build && same(i, (i + n - 1) % n);
             if (open && !cont) {
+                if (joins[i]) extend(run, i, (i + n - 1) % n);
                 if (run.pts.size() >= 2) { run.capOnPavement[1] = wantsNothing(i); out.push_back(std::move(run)); ++walled; }
                 run = ParapetRun(); open = false;
             }
@@ -1768,6 +1837,7 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
             if (!open) {
                 run = ParapetRun(); run.closed = false; run.lane = lane[i]; run.role = role[i]; run.kind = spec[i].kind; run.height = spec[i].h;
                 run.capOnPavement[0] = wantsNothing((i + n - 1) % n); open = true;
+                if (joins[(i + n - 1) % n]) extend(run, (i + n - 1) % n, i);
             }
             run.pts.push_back(pts[i]); run.z.push_back(z[i]); run.offOuter.push_back(spec[i].offset + spec[i].thick); run.offInner.push_back(spec[i].offset);
         }

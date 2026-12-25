@@ -234,7 +234,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `common.metal` | `Vertex`/`VertexOut`/`GBufferOut`, Fresnel/BRDF helpers, and the noise (`hash21`/`vnoise2`/`fbm2`) the surface library below is built from |
 | `gbuffer.metal` | `gbufEncode` and its readers: what the lit pass writes beside the colour. `rayShare`: how much of a pixel's reflection the rays answer for |
 | `glsl_shared.metal` | The few names GLSL has and Metal lacks, for the `shaders/vulkan/` files that follow it |
-| `../vulkan/surfaces.glsl` | Vulkan's own file, loaded as it is: `surfaceAlbedo`, the colours of brick, concrete, asphalt, paving, the road's paint and the rest (ids 1 to 11), and `tile1`/`surfUV` |
+| `../vulkan/surface_ids.glsl` | Vulkan's own file: the roads' surface ids (26 to 31), and which plain surface each is under the wet |
+| `../vulkan/surfaces.glsl` | Vulkan's own file, loaded as it is: `surfaceAlbedo`, the colours of brick, concrete, asphalt, paving, the road's paint and the rest (ids 1 to 11, 26 to 31), and `tile1`/`surfUV` |
 | `surface_road.metal` | `surfaceReliefRoad`: lays Vulkan's `roadRelief` (surfaces.glsl) on the road's normal and roughness |
 | `surface_water.metal` | The sea: `seaMapAt`, `surfWater` (albedo, foam, surf), `surfaceReliefWater` (ripples). Rivers and lakes: `riverAt`, `riverColour`, `riverNormal`. Both: `waterOverBed`. After the two GLSL files |
 | `surface_terrain.metal` | `surfTerrain` (albedo) + `surfaceReliefTerrain` (slope-scaled relief); the layered ground: `terrainLayers`, `terrainRelief`, `terrainMapNormal`, `snowRise`. Before `shadows` and the lighting modules |

@@ -13,6 +13,7 @@ float visibilitySmithGGX(float NdotV, float NdotL, float a2) {
 vec3 fresnelSchlickVec(float cosTheta, vec3 f0) {
     return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
+#include "surface_ids.glsl"    // the roads' surface ids
 #include "sky_common.glsl"     // the clouds' shadow on the ground (ADR-0387)
 #include "lamp_shadows.glsl"   // a lamp's falloff, and the lamp shadows' mask (ADR-0667)
 // The nearest a lamp's light is measured from (m): 0 for the scene's own surfaces; a ray's hit (rt_hit.glsl) sets it to
@@ -70,8 +71,8 @@ float sampleCascade(int slice, vec3 worldPos, vec3 N) {
 // id (wetness.lua's table), else grass, foliage, glass, metal, or paint and plastic. `rawFlags`: its RenderMaterial flags.
 void wetPorosity(uint sid, uint rawFlags, float metallic, float roughness, out float por, out float keep) {
     keep = 1.0;
-    // (a lane-built carriageway takes the wet as the asphalt it is, and its sidewalk as paving; the table ends at 23)
-    if (sid == 26u) sid = 7u; else if (sid == 27u) sid = 8u;
+    // (a road takes the wet as the asphalt or the paving it is; the table ends at 23)
+    sid = SURF_WETS_AS(sid);
     if (sid != 0u && sid < 24u) { por = g.porosity[sid >> 2u][sid & 3u]; keep = g.film[sid >> 2u][sid & 3u]; }
     else if ((rawFlags & (1u << 17)) != 0u) { por = g.wetLook.w; keep = g.wetFilm.x; }           // grass
     else if ((rawFlags & ((1u << 22) | 2u)) != 0u) { por = g.wetClass.w; keep = g.wetFilm.y; }   // foliage

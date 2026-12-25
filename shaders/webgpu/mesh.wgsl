@@ -518,12 +518,15 @@ fn applySurface(id : u32, base : vec3<f32>, worldPos : vec3<f32>, n : vec3<f32>,
   else if (id == 4u)  { c = surfRoofTile(base, uv.x, uv.y); }
   else if (id == 5u)  { c = surfShingle(base, uv.x, uv.y); }
   else if (id == 6u)  { c = surfCorrugated(base, uv.x, uv.y); }
-  else if (id == 7u || id == 26u)  { c = surfAsphalt(base, uv.x, uv.y); }
+  else if (id == 7u || id == 26u || (id >= 29u && id <= 31u))  { c = surfAsphalt(base, uv.x, uv.y); }
   else if (id == 8u || id == 27u)  { c = surfPavement(base, uv.x, uv.y); }
   else if (id == 9u)  { c = surfCobble(base, uv.x, uv.y); }
   else if (id == 10u) { c = surfWood(base, uv.x, uv.y); }
   else if (id == 11u) { c = surfRoadMarkings(base, meshUV.x, meshUV.y, uv.x, uv.y); }
   else { return base; }
+  // a car park's stall lines (surfaces.glsl surfCarPark: a 6 m aisle, stalls 5 m by 2.7 m)
+  if (id == 31u && meshUV.y > -0.12 && abs(meshUV.x) > 3.0 && abs(meshUV.x) < 7.6
+      && abs(meshUV.y - 2.7 * floor(meshUV.y / 2.7 + 0.5)) < 0.06) { c = vec3<f32>(0.62, 0.62, 0.60); }
   return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 fn applyCheckerboard(albedo : vec3<f32>, worldPos : vec3<f32>) -> vec3<f32> {

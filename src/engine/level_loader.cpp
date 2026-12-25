@@ -704,7 +704,8 @@ static const engine::roads::lanes::LevelBuiltRoads& lanesLevelRoads() {
 static RenderMaterial::Surface surfaceForRoadMaterial(const std::string& name) {
     using S = RenderMaterial::Surface;
     if (name == "asphalt") return S::Carriageway;                        // worn as its street is
-    if (name == "shoulder") return S::Asphalt;                           // the hard shoulder
+    if (name == "freeway") return S::Freeway;                            // worn lane by lane
+    if (name == "shoulder") return S::RoadShoulder;                      // the hard shoulder
     if (name == "concrete") return S::Concrete;                          // parapets, piers, girders, slab sides
     if (name.rfind("paint_", 0) == 0) return S::RoadPaint;               // white and yellow, worn
     if (name == "sidewalk") return S::KerbedWalk;                        // a kerbstone and concrete flags, laid along the street
@@ -718,7 +719,7 @@ static RenderMaterial::Surface surfaceForRoadMaterial(const std::string& name) {
 
 // What a road mesh is underfoot (footsteps, engine/audio/footsteps.h), by the same names.
 static ColliderSurface colliderSurfaceForRoadMaterial(const std::string& name) {
-    if (name == "asphalt" || name == "shoulder") return ColliderSurface::Asphalt;
+    if (name == "asphalt" || name == "freeway" || name == "shoulder") return ColliderSurface::Asphalt;
     if (name == "concrete" || name == "sidewalk") return ColliderSurface::Concrete;
     if (name == "terrain") return ColliderSurface::Terrain;
     if (name == "guardrail" || name == "station_steel") return ColliderSurface::Metal;
@@ -7593,6 +7594,7 @@ bool LevelLoader::load(const std::string& path,
                         world.add<PrevTransform>(e, PrevTransform{t});
                         r.material.albedo = lb.color;
                         r.material.roughness = 1.0f;
+                        if (lb.recipe == "car_park") r.material.setSurface(RenderMaterial::Surface::CarPark);   // (its UVs say where its stalls are)
                         r.renderLayer = engine::LayerBuildings;   // debug layer toggle
                         // ground paint: draped flat on the ground, drawn to the level's groundPaint distance (ADR-0585;
                         // the island's ~630 pads past 3 km were each a draw a few pixels across, with no class at all)

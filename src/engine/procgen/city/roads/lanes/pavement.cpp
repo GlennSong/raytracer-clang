@@ -1,7 +1,7 @@
 #include "engine/procgen/city/roads/lanes/pavement.h"
-#include "engine/procgen/city/roads/lanes/deck_mesh.h"   // junctionAreas: the stated junctions' areas, for the kerb returns' one level
 #include "engine/procgen/city/roads/lanes/lanes.h"
 #include "engine/procgen/city/roads/lanes/polyline_ops.h"
+#include "engine/procgen/city/roads/lanes/road_levels.h"   // which roads are one surface at a place
 #include "engine/procgen/city/polyline.h"   // lineCross
 
 #include <algorithm>
@@ -53,6 +53,12 @@ PolySet unionAll(const std::vector<PolySet>& sets) {
     // footprints have no holes of their own; if a caller passes some, subtract them
     for (const PolySet& s : sets) for (const Polygon2& p : s) for (const Ring& h : p.holes) { Polygon2 hp; hp.outer = h; std::reverse(hp.outer.begin(), hp.outer.end()); holes.push_back(hp); }
     return holes.empty() ? u : differenceSets(u, holes);
+}
+
+// Every set as one, holes and all (a hole of one that another covers is covered).
+PolySet joined(const std::vector<PolySet>& sets) {
+    PolySet all; for (const PolySet& s : sets) all.insert(all.end(), s.begin(), s.end());
+    return all.empty() ? all : unionSets(all, {});
 }
 
 Vec2 centroidOf(const Ring& r) {
@@ -228,6 +234,63 @@ std::array<Ring, 2> mitrePieces(const RoadLabGraph& g, const BandKink& k, double
     return {{Ring{pA, cA, mid}, Ring{pB, mid, cB}}};
 }
 
+// WHAT TWO ROADS SHARE, pair by pair (ADR-0794): every two whose ground overlaps in plan.
+struct RoadPair { int a, b; };
+static bool boxesMeet(const Box2& a, const Box2& b) { return a.maxX >= b.minX && b.maxX >= a.minX && a.maxY >= b.minY && b.maxY >= a.minY; }
+// WHERE A ROAD REACHES, a stretch at a time: a box round every few points of its line, as wide as its widest band goes at a
+// kink. A freeway ring's one box is the whole city, and every street in it was cut against the ring.
+using Reach = std::vector<Box2>;
+static Reach reachOf(const RoadLabGraph& g, const EdgeSpec& e) {
+    constexpr size_t kRun = 8;
+    const double wide = kMitreLimit * std::max(g.carriagewayHalfWidth(e), g.sidewalkOuterHalfWidth(e)) + 1.0;
+    Reach out;
+    for (size_t i = 0; i + 1 < e.xy.size(); i += kRun) {
+        Box2 b{e.xy[i].x, e.xy[i].y, e.xy[i].x, e.xy[i].y};
+        for (size_t k = i; k <= std::min(i + kRun, e.xy.size() - 1); ++k) { b.minX = std::min(b.minX, e.xy[k].x); b.maxX = std::max(b.maxX, e.xy[k].x); b.minY = std::min(b.minY, e.xy[k].y); b.maxY = std::max(b.maxY, e.xy[k].y); }
+        out.push_back({b.minX - wide, b.minY - wide, b.maxX + wide, b.maxY + wide});
+    }
+    return out;
+}
+static bool reaches(const Reach& r, const Box2& b) { return std::any_of(r.begin(), r.end(), [&](const Box2& s) { return boxesMeet(s, b); }); }
+static std::vector<RoadPair> overlappingPairs(const std::vector<PolySet>& ground, const std::vector<Reach>& reach) {
+    std::vector<Box2> box; for (const PolySet& s : ground) box.push_back(s.empty() ? Box2{} : bounds(s));
+    std::vector<RoadPair> pairs;
+    for (size_t a = 0; a < ground.size(); ++a) for (size_t b = a + 1; b < ground.size(); ++b)
+        if (!ground[a].empty() && !ground[b].empty() && boxesMeet(box[a], box[b]) &&
+            std::any_of(reach[a].begin(), reach[a].end(), [&](const Box2& s) { return boxesMeet(s, box[b]) && reaches(reach[b], s); })) pairs.push_back({static_cast<int>(a), static_cast<int>(b)});
+    return pairs;
+}
+
+// Which storey each road is on: two whose ground overlaps somewhere at two levels are on different ones.
+static std::vector<int> storeysOf(const RoadLevels& levels, const std::vector<PolySet>& ground, const std::vector<RoadPair>& pairs) {
+    std::vector<char> isApart(pairs.size(), 0);
+    parallelRows(static_cast<int>(pairs.size()), [&](int i) {
+        const RoadPair& p = pairs[static_cast<size_t>(i)];
+        isApart[static_cast<size_t>(i)] = levels.sort(p.a, p.b, intersectSets(ground[static_cast<size_t>(p.a)], ground[static_cast<size_t>(p.b)])).apart;
+    }, 1);
+    std::vector<std::vector<int>> apart(ground.size());
+    for (size_t i = 0; i < pairs.size(); ++i) if (isApart[i]) { apart[static_cast<size_t>(pairs[i].a)].push_back(pairs[i].b); apart[static_cast<size_t>(pairs[i].b)].push_back(pairs[i].a); }
+    return sortIntoStoreys(apart);
+}
+
+// ONE LAYER, STOREY BY STOREY, from each road's own part of it. Where two roads of DIFFERENT storeys are one surface (a ramp
+// that crosses the freeway it joins further on), the first keeps what they share and the other's part stops at it, so
+// nothing is drawn twice.
+static std::vector<PolySet> layerByStorey(const RoadLevels& levels, std::vector<PolySet> partOf, const std::vector<RoadPair>& pairs, const std::vector<int>& storeyOf, size_t storeys) {
+    std::vector<PolySet> shared(pairs.size());
+    parallelRows(static_cast<int>(pairs.size()), [&](int i) {
+        const RoadPair& p = pairs[static_cast<size_t>(i)]; const size_t a = static_cast<size_t>(p.a), b = static_cast<size_t>(p.b);
+        if (storeyOf[a] != storeyOf[b] && !partOf[a].empty() && !partOf[b].empty()) shared[static_cast<size_t>(i)] = levels.sort(p.a, p.b, intersectSets(partOf[a], partOf[b])).together;
+    }, 1);
+    for (size_t i = 0; i < pairs.size(); ++i)
+        if (!shared[i].empty()) { PolySet& later = partOf[static_cast<size_t>(pairs[i].b)]; later = differenceSets(later, shared[i]); }
+    std::vector<std::vector<PolySet>> of(storeys);
+    for (size_t e = 0; e < partOf.size(); ++e) of[static_cast<size_t>(storeyOf[e])].push_back(std::move(partOf[e]));
+    std::vector<PolySet> out(storeys);
+    parallelRows(static_cast<int>(storeys), [&](int s) { out[static_cast<size_t>(s)] = joined(of[static_cast<size_t>(s)]); }, 1);
+    return out;
+}
+
 void buildFootprints(const RoadLabGraph& g, const LaneSet& L, const DeckHeight& H, Pavement& out) {
     out.footprints.clear(); out.footprints.reserve(L.lanes.size());
     for (const Lane& l : L.lanes) out.footprints.push_back(offsetSet(fromRing(railRing(l.left, l.right)), kFootprintWeld));
@@ -269,44 +332,11 @@ void buildFootprints(const RoadLabGraph& g, const LaneSet& L, const DeckHeight& 
     // corner, their drawn decks 0.87 m), leaving the corner without its kerb return and the return, once rounded, under the
     // other road's sidewalk. A place is the junction's when it lies along each of the two roads within the junction's area
     // there (junctionAreas: its arms' box edges and mouths, its stretches inside), or within the corner rounding's own reach
-    // past it (2 r: a kerb return of radius r runs on from where the kerbs cross by at most r tan(turn/2), r for a square
-    // corner). One road is one level with itself. Read by the corner rounding (the closing, below) and the sidewalk and
+    // past it: RoadLevels::meetAtJunction (road_levels.h). Read by the corner rounding (the closing, below) and the sidewalk and
     // shoulder cut (cutAtLevel). Other pairs (a gore, a carry-on, roads with no junction between them) still compare their
     // own heights (the rest of that rule: #357).
-    std::vector<std::vector<std::pair<int, JunctionSpan>>> spansOn(g.edges.size());   // per road: (junction, its area along it)
+    const RoadLevels levels(g, H);
     {
-        const std::vector<JunctionArea> areas = junctionAreas(g);
-        for (std::size_t j = 0; j < areas.size(); ++j)
-            for (const JunctionSpan& sp : areas[j].spans)
-                if (sp.edge >= 0 && static_cast<std::size_t>(sp.edge) < spansOn.size()) spansOn[static_cast<std::size_t>(sp.edge)].emplace_back(static_cast<int>(j), sp);
-    }
-    const double junctionReach = 2 * g.rules.closing;
-    auto oneLevelAtJunction = [&](int ra, int rb, const Vec2& p) {
-        if (ra < 0 || rb < 0) return false;
-        if (ra == rb) return true;
-        const double sa = H.onRoad(ra, p).station, sb = H.onRoad(rb, p).station;
-        for (const std::pair<int, JunctionSpan>& pa : spansOn[static_cast<size_t>(ra)]) {
-            if (sa < pa.second.s0 - junctionReach || sa > pa.second.s1 + junctionReach) continue;
-            for (const std::pair<int, JunctionSpan>& pb : spansOn[static_cast<size_t>(rb)])
-                if (pb.first == pa.first && sb >= pb.second.s0 - junctionReach && sb <= pb.second.s1 + junctionReach) return true;
-        }
-        return false;
-    };
-    std::vector<PolySet> inner, shoulders, sidewalks, medians;
-    for (const EdgeSpec& e : g.edges) {
-        const RoadClassSpec& c = g.cls(e); if (c.median > 0 && e.laneCount() == 0) medians.push_back(fromRing(spineRing(e.xy, c.median)));
-        if (e.laneCount() == 0) continue; double hw = g.hw(e);
-        inner.push_back(fromRing(spineRing(e.xy, hw)));
-        if (c.shoulder > 0) shoulders.push_back(fromRing(spineRing(e.xy, g.carriagewayHalfWidth(e))));
-        if (c.sidewalk > 0) sidewalks.push_back(fromRing(spineRing(e.xy, g.sidewalkOuterHalfWidth(e))));
-    }
-    // THE ROADS' HULLS AND MEDIANS ARE UNIONED BESIDE THE CLOSING (#317 step 2). They read only the road file; the closing
-    // and the merged lane outline read only the lanes. So the island-wide unions of the two run at once on the shared pool.
-    PolySet hull, medUnion;
-    bothAtOnce([&] {
-        hull = unionAll(inner); std::vector<PolySet> medAll = medians; medAll.push_back(hull);
-        medUnion = unionAll(medAll);
-    }, [&] {
         double r = g.rules.closing; out.closingAdded = 0;
         if (r > 0) {
             PolySet U = unionAll(out.footprints); PolySet extra = differenceSets(closing(U, r), U);
@@ -327,7 +357,8 @@ void buildFootprints(const RoadLabGraph& g, const LaneSet& L, const DeckHeight& 
                 Vec2 c = centroidOf(piece.outer); bool keep = false; PolySet nearSet = offsetSet(pieceSet, 1.0);
                 for (size_t i = 0; i < touching.size() && !keep; ++i) for (size_t j = i + 1; j < touching.size() && !keep; ++j) {
                     int a = touching[i], b = touching[j];
-                    if (!oneLevelAtJunction(L.lanes[static_cast<size_t>(a)].road(), L.lanes[static_cast<size_t>(b)].road(), c) && std::fabs(H.own(a, c) - H.own(b, c)) >= g.rules.sameLevelDz) continue;
+                    const int ra = L.lanes[static_cast<size_t>(a)].road(), rb = L.lanes[static_cast<size_t>(b)].road();
+                    if (!(ra >= 0 && rb >= 0 ? levels.oneSurface(ra, rb, c) : std::fabs(H.own(a, c) - H.own(b, c)) < g.rules.sameLevelDz)) continue;
                     PolySet x = intersectSets(out.footprints[static_cast<size_t>(a)], out.footprints[static_cast<size_t>(b)]);
                     if (!x.empty() && setArea(intersectSets(nearSet, x)) > 1e-6) keep = true;
                 }
@@ -352,15 +383,97 @@ void buildFootprints(const RoadLabGraph& g, const LaneSet& L, const DeckHeight& 
             }
         }
         out.surface = unionAll(out.footprints);
-    });
-    // layers: the median is what lies inside a road's lane envelope but is not lane; shoulders and sidewalks lie outside it
-    out.median = differenceSets(medUnion, out.surface);
+    }
+    // THE LAYERS (ADR-0794). The roads are sorted into STOREYS first, so that no two on one storey pass over each other
+    // anywhere; then each road's own median, shoulder and sidewalk is cut by what stands at its level, and each storey's
+    // are joined. Nothing here is joined in plan across two levels: there a freeway's edges were lost inside the street's
+    // it crosses, and the gap between two bridges and two streets read as a traffic island.
+    const size_t nRoads = g.edges.size();
+    struct Cutter { PolySet set; Box2 box; int road; int lane; int storey; };   // whose level it stands at: a road's, a lane's through a junction, or a storey's nearest road's
+    std::vector<Cutter> laneCuts, hullCuts, shoulderCuts, medianCuts;
+    // a road's band of one layer: its spine ring, and its mitre pieces at kinks where it has any
+    auto mitredBand = [&](size_t ei, double halfWidth, const std::vector<std::vector<Ring>>& mitres) {
+        if (mitres[ei].empty()) return fromRing(spineRing(g.edges[ei].xy, halfWidth));
+        std::vector<Ring> rings{spineRing(g.edges[ei].xy, halfWidth)};
+        rings.insert(rings.end(), mitres[ei].begin(), mitres[ei].end());
+        return unionRings(rings);
+    };
+    for (size_t li = 0; li < L.lanes.size(); ++li)
+        if (!out.footprints[li].empty()) laneCuts.push_back({out.footprints[li], bounds(out.footprints[li]), L.lanes[li].road(), static_cast<int>(li), -1});
+    std::vector<PolySet> hullOf(nRoads), shoulderBand(nRoads), sidewalkBand(nRoads);   // each road's lane envelope, and its bands before any cut
+    for (size_t ei = 0; ei < nRoads; ++ei) {
+        const EdgeSpec& e = g.edges[ei]; if (e.laneCount() == 0) continue;
+        const RoadClassSpec& c = g.cls(e);
+        hullOf[ei] = fromRing(spineRing(e.xy, g.hw(e))); hullCuts.push_back({hullOf[ei], bounds(hullOf[ei]), static_cast<int>(ei), -1, -1});
+        if (c.shoulder > 0) { shoulderBand[ei] = mitredBand(ei, g.carriagewayHalfWidth(e), shoulderMitres); shoulderCuts.push_back({shoulderBand[ei], bounds(shoulderBand[ei]), static_cast<int>(ei), -1, -1}); }
+        if (c.sidewalk > 0) sidewalkBand[ei] = mitredBand(ei, g.sidewalkOuterHalfWidth(e), sidewalkMitres);
+    }
+    std::vector<Reach> reach; for (const EdgeSpec& e : g.edges) reach.push_back(reachOf(g, e));
+    std::vector<std::vector<PolySet>> groundParts(nRoads);   // all the ground a road covers: its lanes (their fillets with them) and its bands
+    for (const Cutter& c : laneCuts) if (c.road >= 0) groundParts[static_cast<size_t>(c.road)].push_back(c.set);
+    std::vector<PolySet> ground(nRoads);
+    parallelRows(static_cast<int>(nRoads), [&](int i) {
+        const size_t ei = static_cast<size_t>(i);
+        for (const std::vector<PolySet>* of : {&hullOf, &shoulderBand, &sidewalkBand}) if (!(*of)[ei].empty()) groundParts[ei].push_back((*of)[ei]);
+        ground[ei] = joined(groundParts[ei]);
+    }, 1);
+    const std::vector<RoadPair> pairs = overlappingPairs(ground, reach);
+    const std::vector<int> storeyOf = storeysOf(levels, ground, pairs);
+    const size_t nStoreys = storeyOf.empty() ? 0 : static_cast<size_t>(*std::max_element(storeyOf.begin(), storeyOf.end())) + 1;
+    out.storeys.assign(nStoreys, Storey());
+    for (size_t ei = 0; ei < nRoads; ++ei) out.storeys[static_cast<size_t>(storeyOf[ei])].roads.push_back(static_cast<int>(ei));
+    // the road nearest q (of one storey, or of all: -1), among those whose lanes come within 30 m
+    auto nearestRoad = [&](const Vec2& q, int storey) {
+        double best = std::numeric_limits<double>::infinity(); int road = -1; const Box2 qb{q.x - 30, q.y - 30, q.x + 30, q.y + 30};
+        for (const Cutter& c : hullCuts) {
+            if ((storey >= 0 && storeyOf[static_cast<size_t>(c.road)] != storey) || !boxesMeet(c.box, qb)) continue;
+            const double d = H.onRoad(c.road, q).distance; if (d < best) { best = d; road = c.road; }
+        }
+        return road;
+    };
+    // a point INSIDE a piece (a centroid can fall outside a bent one): its largest triangle's centre
+    auto inside = [&](const Polygon2& piece) {
+        const FlatMesh m = triangulateConstrained(piece); double bestA = -1; Vec2 best = piece.outer.empty() ? Vec2() : piece.outer[0];
+        for (const auto& t : m.tris) {
+            const Vec2 &A = m.verts[static_cast<size_t>(t[0])].xy, &B = m.verts[static_cast<size_t>(t[1])].xy, &C = m.verts[static_cast<size_t>(t[2])].xy;
+            const double a = std::fabs(cross(B - A, C - A)); if (a > bestA) { bestA = a; best = (A + B + C) / 3.0; }
+        }
+        return best;
+    };
+    // CUT ONLY AT ITS OWN LEVEL (Glenn, 2026-10-15: "where the elevated train deck goes over the sidewalk it removes that
+    // part of the sidewalk underneath it"): `band`, road `owner`'s, less whatever of the cutters is one surface with it.
+    auto cutAtLevel = [&](const PolySet& band, int owner, std::initializer_list<const std::vector<Cutter>*> cutters) {
+        const Box2 bb = bounds(band);
+        std::vector<PolySet> cuts;
+        for (const std::vector<Cutter>* set : cutters)
+            for (const Cutter& c : *set) {
+                if (!boxesMeet(c.box, bb) || !reaches(reach[static_cast<size_t>(owner)], c.box)) continue;
+                for (const Polygon2& piece : intersectSets(band, c.set)) {
+                    if (piece.outer.size() < 3) continue;
+                    const Vec2 q = inside(piece);
+                    const int road = c.storey >= 0 ? nearestRoad(q, c.storey) : c.road;
+                    if (road >= 0 ? levels.oneSurface(road, owner, q) : c.lane >= 0 && std::fabs(H.own(c.lane, q) - H.ownRoad(owner, q)) < g.rules.sameLevelDz) cuts.push_back(PolySet{piece});
+                }
+            }
+        return cuts.empty() ? band : differenceSets(band, unionAll(cuts));
+    };
+    // THE MEDIAN is what lies inside a road's lane envelope but is not lane, and a divider's own strip (an edge with no lanes,
+    // the nearest road's level)
+    std::vector<PolySet> medianOf(nRoads);
+    parallelRows(static_cast<int>(nRoads), [&](int i) {
+        const size_t ei = static_cast<size_t>(i); const EdgeSpec& e = g.edges[ei];
+        if (e.laneCount() > 0) { medianOf[ei] = cutAtLevel(hullOf[ei], i, {&laneCuts}); return; }
+        if (!(g.cls(e).median > 0)) return;
+        const PolySet strip = fromRing(spineRing(e.xy, g.cls(e).median));
+        const int beside = nearestRoad(pointAt(e.xy, e.s, e.s.back() / 2), -1);
+        medianOf[ei] = beside >= 0 ? cutAtLevel(strip, beside, {&laneCuts}) : strip;   // (the strip lies between the lanes of the road beside it)
+    }, 1);
+    std::vector<PolySet> medians = layerByStorey(levels, std::move(medianOf), pairs, storeyOf, nStoreys);
     // Traffic islands (Glenn: "places where the roads create a skinny opening and closing"): a hole in the
     // asphalt that is THIN — an opening of 4 m radius removes it entirely — and under 2000 m² is a kerbed
     // grass island, not a block. It joins the median layer (kerb + grass slab) and is taken out of the
     // shoulder and sidewalk layers below. Anything an opening leaves standing is land: a block.
     {
-        std::vector<Ring> isl;
         // A hole with a BODY is normally land — a small city block — and is left alone. Inside a freeway or ramp
         // corridor there is no land: the wedge between a ramp curving away and the road it left is a GORE, and
         // leaving it as a hole showed bare ground in the middle of the pavement ("missing segments on the
@@ -372,108 +485,74 @@ void buildFootprints(const RoadLabGraph& g, const LaneSet& L, const DeckHeight& 
             for (size_t ei = 0; ei < g.edges.size(); ++ei) { const EdgeSpec& e = g.edges[ei]; if (e.xy.size() < 2) continue; const double d = H.onRoad(static_cast<int>(ei), c).distance; if (d < bd) { bd = d; best = &e; } }
             return best && (best->isRamp() || g.cls(*best).rank >= 3);
         };
+        // AN ISLAND IS ENCLOSED BY ONE SURFACE: going round its edge, each lane meets the next at one level. A hole two
+        // bridges and the two streets under them make in plan is ground with a deck passing over beside it, and was given
+        // a grass slab hung between the two levels. Returns the island's road, -1 when it is not enclosed.
+        const std::vector<Box2> boxes = laneBoxes(out.footprints); const LaneGrid grid(boxes, out.footprints);
+        const std::vector<PreparedSet> holds = prepareAll(out.footprints);
+        auto oneSurface = [&](int la, int lb, const Vec2& q) {
+            const int ra = L.lanes[static_cast<size_t>(la)].road(), rb = L.lanes[static_cast<size_t>(lb)].road();
+            return ra >= 0 && rb >= 0 ? levels.oneSurface(ra, rb, q) : std::fabs(H.own(la, q) - H.own(lb, q)) < g.rules.sameLevelDz;
+        };
+        auto enclosedBy = [&](const Ring& h) {
+            constexpr double kRimStep = 2.0, kOntoIt = 0.02;   // metres between looks, and how far onto the pavement each is
+            const double out1 = signedArea(h) > 0 ? 1.0 : -1.0;   // the hole lies on the left of a counter-clockwise ring
+            std::vector<int> reached; bool begun = false;
+            for (size_t k = 0; k < h.size(); ++k) {
+                const Vec2 a = h[k], d = h[(k + 1) % h.size()] - a; const double len = d.length(); if (!(len > kOntoIt)) continue;
+                const Vec2 onto = Vec2(d.y, -d.x) * (out1 * kOntoIt / len);
+                const int n = std::max(1, static_cast<int>(std::ceil(len / kRimStep)));
+                for (int m = 0; m < n; ++m) {
+                    const Vec2 q = a + d * ((m + 0.5) / n) + onto;
+                    std::vector<int> here;
+                    for (const int li : grid.at(q)) if (holds[static_cast<size_t>(li)].contains(q)) here.push_back(li);
+                    if (here.empty()) continue;   // (a hair's gap between two lanes)
+                    std::vector<int> next;
+                    for (const int li : here)
+                        if (!begun || std::any_of(reached.begin(), reached.end(), [&](int was) { return was == li || oneSurface(was, li, q); })) next.push_back(li);
+                    if (next.empty()) return -1;
+                    reached = std::move(next); begun = true;
+                }
+            }
+            if (reached.empty()) return -1;
+            const int road = L.lanes[static_cast<size_t>(reached.front())].road();
+            return road >= 0 ? road : nearestRoad(h.front(), -1);
+        };
         // (each hole judged on the shared pool, #317 step 2, and the islands listed in hole order)
         std::vector<const Ring*> holes;
         for (const Polygon2& sp : out.surface) for (const Ring& h : sp.holes) holes.push_back(&h);
-        std::vector<char> island(holes.size(), 0);
+        std::vector<int> islandOf(holes.size(), -1);
         parallelRows(static_cast<int>(holes.size()), [&](int i) {
             const Ring& h = *holes[static_cast<size_t>(i)];
             const double a = std::fabs(signedArea(h)); if (a < 2.0 || a > 2000.0) return;
             if (setArea(offsetSet(fromRing(h), -4.0)) > 1.0 && !inRoadCorridor(h)) return;   // has a body and is not in a road corridor: a small block, not an island
-            island[static_cast<size_t>(i)] = 1;
+            islandOf[static_cast<size_t>(i)] = enclosedBy(h);
         });
-        for (size_t i = 0; i < holes.size(); ++i) if (island[i]) isl.push_back(*holes[i]);
-        if (!isl.empty()) out.median = unionSets(out.median, unionRings(isl));
+        for (size_t i = 0; i < holes.size(); ++i)
+            if (islandOf[i] >= 0) { PolySet& on = medians[static_cast<size_t>(storeyOf[static_cast<size_t>(islandOf[i])])]; on = unionSets(on, fromRing(*holes[i])); }
     }
-    out.median = withBody(out.median, false);   // (before it cuts the shoulders and sidewalks below)
-    // SHOULDERS AND SIDEWALKS ARE CUT ONLY AT THEIR OWN LEVEL (Glenn, 2026-10-15: "where the elevated train deck goes
-    // over the sidewalk it removes that part of the sidewalk underneath it"). They were the union of every band minus
-    // the union of every lane, hull, median and shoulder -- in PLAN, so a track or freeway passing overhead cut the
-    // street's sidewalk away under it. Now each road's band is cut piece by piece: an overlap with a lane, another
-    // road's carriageway or shoulder, or a median, is taken out only where that cutter stands within sameLevelDz of
-    // this road there.
-    struct Cutter { PolySet set; Box2 box; int edge; int lane; };   // height: the edge's envelope, else the lane's own
-    std::vector<Cutter> laneCuts, hullCuts, shoulderCuts;
-    // a road's band of one layer: its spine ring, and its mitre pieces at kinks where it has any
-    auto mitredBand = [&](size_t ei, double halfWidth, const std::vector<std::vector<Ring>>& mitres) {
-        if (mitres[ei].empty()) return fromRing(spineRing(g.edges[ei].xy, halfWidth));
-        std::vector<Ring> rings{spineRing(g.edges[ei].xy, halfWidth)};
-        rings.insert(rings.end(), mitres[ei].begin(), mitres[ei].end());
-        return unionRings(rings);
-    };
-    for (size_t li = 0; li < L.lanes.size(); ++li)
-        if (!out.footprints[li].empty()) laneCuts.push_back({out.footprints[li], bounds(out.footprints[li]), L.lanes[li].road(), static_cast<int>(li)});
-    for (size_t ei = 0; ei < g.edges.size(); ++ei) {
-        const EdgeSpec& e = g.edges[ei]; if (e.laneCount() == 0) continue;
-        const RoadClassSpec& c = g.cls(e); const double hw = g.hw(e);
-        PolySet in = fromRing(spineRing(e.xy, hw)); hullCuts.push_back({in, bounds(in), static_cast<int>(ei), -1});
-        if (c.shoulder > 0) { PolySet sh = mitredBand(ei, g.carriagewayHalfWidth(e), shoulderMitres); shoulderCuts.push_back({sh, bounds(sh), static_cast<int>(ei), -1}); }
+    for (size_t k = 0; k < nStoreys; ++k) {   // (before they cut the shoulders and sidewalks below)
+        out.storeys[k].median = withBody(medians[k], false);
+        for (const Polygon2& m : out.storeys[k].median) medianCuts.push_back({PolySet{m}, bounds(m), -1, -1, static_cast<int>(k)});
     }
-    auto overlaps = [](const Box2& a, const Box2& b) { return a.maxX >= b.minX && b.maxX >= a.minX && a.maxY >= b.minY && b.maxY >= a.minY; };
-    auto heightOf = [&](const Cutter& c, const Vec2& q) { return c.edge >= 0 ? H.ownRoad(c.edge, q) : H.own(c.lane, q); };
-    // a median lies between lanes: it stands at the level of the nearest road's carriageway
-    auto medianHeight = [&](const Vec2& q) {
-        double best = 1e300, h = 0.0; const Box2 qb{q.x - 30, q.y - 30, q.x + 30, q.y + 30};
-        for (const Cutter& c : hullCuts) {
-            if (!overlaps(c.box, qb)) continue;
-            const EdgeSpec& e = g.edges[static_cast<size_t>(c.edge)];
-            const double d = H.onRoad(c.edge, q).distance; if (d < best) { best = d; h = H.ownRoad(c.edge, q); }
-        }
-        return h;
-    };
-    // a point INSIDE a piece (a centroid can fall outside a bent one): its largest triangle's centre
-    auto inside = [&](const Polygon2& piece) {
-        const FlatMesh m = triangulateConstrained(piece); double bestA = -1; Vec2 best = piece.outer.empty() ? Vec2() : piece.outer[0];
-        for (const auto& t : m.tris) {
-            const Vec2 &A = m.verts[static_cast<size_t>(t[0])].xy, &B = m.verts[static_cast<size_t>(t[1])].xy, &C = m.verts[static_cast<size_t>(t[2])].xy;
-            const double a = std::fabs(cross(B - A, C - A)); if (a > bestA) { bestA = a; best = (A + B + C) / 3.0; }
-        }
-        return best;
-    };
-    auto cutAtLevel = [&](const PolySet& band, int owner, bool byShoulders) {
-        const Box2 bb = bounds(band);
-        std::vector<PolySet> cuts;
-        // `road`: the cutter's road (-1: a median), one level with the band's own where a stated junction says so
-        auto consider = [&](const PolySet& X, int road, const std::function<double(const Vec2&)>& heightAt) {
-            for (const Polygon2& piece : intersectSets(band, X)) {
-                if (piece.outer.size() < 3) continue;
-                const Vec2 q = inside(piece);
-                if (oneLevelAtJunction(road, owner, q) || std::fabs(heightAt(q) - H.ownRoad(owner, q)) < g.rules.sameLevelDz) cuts.push_back(PolySet{piece});
-            }
-        };
-        for (const std::vector<Cutter>* set : {&laneCuts, &hullCuts})
-            for (const Cutter& c : *set) if (overlaps(c.box, bb)) consider(c.set, c.edge, [&](const Vec2& q) { return heightOf(c, q); });
-        if (byShoulders)
-            for (const Cutter& c : shoulderCuts) if (overlaps(c.box, bb)) consider(c.set, c.edge, [&](const Vec2& q) { return heightOf(c, q); });
-        for (const Polygon2& m : out.median)
-            if (overlaps(bounds(m), bb)) consider(PolySet{m}, -1, medianHeight);
-        return cuts.empty() ? band : differenceSets(band, unionAll(cuts));
-    };
-    static const bool layersFlat = std::getenv("RT_LAYERS_FLAT") != nullptr;   // A/B: the old plan-only cut
-    if (layersFlat) {
-        out.shoulder = shoulders.empty() ? PolySet{} : differenceSets(differenceSets(differenceSets(unionAll(shoulders), hull), out.surface), out.median);
-        out.sidewalk = sidewalks.empty() ? PolySet{} : differenceSets(differenceSets(differenceSets(differenceSets(unionAll(sidewalks), hull), out.surface), out.median), out.shoulder);
-    } else {
-        // each road's bands cut on the shared pool (#317 step 2): a cut reads the lanes, hulls, shoulders and medians, never
-        // another road's band, and the bands are gathered in road order as before
-        std::vector<PolySet> shOf(g.edges.size()), swOf(g.edges.size());
-        std::vector<char> hasSh(g.edges.size(), 0), hasSw(g.edges.size(), 0);
-        engine::parallelRows(static_cast<int>(g.edges.size()), [&](int row) {
-            const size_t ei = static_cast<size_t>(row);
-            const EdgeSpec& e = g.edges[ei]; if (e.laneCount() == 0) return;
-            const RoadClassSpec& c = g.cls(e);
-            if (c.shoulder > 0) { shOf[ei] = cutAtLevel(mitredBand(ei, g.carriagewayHalfWidth(e), shoulderMitres), static_cast<int>(ei), false); hasSh[ei] = 1; }
-            if (c.sidewalk > 0) { swOf[ei] = cutAtLevel(mitredBand(ei, g.sidewalkOuterHalfWidth(e), sidewalkMitres), static_cast<int>(ei), true); hasSw[ei] = 1; }
-        }, 1);   // (one road a task: a long road's bands take many times a short one's)
-        std::vector<PolySet> sh, sw;
-        for (size_t ei = 0; ei < g.edges.size(); ++ei) {
-            if (hasSh[ei]) sh.push_back(std::move(shOf[ei]));
-            if (hasSw[ei]) sw.push_back(std::move(swOf[ei]));
-        }
-        bothAtOnce([&] { out.shoulder = sh.empty() ? PolySet{} : unionAll(sh); }, [&] { out.sidewalk = sw.empty() ? PolySet{} : unionAll(sw); });
-    }
-    // (the two layers given their bodies at once: each reads only itself, #317 step 2)
-    bothAtOnce([&] { out.shoulder = withBody(out.shoulder, false); }, [&] { out.sidewalk = withBody(out.sidewalk, true); });
+    // each road's shoulder and sidewalk on the shared pool (#317 step 2): a cut reads the lanes, hulls, shoulders and
+    // medians, never another road's band
+    std::vector<PolySet> shoulderOf(nRoads), sidewalkOf(nRoads);
+    parallelRows(static_cast<int>(nRoads), [&](int i) {
+        const size_t ei = static_cast<size_t>(i);
+        if (!shoulderBand[ei].empty()) shoulderOf[ei] = cutAtLevel(shoulderBand[ei], i, {&laneCuts, &hullCuts, &medianCuts});
+        if (!sidewalkBand[ei].empty()) sidewalkOf[ei] = cutAtLevel(sidewalkBand[ei], i, {&laneCuts, &hullCuts, &shoulderCuts, &medianCuts});
+    }, 1);   // (one road a task: a long road's bands take many times a short one's)
+    const std::vector<PolySet> shoulders = layerByStorey(levels, std::move(shoulderOf), pairs, storeyOf, nStoreys);
+    const std::vector<PolySet> sidewalks = layerByStorey(levels, std::move(sidewalkOf), pairs, storeyOf, nStoreys);
+    parallelRows(static_cast<int>(nStoreys * 2), [&](int i) {
+        const size_t k = static_cast<size_t>(i / 2);
+        if (i % 2 == 0) out.storeys[k].shoulder = withBody(shoulders[k], false); else out.storeys[k].sidewalk = withBody(sidewalks[k], true);
+    }, 1);
+    // the city's plan of them: the storeys', laid flat
+    auto flat = [&](PolySet Storey::*layer) { std::vector<PolySet> all; for (const Storey& st : out.storeys) all.push_back(st.*layer); return joined(all); };
+    bothAtOnce([&] { out.shoulder = flat(&Storey::shoulder); }, [&] { out.sidewalk = flat(&Storey::sidewalk); });
+    out.median = flat(&Storey::median);
     out.islands.clear(); out.enclosedBlocks = 0;
     for (const Polygon2& p : out.surface) for (const Ring& h : p.holes) { double a = std::fabs(signedArea(h)); if (a > 1.0 && a < 2000.0) out.islands.push_back(a); else if (a >= 2000.0) ++out.enclosedBlocks; }
 }
@@ -654,8 +733,9 @@ void buildSurfaces(const RoadLabGraph& g, const LaneSet& L, DeckHeight& H, Pavem
     std::fprintf(stderr, "lanelab: surfaces %zu tris: cdt %.1f s, cover %.1f s, heights %.1f s (%u threads), weld %.1f s, decks %.1f s\n", T.tris.size(), sCdt, sCover, sHeights, nThreads, sWeld, std::chrono::duration<double>(std::chrono::steady_clock::now() - tD0).count());
 }
 
-std::vector<FlatMesh> layerMeshes(const RoadLabGraph& g, const DeckHeight& H, const PolySet& layer, const std::vector<int>& roads, std::vector<Vec2>* spanning, const std::vector<double>* band) {
+std::vector<FlatMesh> layerMeshes(const RoadLabGraph& g, const DeckHeight& H, const PolySet& layer, const std::vector<int>& roads, std::vector<Vec2>* spanning, const std::vector<double>* band, const std::vector<int>* storey) {
     std::vector<FlatMesh> out; const std::vector<char> want = H.edgeFlags(roads);
+    const std::vector<char> own = storey ? H.edgeFlags(*storey) : std::vector<char>();
     // ON THE SHARED POOL (#317 step 2): every polygon triangulated, then every vertex's height, each its own item (a
     // sidewalk layer is a few polygons the size of a town, so the vertices, not the polygons, are what spread), then
     // each polygon's steep triangles dropped -- all of it written per polygon and gathered in polygon order below
@@ -668,7 +748,7 @@ std::vector<FlatMesh> layerMeshes(const RoadLabGraph& g, const DeckHeight& H, co
             for (size_t k = 0; k < meshes[i].verts.size(); ++k) vertexOf.emplace_back(static_cast<uint32_t>(i), static_cast<uint32_t>(k));
     parallelRows(static_cast<int>(vertexOf.size()), [&](int j) {
         DeckVertex& v = meshes[vertexOf[static_cast<size_t>(j)].first].verts[vertexOf[static_cast<size_t>(j)].second];
-        v.z = H.layerHeight(want, roads, v.xy, band);
+        v.z = H.layerHeight(want, roads, v.xy, band, storey ? &own : nullptr);
     });
     std::vector<std::vector<Vec2>> spanningOf(np);
     std::vector<char> kept(np, 0);
@@ -704,6 +784,20 @@ std::vector<FlatMesh> layerMeshes(const RoadLabGraph& g, const DeckHeight& H, co
         if (kept[i]) out.push_back(std::move(meshes[i]));
     }
     (void)g; return out;
+}
+
+std::vector<FlatMesh> layerMeshes(const RoadLabGraph& g, const DeckHeight& H, const Pavement& pavement, LayerKind kind, std::vector<Vec2>* spanning, std::vector<int>* storeyOf) {
+    const std::vector<int> roads = layerRoads(g, kind == kMedianLayer);
+    const std::vector<double> band = layerBands(g, kind);
+    std::vector<FlatMesh> out;
+    if (roads.empty()) return out;
+    for (size_t k = 0; k < pavement.storeys.size(); ++k) {
+        const Storey& s = pavement.storeys[k];
+        for (FlatMesh& m : layerMeshes(g, H, kind == kShoulderLayer ? s.shoulder : kind == kSidewalkLayer ? s.sidewalk : s.median, roads, spanning, &band, &s.roads)) {
+            out.push_back(std::move(m)); if (storeyOf) storeyOf->push_back(static_cast<int>(k));
+        }
+    }
+    return out;
 }
 
 std::vector<int> layerRoads(const RoadLabGraph& g, bool anyRoad) {

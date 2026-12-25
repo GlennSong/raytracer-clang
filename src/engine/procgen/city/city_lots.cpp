@@ -1509,16 +1509,24 @@ static bool sculptCarPark(LotBuilding& g, const Poly2& poly, Vec2 frontage, uint
     const int nAlong = static_cast<int>((sy1 - sy0) / stallW);
     if (nAlong * (single ? 1 : 2) * nMod < 6) return false;   // two or three stalls is a driveway, not a car park
     const Vec3 up(0, 1, 0);
-    const Vec3 asphalt(0.075, 0.075, 0.08), white(0.90, 0.90, 0.87);
+    const Vec3 asphalt(0.085, 0.085, 0.090);   // (the streets')
     RenderMesh m;
-    auto quad = [&](Real a0, Real b0, Real a1, Real b1, Real h, const Vec3& col) { emitPlanRect(m, f, a0, b0, a1, b1, h, col); };
-    const Real ax0 = mx0 - 0.3, ax1 = mx0 + nMod * module + 0.3;
-    quad(ax0, f.y0 + verge, ax1, sy0 + nAlong * stallW + 0.3, 0.05, asphalt);
+    // THE ASPHALT KNOWS ITS STALLS (Surface::CarPark, ADR-0795): each piece's mesh UV is the metres from its aisle's middle and
+    // along the aisle from the first stall's line, or, where it is only driven on, from a drive's middle and below -1. The
+    // surface draws the stall lines, the oil and the wear from it: the paint is on the asphalt, not strips laid over it.
+    auto aisleOf = [&](int k) { return single ? mx0 + aisleW * 0.5 : mx0 + k * module + module * 0.5; };   // its centre line
+    const Real ax0 = mx0 - 0.3, ax1 = mx0 + nMod * module + 0.3, halfLine = 0.06;
+    for (int k = 0; k < nMod; ++k) {
+        const Real ac = aisleOf(k);
+        emitPlanRect(m, f, k == 0 ? ax0 : mx0 + k * module, sy0 - halfLine, k + 1 == nMod ? ax1 : mx0 + (k + 1) * module, sy0 + nAlong * stallW + 0.3, 0.05, asphalt,
+                     [&](Real a, Real b) { return Vec2(a - ac, b - sy0); });
+    }
+    emitPlanRect(m, f, ax0, f.y0 + verge, ax1, sy0 - halfLine, 0.05, asphalt, [&](Real a, Real b) { return Vec2(b - (sy0 - frontAisle * 0.5), -1 - (a - ax0)); });
     const Real gx = (ax0 + ax1) * 0.5;
     // the drive out to the street, through the verge
     Real yOut = f.y0 + verge;
     while (yOut > f.y0 - 14 && pointInPolygon(poly, f.W(gx, yOut - 0.25))) yOut -= 0.25;
-    quad(gx - 3.0, yOut, gx + 3.0, f.y0 + verge, 0.05, asphalt);
+    emitPlanRect(m, f, gx - 3.0, yOut, gx + 3.0, f.y0 + verge, 0.05, asphalt, [&](Real a, Real b) { return Vec2(a - gx, -1 - (b - yOut)); });
     {
         Poly2 a{f.W(ax0, f.y0 + verge), f.W(ax1, f.y0 + verge), f.W(ax1, sy0 + nAlong * stallW + 0.3), f.W(ax0, sy0 + nAlong * stallW + 0.3)};
         Poly2 d{f.W(gx - 3.0, yOut), f.W(gx + 3.0, yOut), f.W(gx + 3.0, f.y0 + verge), f.W(gx - 3.0, f.y0 + verge)};
@@ -1528,13 +1536,9 @@ static bool sculptCarPark(LotBuilding& g, const Poly2& poly, Vec2 frontage, uint
     }
     int stalls = 0;
     for (int k = 0; k < nMod; ++k) {
-        const Real ac = single ? mx0 + aisleW * 0.5 : mx0 + k * module + module * 0.5;   // the aisle's centre line
+        const Real ac = aisleOf(k);
         for (int side = single ? 1 : -1; side <= 1; side += 2) {
             const Real xa = ac + side * aisleW * 0.5, xb = ac + side * (aisleW * 0.5 + stallL);
-            for (int s = 0; s <= nAlong; ++s) {   // the stall lines
-                const Real y = sy0 + s * stallW;
-                quad(std::min(xa, xb) + (side < 0 ? 0.4 : 0), y - 0.06, std::max(xa, xb) - (side > 0 ? 0.4 : 0), y + 0.06, 0.07, white);
-            }
             for (int s = 0; s < nAlong; ++s) {
                 LotBuilding::Area ar;
                 ar.kind = "car_bay";
@@ -1555,7 +1559,7 @@ static bool sculptCarPark(LotBuilding& g, const Poly2& poly, Vec2 frontage, uint
         addPath(g, f.W(gx, yOut), f.W(gx, yCross), 1.5, kFootwayKind);
         std::vector<Real> xs{gx};
         for (int k = 0; k < nMod; ++k) {
-            const Real ac = single ? mx0 + aisleW * 0.5 : mx0 + k * module + module * 0.5;
+            const Real ac = aisleOf(k);
             xs.push_back(ac);
             addPath(g, f.W(ac, yCross), f.W(ac, yEnd), 1.5, kFootwayKind, false);
         }
@@ -1590,7 +1594,7 @@ static bool sculptCarPark(LotBuilding& g, const Poly2& poly, Vec2 frontage, uint
     const Vec3 poleCol(0.38, 0.39, 0.41), lampCol(1.0, 0.92, 0.75);
     const Vec3 u3(f.u.x, 0, f.u.y), v3(f.v.x, 0, f.v.y);
     for (int k = 0; k < nMod; ++k) {
-        const Real xs = single ? mx0 + aisleW * 0.5 : mx0 + k * module + module * 0.5, ys = sy0 + nAlong * stallW + 0.05;
+        const Real xs = aisleOf(k), ys = sy0 + nAlong * stallW + 0.05;
         if (ys + 0.4 > f.y1) continue;
         emitBox(kit, Scope::inFrame(f, xs - 0.1, ys, 0, Vec3(0.2, 7.5, 0.2)), PartId::Metal, poleCol);
         emitBox(kit, Scope::inFrame(f, xs - 0.25, ys - 1.6, 7.5, Vec3(0.5, 0.2, 1.8)), PartId::Metal, poleCol);

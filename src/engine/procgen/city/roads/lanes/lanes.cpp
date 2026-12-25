@@ -393,7 +393,7 @@ std::vector<SurfaceStep> surfaceSteps(const Result& r, double kerb) {
         const std::vector<int> roads = layerRoads(g, ls.anyRoad); if (roads.empty()) continue;
         const std::vector<char> want = r.heights->edgeFlags(roads); const std::vector<double> band = layerBands(g, ls.kind);
         {   // triangles the mesher drops for bridging two levels: the condition is worth naming even though the mesh no longer shows it
-            std::vector<Vec2> spanning; (void)layerMeshes(g, *r.heights, *ls.set, roads, &spanning, &band);
+            std::vector<Vec2> spanning; (void)layerMeshes(g, *r.heights, r.pavement, ls.kind, &spanning);
             for (const Vec2& c : spanning) { SurfaceStep st2; st2.at = c; st2.a = ls.name; st2.kind = 2; st2.length = 1.0; out.push_back(st2); }
         }
         auto walk = [&](const Ring& ring, bool hole) {

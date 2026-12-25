@@ -35,9 +35,18 @@ struct Surface {
 
 struct PairStats { double sameLevelArea = 0, separatedArea = 0, dz = 0; double minDz = 1e9; Vec2 minAt; };   // minDz: smallest deck-to-deck gap over the SEPARATED triangles
 
+// ONE STOREY OF THE CITY'S ROADS (road_levels.h, ADR-0794): roads of which none passes over another, with their shoulders,
+// sidewalks and medians. A freeway over a street is on another storey than the street, so each one's layers have their own outline.
+// These are what is drawn; Pavement::shoulder, ::sidewalk and ::median are these laid flat, for what asks about plan (the blocks, the map).
+struct Storey {
+    std::vector<int> roads;                 // edges of the graph, in its order
+    PolySet shoulder, sidewalk, median;
+};
+
 struct Pavement {
     std::vector<PolySet> footprints;        // per lane, after closing pieces were merged in
-    PolySet surface, shoulder, sidewalk, median;
+    std::vector<Storey> storeys;            // the layers, level by level
+    PolySet surface, shoulder, sidewalk, median;   // in plan
     std::vector<std::vector<int>> partners; // per lane
     std::map<std::pair<int, int>, PairStats> pairs;
     std::vector<Surface> decks;
@@ -90,7 +99,8 @@ struct FlatMesh { std::vector<DeckVertex> verts; std::vector<std::array<int, 3>>
 // the drop leaves a gap under the upper deck's edge instead of a wall-sided block (Glenn's ramp cube).
 // `band`: this layer's width per edge (layerBands): a vertex stands at the level of the road whose band of THIS
 // layer reaches it, not of whatever lane is nearest in plan (a deck overhead).
-std::vector<FlatMesh> layerMeshes(const RoadLabGraph& g, const DeckHeight& H, const PolySet& layer, const std::vector<int>& roads, std::vector<Vec2>* spanning = nullptr, const std::vector<double>* band = nullptr);
+std::vector<FlatMesh> layerMeshes(const RoadLabGraph& g, const DeckHeight& H, const PolySet& layer, const std::vector<int>& roads, std::vector<Vec2>* spanning = nullptr, const std::vector<double>* band = nullptr,
+                                  const std::vector<int>* storey = nullptr);   // `storey`: the layer is these roads', and stands at their level
 // Lane bounding boxes binned on a coarse grid: a point tests only the lanes whose box covers its cell, in
 // ascending lane order (so "first lane found" answers match a full scan). Shared by the cover pass, the
 // mesher's seam/junction/paint queries and the surface-step audit.
@@ -106,6 +116,9 @@ std::vector<int> layerRoads(const RoadLabGraph& g, bool anyRoad);
 // Each edge's width of one layer (0 where it has none): the reach of its sidewalk, shoulder or median band.
 enum LayerKind { kSidewalkLayer = 0, kShoulderLayer = 1, kMedianLayer = 2 };
 std::vector<double> layerBands(const RoadLabGraph& g, LayerKind kind);
+// A LAYER AS IT IS DRAWN, storey by storey. `storeyOf`: which storey each piece is of.
+std::vector<FlatMesh> layerMeshes(const RoadLabGraph& g, const DeckHeight& H, const Pavement& pavement, LayerKind kind, std::vector<Vec2>* spanning = nullptr,
+                                  std::vector<int>* storeyOf = nullptr);
 
 }  // namespace roads::lanes
 }  // namespace engine

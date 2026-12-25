@@ -5,6 +5,7 @@
 #include <fstream>
 #include "engine/procgen/city/roads/lanes/geom2d.h"
 #include "engine/procgen/city/roads/lanes/deck_mesh.h"
+#include "engine/procgen/city/roads/lanes/road_levels.h"
 #include "engine/mesh_audit.h"
 #include "engine/mesh_builder.h"
 #include <array>
@@ -1292,8 +1293,8 @@ TEST_CASE(lanes_every_deck_triangle_faces_its_normal) {
 // A STREET'S SIDEWALK RUNS ON UNDER A BRIDGE (Glenn, 2026-10-15: "where the elevated train deck goes over the sidewalk
 // it removes that part of the sidewalk underneath it"). Shoulders and sidewalks were cut by every lane in PLAN; now
 // only by what stands at their level. Under the light-rail lab's raised track and the ring city's ring, a street's
-// sidewalk must lie inside the bridge lanes' footprints, metres under them (none did with the plan-only cut, which
-// RT_LAYERS_FLAT=1 still gives: 0, 0 and 0; 150, 450 and 301 m2 at the interchange now).
+// sidewalk must lie inside the bridge lanes' footprints, metres under them (none did with the plan-only cut: 0, 0 and 0;
+// 150, 450 and 301 m2 at the interchange now).
 TEST_CASE(lanes_a_sidewalk_runs_on_under_a_bridge) {
   for (const char* scn : {"light_rail_lab", "ring_city"}) {
     const Result& r = scene(scn);
@@ -1313,8 +1314,7 @@ TEST_CASE(lanes_a_sidewalk_runs_on_under_a_bridge) {
     // lane above it"): the outline ran on under the deck, but each vertex took the height of the nearest lane in
     // plan -- the deck overhead -- and the triangles spanning the two levels were dropped as too steep
     double meshed = 0;
-    const std::vector<double> band = layerBands(r.graph, kSidewalkLayer);
-    for (const FlatMesh& m : layerMeshes(r.graph, *r.heights, r.pavement.sidewalk, layerRoads(r.graph, false), nullptr, &band)) {
+    for (const FlatMesh& m : layerMeshes(r.graph, *r.heights, r.pavement, kSidewalkLayer)) {
         for (const auto& t : m.tris) {
             const DeckVertex &a = m.verts[static_cast<size_t>(t[0])], &b = m.verts[static_cast<size_t>(t[1])], &c = m.verts[static_cast<size_t>(t[2])];
             const Vec2 q = (a.xy + b.xy + c.xy) / 3.0; const double z = (a.z + b.z + c.z) / 3.0;
@@ -1334,6 +1334,93 @@ TEST_CASE(lanes_a_sidewalk_runs_on_under_a_bridge) {
   }
 }
 
+// A ROAD OVER ANOTHER KEEPS ITS OWN EDGES, AND SO DOES THE ONE UNDER IT (ADR-0794; Glenn, 2026-12-24: "for the freeway over
+// other roads we can't really seem to know that one is above the other and it makes a lot of weird geo around roads that
+// overlap"). Shoulders and barriers were joined in one plan, where two crossing roads are one shape: both roads lost
+// their edges inside it. Walked along both carriageways of each freeway, 60 m either way of the crossing.
+TEST_CASE(lanes_crossing_freeways_both_keep_their_shoulders_and_barriers) {
+    const Result& r = scene("freeway_cross");
+    const std::vector<ParapetRun> runs = parapetRuns(r);
+    int looked = 0, shouldered = 0, walled = 0;
+    for (const char* id : {"ew_a", "ew_b", "ns_a", "ns_b"}) {
+        const int ei = r.graph.index.at(id); const EdgeSpec& e = r.graph.edges[static_cast<size_t>(ei)];
+        const double shoulderMid = r.graph.hw(e) + 0.5 * r.graph.cls(e).shoulder, edge = r.graph.carriagewayHalfWidth(e);
+        const Storey* storey = nullptr;
+        for (const Storey& s : r.pavement.storeys) if (std::count(s.roads.begin(), s.roads.end(), ei)) storey = &s;
+        CHECK(storey != nullptr); if (!storey) continue;
+        const double middle = r.heights->onRoad(ei, Vec2(0, 0)).station;
+        for (double s = middle - 60; s <= middle + 60; s += 1.0)
+            for (const double side : {-1.0, 1.0}) {
+                const Vec2 at = pointAt(e.xy, e.s, s), ahead = pointAt(e.xy, e.s, s + 0.5) - at, n = Vec2(-ahead.y, ahead.x) / ahead.length() * side;
+                ++looked;
+                shouldered += contains(storey->shoulder, at + n * shoulderMid);
+                const Vec2 rim = at + n * edge; const double z = r.heights->ownRoad(ei, rim);
+                bool near = false;
+                for (const ParapetRun& run : runs) for (size_t k = 0; k < run.pts.size() && !near; ++k) near = distance(run.pts[k], rim) < 1.0 && std::fabs(run.z[k] - z) < 0.5;
+                walled += near;
+            }
+    }
+    std::printf("    [levels] freeway_cross, %d looks: %d with a shoulder, %d with a barrier\n", looked, shouldered, walled);
+    CHECK(looked > 900); CHECK(shouldered == looked); CHECK(walled == looked);
+    // and no triangle of any layer hangs between the two levels, with no island between the bridges
+    for (const LayerKind kind : {kSidewalkLayer, kShoulderLayer, kMedianLayer}) { std::vector<Vec2> spanning; layerMeshes(r.graph, *r.heights, r.pavement, kind, &spanning); CHECK(spanning.empty()); }
+    CHECK(setArea(r.pavement.median) == 0.0);
+}
+
+// A FREEWAY'S ASPHALT IS ITS OWN PART, and it and the shoulder say where each point lies on the road (ADR-0795): the wear is
+// drawn from that -- the wheel tracks from the metres to the lane's middle, the rumble strip from the metres past the lanes.
+TEST_CASE(lanes_a_freeways_asphalt_and_shoulder_know_where_they_lie) {
+    const Result& r = scene("freeway_cross");
+    std::map<std::string, RenderMesh> parts;
+    for (NamedMesh& m : buildMeshes(r)) parts[m.name] = std::move(m.mesh);
+    CHECK(!parts["freeway"].indices.empty() && !parts["asphalt"].indices.empty() && !parts["shoulder"].indices.empty());
+    auto roadAt = [&](const Vertex& v) {   // the road this height at v, nearest by its middle line
+        const Vec2 q(v.position.x, v.position.z); int best = -1; double bd = 1e300;
+        for (size_t e = 0; e < r.graph.edges.size(); ++e) {
+            const double d = r.heights->onRoad(static_cast<int>(e), q).distance;
+            if (d < bd && std::fabs(r.heights->ownRoad(static_cast<int>(e), q) - v.position.y) < r.graph.rules.sameLevelDz) { bd = d; best = static_cast<int>(e); }
+        }
+        return best;
+    };
+    auto freeway = [&](int e) { return e >= 0 && r.graph.edges[static_cast<size_t>(e)].cls == "freeway"; };
+    // (not where the two streets cross the freeway on the level: there a point has two roads)
+    auto atStreet = [](const Vertex& v) { return std::fabs(std::fabs(v.position.x) - 420.0) < 20.0 && std::fabs(v.position.z) < 35.0; };
+    size_t wrongPart = 0, offLane = 0, offEdge = 0;
+    for (const Vertex& v : parts["freeway"].vertices) { wrongPart += !atStreet(v) && !freeway(roadAt(v)); offLane += std::fabs(v.u) > 0.5 * r.graph.classes.at("freeway").lanes.w + 0.3; }
+    for (const Vertex& v : parts["asphalt"].vertices) wrongPart += !atStreet(v) && freeway(roadAt(v));
+    for (const Vertex& v : parts["shoulder"].vertices) {
+        if (atStreet(v)) continue;
+        const int e = roadAt(v); if (e < 0) { ++offEdge; continue; }
+        const double out = r.heights->onRoad(e, Vec2(v.position.x, v.position.z)).distance - r.graph.hw(r.graph.edges[static_cast<size_t>(e)]);
+        offEdge += std::fabs(std::max(0.0, out) - v.u) > 0.05;
+    }
+    std::printf("    [wear] freeway %zu, asphalt %zu, shoulder %zu vertices: %zu in the wrong part, %zu off their lane, %zu off their edge\n",
+                parts["freeway"].vertices.size(), parts["asphalt"].vertices.size(), parts["shoulder"].vertices.size(), wrongPart, offLane, offEdge);
+    CHECK(wrongPart == 0); CHECK(offLane == 0); CHECK(offEdge == 0);
+}
+
+// What the file states is believed before any height: a stated bridge is two surfaces though the two stand level there.
+TEST_CASE(lanes_a_stated_bridge_is_two_surfaces_at_any_height) {
+    const Result& r = scene("freeway_cross");
+    RoadLabGraph g = r.graph; const int ew = g.index.at("ew_a"), street = g.index.at("street_w");
+    const Vec2 at(-420, -11);
+    CHECK(RoadLevels(g, *r.heights).oneSurface(ew, street, at) == RoadLevels(g, *r.heights).oneSurface(street, ew, at));
+    const bool level = std::fabs(r.heights->ownRoad(ew, at) - r.heights->ownRoad(street, at)) < g.rules.sameLevelDz;
+    CHECK(level);
+    g.crossings.clear(); CrossingSpec c; c.a = "ew_a"; c.b = "street_w"; c.kind = "bridge"; c.at = at; g.crossings.push_back(c);
+    CHECK(!RoadLevels(g, *r.heights).oneSurface(ew, street, at));
+    CHECK(!RoadLevels(g, *r.heights).oneSurface(street, ew, at));
+}
+
+// Each road takes the lowest storey free of those it passes over or under; a city with no crossing at two levels has one.
+TEST_CASE(lanes_roads_are_sorted_into_the_fewest_storeys_in_order) {
+    CHECK(sortIntoStoreys({{}, {}, {}}) == (std::vector<int>{0, 0, 0}));
+    CHECK(sortIntoStoreys({{1}, {0, 2}, {1}}) == (std::vector<int>{0, 1, 0}));
+    CHECK(sortIntoStoreys({{1, 2}, {0, 2}, {0, 1}}) == (std::vector<int>{0, 1, 2}));
+    CHECK(scene("curve_blocks").pavement.storeys.size() == 1);
+    CHECK(scene("freeway_cross").pavement.storeys.size() == 2);
+}
+
 // NOTHING ELEVATED IS SEE-THROUGH FROM BELOW (Glenn, 2026-10-13: "the elevated freeway/rail undercarriage when viewed
 // from below can be seen through"). engine::auditUndersides over every lab graph with a deck: every walkable surface
 // more than 2 m over the ground has something facing down within 3 m under it. The island's bake had 8512 open (rt_bake
@@ -1349,7 +1436,7 @@ TEST_CASE(lanes_no_elevated_surface_is_see_through_from_below) {
         const UndersideAudit u = auditUndersides(
             refs,
             [](const std::string& n) {
-                return n == "asphalt" || n == "shoulder" || n == "sidewalk" || n == "median" || n == "ballast" || n == "platform" || n == "concrete";
+                return standsOn(n) || n == "concrete";
             },
             [&r](double x, double z) { return r.hasTerrain ? r.terrain.sampleDrawn(x, z) : 0.0; });
         if (u.open > 0) {
@@ -1377,7 +1464,7 @@ TEST_CASE(lanes_no_elevated_deck_is_see_through_from_an_angle) {
     // crack between the step face and the soffit (2026-10-14: merged within 2 mm now). Shoulders and sidewalks cut per
     // road at their own level (2026-10-15) tessellate differently, which moves the eyes (one per walkable top): the same
     // slab-corner ties sample as 1 on the relief crossing and 6 at the interchange -- the geometry along each new look is
-    // identical under RT_LAYERS_FLAT=1 (RT_SEE_THROUGH_RAY). #142's along-the-road partner pull (2026-11-10) lifts a
+    // identical with the old plan-only cut (RT_SEE_THROUGH_RAY). #142's along-the-road partner pull (2026-11-10) lifts a
     // low deck at (-38, 70) 0.3 m, which moves the eyes again: one more slab-corner tie there, 7 (the same look,
     // RT_SEE_THROUGH_RAY with the direction normalised, meets the soffit's front in both builds).
     // Re-pinned (ADR-0479, 2026-11-20): system_interchange 7 -> 8, freeway_cross_relief 1 -> 0, 13 in all as before. The
@@ -1390,7 +1477,7 @@ TEST_CASE(lanes_no_elevated_deck_is_see_through_from_an_angle) {
         std::vector<NamedMeshRef> refs;
         for (const NamedMesh& nm : meshes) refs.push_back({nm.name, &nm.mesh});
         const SeeThroughAudit u = auditSeeThrough(
-            refs, [](const std::string& n) { return n == "asphalt" || n == "shoulder" || n == "sidewalk" || n == "median" || n == "ballast" || n == "platform"; },
+            refs, [](const std::string& n) { return standsOn(n); },
             [&r](double x, double z) { return r.hasTerrain ? r.terrain.sampleDrawn(x, z) : 0.0; });
         std::printf("    [see-through] %-20s %6zu eyes (%zu inside solids), %6zu of %6zu looks see through", scn, u.eyes, u.insideSolid, u.through, u.looks);
         if (u.through) std::printf(" -- first from %.1f %.1f %.1f looking %.2f %.2f %.2f", u.firstEye.x, u.firstEye.y, u.firstEye.z, u.firstDir.x, u.firstDir.y, u.firstDir.z);

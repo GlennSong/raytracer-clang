@@ -209,6 +209,16 @@ Scope insetScope(const Scope& s, Real d);
 inline void emitPlanRect(RenderMesh& m, const SiteFrame& f, Real a0, Real b0, Real a1, Real b1, Real h, const Vec3& col) {
     MeshBuilder::emitQuad(m, f.P(a0, b0, h), f.P(a0, b1, h), f.P(a1, b1, h), f.P(a1, b0, h), Vec3(0, 1, 0), col);
 }
+// ...whose mesh UV says where each point lies, in metres: `uv(a, b)` of a point of the frame
+template <typename UvAt>
+inline void emitPlanRect(RenderMesh& m, const SiteFrame& f, Real a0, Real b0, Real a1, Real b1, Real h, const Vec3& col, const UvAt& uv) {
+    const std::size_t first = m.vertices.size();
+    emitPlanRect(m, f, a0, b0, a1, b1, h, col);
+    for (std::size_t i = first; i < m.vertices.size(); ++i) {
+        const Vec2 q = f.toFrame(Vec2(m.vertices[i].position.x, m.vertices[i].position.z)), at = uv(q.x, q.y);
+        m.vertices[i].u = static_cast<float>(at.x); m.vertices[i].v = static_cast<float>(at.y);
+    }
+}
 
 // Build a ground-plane scope from a footprint polygon: its oriented bounding box
 // becomes the box footprint, raised to `height` along +Y, sitting at ground

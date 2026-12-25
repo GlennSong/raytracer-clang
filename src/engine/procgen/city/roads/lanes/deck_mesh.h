@@ -199,6 +199,12 @@ struct ParapetRun {
 };
 std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census = nullptr);
 
+// The parts of buildMeshes a person or a car stands on, by name: what the audits of the decks look at.
+inline bool standsOn(const std::string& mesh) {
+    for (const char* n : {"asphalt", "freeway", "shoulder", "sidewalk", "median", "ballast", "platform"}) if (mesh == n) return true;
+    return false;
+}
+
 }  // namespace roads::lanes
 }  // namespace engine
 

@@ -19,6 +19,7 @@
 #include "engine/procgen/city/lot_cache.h"
 #ifdef RT_ROADS_LANES
 #include "engine/procgen/city/roads/lanes/city_producer.h"
+#include "engine/procgen/city/roads/lanes/deck_mesh.h"   // standsOn
 #include "engine/procgen/city/roads/lanes/lots_producer.h"
 #endif
 
@@ -229,7 +230,7 @@ int audit(const std::string& dir) {
         if (std::sscanf(p, "%lf,%lf,%lf,%lf,%lf", &sx0, &sz0, &sx1, &sz1, &sstep) == 5) engine::printSection(refs, sx0, sz0, sx1, sz1, sstep);
     });
     const engine::UndersideAudit u = engine::auditUndersides(
-        refs, [](const std::string& n) { return n == "asphalt" || n == "shoulder" || n == "sidewalk" || n == "median" || n == "ballast" || n == "platform" || n == "concrete"; },
+        refs, [](const std::string& n) { return engine::roads::lanes::standsOn(n) || n == "concrete"; },
         groundAt);
     engine::printUndersideAudit(u, 20);
     // RT_UNDERSIDE_SAMPLES=N: N open tops in each of the five worst squares
@@ -253,7 +254,7 @@ int audit(const std::string& dir) {
     }
     // SEE-THROUGH FROM AN ANGLE: from a person standing under each deck, looking up at 45 deg all round
     const engine::SeeThroughAudit st = engine::auditSeeThrough(
-        refs, [](const std::string& n) { return n == "asphalt" || n == "shoulder" || n == "sidewalk" || n == "median" || n == "ballast" || n == "platform"; },
+        refs, [](const std::string& n) { return engine::roads::lanes::standsOn(n); },
         groundAt);
     std::printf("    [see-through] %zu eyes under decks (%zu inside solids skipped), %zu of %zu looks see through\n", st.eyes,
                 st.insideSolid, st.through, st.looks);

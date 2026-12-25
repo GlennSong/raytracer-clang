@@ -123,6 +123,7 @@ layout(set = 0, binding = 27) uniform sampler2D rainLightTex;
 #include "sea_caps.glsl"   // the sea's wave trains' phases and its whitecaps: shared text the CPU runs too (ADR-0619)
 // (the procedural surfaces -- brick, asphalt, paving and the rest, by surface id -- live in surfaces.glsl, shared with
 // the rays' hits, ADR-0640)
+#include "surface_ids.glsl"
 #include "surfaces.glsl"
 // Natural ground (Surface::TerrainGround, id 13): the biome colour is baked in
 // the vertex colour (grass/rock/sand/snow/sea floor); add fine albedo GRAIN so
@@ -1314,7 +1315,7 @@ void main() {
             // it (`puddle`, by id), only flat ground. A puddle is a flat mirror of water: the floor darkened under it,
             // the roughness water's, the normal the face's (the reflections show the street in it); rings while it
             // rains (the rain at the camera). As the ground dries they shrink back into the dips and the gutters.
-            const uint poolId = sid == SURF_CARRIAGEWAY || sid == SURF_ROADPAINT ? 7u : sid == SURF_KERBEDWALK ? 8u : sid;   // (pools as asphalt's, as paving's)
+            const uint poolId = SURF_POOLS_AS(sid);   // (pools as asphalt's, as paving's)
             if (wet > g.puddles.x && poolId < 24u && geomN.y > 0.96) {
                 const float share = g.puddle[poolId >> 2u][poolId & 3u];
                 if (share > 0.0) {

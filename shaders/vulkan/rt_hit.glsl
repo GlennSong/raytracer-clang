@@ -13,6 +13,7 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Wor
 #endif
 #define SURF_NO_DERIVATIVES
 #include "terrain_albedo.glsl"
+#include "surface_ids.glsl"
 #include "surfaces.glsl"
 
 // WHAT A HIT TAKES OF THE SCENE PASS'S LOOK (ADR-0640; the caller sets it, as lightMinDist): bit 1 its procedural

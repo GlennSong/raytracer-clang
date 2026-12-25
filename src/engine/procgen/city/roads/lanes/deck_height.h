@@ -51,7 +51,10 @@ public:
     double layerHeight(const std::vector<int>& roads, const Vec2& p) const;
     // `band`: the layer's width per edge (pavement.h layerBands). With it, the level is the one of the nearest lane
     // whose road's band of THIS layer reaches p: a sidewalk 30 cm beside a freeway deck overhead is the street's.
-    double layerHeight(const std::vector<char>& wantEdge, const std::vector<int>& roads, const Vec2& p, const std::vector<double>* band = nullptr) const;
+    // `storey` (a flag per edge): the layer is these roads' (pavement.h Storey), so the level is always one of theirs; the
+    // roads at that level still give the height, whichever storey they are on, so two storeys' layers meet flush.
+    double layerHeight(const std::vector<char>& wantEdge, const std::vector<int>& roads, const Vec2& p, const std::vector<double>* band = nullptr,
+                       const std::vector<char>* storey = nullptr) const;
     std::vector<char> edgeFlags(const std::vector<int>& roads) const;
 
 private:

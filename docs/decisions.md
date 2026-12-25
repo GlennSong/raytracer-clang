@@ -34257,3 +34257,69 @@ lane but per street"; "is there a way to make the road markings look like they'r
 paving and 28 as flat paint.
 
 **Revisit** if the extra road triangles cost a big city too much load time or physics memory: coarser cuts, or cutting in the bake.
+
+## ADR-0794 — Roads sorted into storeys: where one passes over another, both keep their edges
+
+**Status:** Accepted (2026-12-24). Glenn: "for the freeway over other roads we can't really seem to know that one is above the
+other and it makes a lot of weird geo around roads that overlap"; "author the code in a non hacky way"; "one source of truth".
+
+**Before.** The road file says how every two roads meet: at a junction, or by a bridge. The driving lanes followed it. The
+shoulders, sidewalks, medians and barriers did not: each was cut at its own level, then joined with all the others in one
+flat plan, and its height was guessed back afterwards. In a flat plan a freeway and the road under it are one shape, so
+both lost their edges inside it: shoulders stopped, barriers broke off or crossed the lanes, slabs hung between the two
+levels, and the gap between two bridges was read as a grass traffic island.
+
+**Now.**
+- *One question, one answer* (`RoadLevels`, road_levels.h): are these two roads one surface here? A stated junction: yes. A
+  stated bridge: no. Neither (a ramp beside its freeway): by their designed heights. Everything that asks goes through it.
+- *Storeys* (`Pavement::storeys`). Roads are sorted so that no two on one storey pass over each other anywhere. Each storey
+  has its own shoulders, sidewalks and medians, and these are what is drawn. The flat plan (blocks, map) is made from them.
+- *Barriers* follow each storey's outline. One stops where its road runs into another storey's pavement at the same level.
+- *A traffic island* is a hole that one surface goes all the way round.
+
+`RT_LAYERS_FLAT`, the switch back to the older flat cut, is gone.
+
+**Checked** in ci_town: 929 triangles were dropped for joining two levels, now 179, most of them at the fault below. Along both
+freeways of `freeway_cross`, 60 m either side of the crossing, every metre has its shoulder and its barrier (a test).
+The saved scenes of `tools/lanes_corpus.py` show nothing worse. Laying the pavement takes about 1 s longer there.
+
+**Known, and not this.** In ci_town the plan has a ramp (`x0_inL_loop`) passing over the railway loop at (-125, 454) that stands
+lower than the track, so the two run through each other. That is the plan's to fix.
+
+**Every level bakes its roads again** on its next load (`kLanesBuildTag`).
+
+## ADR-0795 — A freeway wears by its lanes, a car park by its stalls
+
+**Status:** Accepted (2026-12-24). Glenn: "What's a freeway look like? Parking lots? Some wear and tear makes it look more
+realistic"; and of the first pictures: "you fixed the geo but not the texture or asphalt material."
+
+**Before.** A freeway wore as a street does (ADR-0793): dark toward the edges as if it had kerbs and parked cars, with patches where
+pipes would run. Its shoulder was the same clean asphalt. A car park was one flat dark colour with white strips laid 2 cm over it.
+The asphalt itself looked drawn: its cracks were smooth closed loops, a few metres off it went flat, and its stones were white dots.
+
+**Now.** Each part of a road says in its mesh UV, in metres, where a point lies on it, and its surface draws the wear from that.
+- *Freeway* (`Surface::Freeway`, id 29; freeways and ramps, a mesh of their own, "freeway"): from the lane's middle and along
+  it. Two pale wheel tracks and a dark strip of oil in every lane, lengths laid at different times, cracks sealed with tar,
+  and now and then two streaks where someone braked.
+- *Shoulder* (`Surface::RoadShoulder`, id 30): out from the lanes' edge and along the road. Duller, with a rumble strip beside
+  the edge line and grit lying toward the barrier.
+- *Car park* (`Surface::CarPark`, id 31): from the aisle's middle and along it from the first stall. A polished aisle, oil under
+  where engines stand, and the stall lines, which are now paint in the asphalt instead of geometry.
+- *The asphalt under all of them* (`surfAsphalt`). Cracks are the sides of irregular plates (`asphaltCrack`): straight-sided and meeting
+  at corners, metres apart in the older stretches, a hand wide where it is worst. There is grain at every size from a blotch
+  to a grain of sand, each drawn until a pixel is as big as it is. The stones are of every grey, few of them pale.
+- *The ids* are named once for both renderers (`surface_ids.glsl`), with which plain surface each is under the wet.
+
+The coordinates are laid where the road and the lot are built, so the roads and the lots bake again (`kLanesBuildTag`,
+`kLotsBuildTag`).
+
+**Cost.** On an M3, a view that is all road took 12.0 and 9.6 ms in the scene pass, against 8.7 and 10.5 with the older asphalt
+text: about 1 ms more, within the spread, with another program using the GPU. To be measured again on a quiet machine.
+
+**WebGPU** draws all three as plain asphalt, the car park with plain lines.
+
+**Not checked.** Vulkan: the shaders were not compiled or looked at there (written on the Mac).
+
+**Not done.** The big shops' lots (`sculptParking`), the bus depot's yard and the parking garages keep their plain look; ci_town has no
+big shop's lot to look at. A street passing under a freeway still takes the freeway's edges for kerbs and darkens beside them:
+the kerb loops are one flat set.

@@ -180,7 +180,7 @@ double DeckHeight::layerHeight(const std::vector<int>& roads, const Vec2& p) con
     return layerHeight(edgeFlags(roads), roads, p);
 }
 
-double DeckHeight::layerHeight(const std::vector<char>& want, const std::vector<int>& roads, const Vec2& p, const std::vector<double>* band) const {
+double DeckHeight::layerHeight(const std::vector<char>& want, const std::vector<int>& roads, const Vec2& p, const std::vector<double>* band, const std::vector<char>* storey) const {
     // THE LAYER'S OWN LEVEL (Glenn, 2026-10-15: "there's a cut in the sidewalk because of the lane above it"): the
     // sidewalk outline ran on under a deck, but its vertices there took the deck's height -- the nearest lane in plan
     // -- and the triangles spanning the two levels were dropped as too steep. A lane deep around p is at another
@@ -188,6 +188,7 @@ double DeckHeight::layerHeight(const std::vector<char>& want, const std::vector<
     constexpr double kEdge = 0.05;
     const std::vector<int>* cand = candidates(p);
     auto usable = [&](int c) { const Lane& l = L_.lanes[static_cast<size_t>(c)]; return !l.isConnector() && l.road() >= 0 && want[static_cast<size_t>(l.road())]; };
+    auto ofStorey = [&](int c) { return !storey || (*storey)[static_cast<size_t>(L_.lanes[static_cast<size_t>(c)].road())]; };
     auto nearestAtLevel = [&](double ref) {
         int best = -1; double bd = kIndexReach;
         for (int c : *cand) {
@@ -199,12 +200,16 @@ double DeckHeight::layerHeight(const std::vector<char>& want, const std::vector<
     if (band && cand) {   // the layer's own road: the nearest lane whose road has this layer's band reaching p
         int own = -1; double od = std::numeric_limits<double>::infinity();
         for (int c : *cand) {
-            if (!usable(c)) continue; const double w = (*band)[static_cast<size_t>(L_.lanes[static_cast<size_t>(c)].road())]; if (w <= 0) continue;
+            if (!usable(c) || !ofStorey(c)) continue; const double w = (*band)[static_cast<size_t>(L_.lanes[static_cast<size_t>(c)].road())]; if (w <= 0) continue;
             const double d = distanceToLane(c, p, w + 2 * kEdge);
             if (!(d <= w + kEdge) || d >= od || deepInside(c, p, kEdge)) continue;
             od = d; own = c;
         }
         if (own >= 0) { const int best = nearestAtLevel(deck(own, p)); return deck(best >= 0 ? best : own, p); }
+    }
+    if (storey) {   // past every band's reach (a mitre's point): the nearest of the storey's own lanes
+        const int own = nearestLane(*storey, p);
+        if (own >= 0) { const double ref = deck(own, p); const int best = cand ? nearestAtLevel(ref) : -1; return best >= 0 ? deck(best, p) : ref; }
     }
     std::vector<double> otherLevels;
     if (cand) for (int c : *cand) if (usable(c) && deepInside(c, p, kEdge)) otherLevels.push_back(deck(c, p));

@@ -433,7 +433,7 @@ void bakeProcModel(const ProcModel& m, Scene& scene, const Vec3& offset, Real di
 // loader uses, so the offline render and the game shade the same asphalt.
 static RenderMaterial::Surface surfaceForSceneRoadMaterial(const std::string& name) {
     using S = RenderMaterial::Surface;
-    if (name == "asphalt" || name == "shoulder") return S::Asphalt;
+    if (name == "asphalt" || name == "freeway" || name == "shoulder") return S::Asphalt;
     if (name == "concrete") return S::Concrete;
     if (name == "sidewalk") return S::Pavement;
     if (name == "terrain") return S::TerrainGround;

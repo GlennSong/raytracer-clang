@@ -305,6 +305,14 @@ struct RenderMaterial {
         KerbedWalk,
         // THE PAINT ON A ROAD: worn off the asphalt's stones, which show through it.
         RoadPaint,
+        // A FREEWAY's or a ramp's asphalt (ADR-0795), worn lane by lane: mesh UV the metres from its lane's middle, and
+        // along the lane.
+        Freeway,
+        // THE HARD SHOULDER beside it: mesh UV the metres out from the lanes' edge, and along the road.
+        RoadShoulder,
+        // A CAR PARK's asphalt with its stall lines: mesh UV the metres from its aisle's middle, and along the aisle from
+        // the first stall (negative: no stalls there).
+        CarPark,
     };
     static constexpr uint32_t SURFACE_SHIFT = 8;
     static constexpr uint32_t SURFACE_MASK = 0xFF00u;
@@ -357,6 +365,9 @@ inline RenderMaterial::Surface surfaceFromName(const std::string& s) {
     if (s == "carriageway") return S::Carriageway;
     if (s == "kerbedwalk") return S::KerbedWalk;
     if (s == "roadpaint") return S::RoadPaint;
+    if (s == "freeway") return S::Freeway;
+    if (s == "roadshoulder") return S::RoadShoulder;
+    if (s == "carpark") return S::CarPark;
     if (s == "pavement" || s == "sidewalk") return S::Pavement;
     if (s == "cobblestone" || s == "cobble") return S::Cobblestone;
     if (s == "wood" || s == "woodsiding" || s == "siding") return S::WoodSiding;
@@ -391,6 +402,9 @@ inline const char* surfaceName(RenderMaterial::Surface s) {
         case S::Carriageway:     return "carriageway";
         case S::KerbedWalk:      return "kerbedwalk";
         case S::RoadPaint:       return "roadpaint";
+        case S::Freeway:         return "freeway";
+        case S::RoadShoulder:    return "roadshoulder";
+        case S::CarPark:         return "carpark";
         case S::Pavement:        return "pavement";
         case S::Cobblestone:     return "cobblestone";
         case S::WoodSiding:      return "wood";

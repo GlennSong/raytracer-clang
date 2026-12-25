@@ -1698,6 +1698,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         // --- surface library --- (each material owns its albedo *and* relief;
         // surfaces.metal dispatches, so it comes last)
         @"shaders/metal/glsl_shared.metal",     // (what the shaders/vulkan files below need here)
+        @"shaders/vulkan/surface_ids.glsl",     // the roads' surface ids
         @"shaders/vulkan/surfaces.glsl",        // brick, concrete … asphalt, the road's paint
         @"shaders/metal/hit_surfaces_open.metal",  // ...the same again, for what a ray hits
         @"shaders/vulkan/surfaces.glsl",
