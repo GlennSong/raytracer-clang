@@ -248,6 +248,31 @@ TEST_CASE(weather_high_clouds_stay_in_the_states_range_and_wander) {
 }
 
 // A front is a veil first: by the time a third of the crossing is done, the veil stands
+// THE MIST (ADR-0798)
+TEST_CASE(weather_mist_lies_thickest_at_dawn) {
+    CHECK(mistAt(0.1f, 6.5) > 2.9f * 0.1f);
+    CHECK(mistAt(0.1f, 13.0) < 1.01f * 0.1f);
+    CHECK(mistAt(0.0f, 6.5) == 0.0f);
+}
+TEST_CASE(weather_mist_differs_by_the_day_and_is_seldom_thick) {
+    int thick = 0, thin = 0;
+    constexpr int kDays = 400;
+    for (int day = 0; day < kDays; ++day) {
+        const float m = mistPick(7, day * 24.0 + 6.5);
+        CHECK(m >= 0.0f && m <= 1.0f);
+        thick += m > 0.6f;
+        thin += m < 0.25f;
+    }
+    CHECK(thick > kDays / 50);     // (some mornings)
+    CHECK(thick < kDays / 4);      // (not most)
+    CHECK(thin > kDays / 3);
+    WeatherCycle w;
+    w.state = WeatherKind::Fair;
+    w.mistPick = 1.0f;
+    w.snap();
+    CHECK(w.mist == weatherTargets(WeatherKind::Fair).mistMost);
+}
+
 TEST_CASE(weather_veil_comes_ahead_of_a_front) {
     WeatherCycle w;
     w.state = WeatherKind::Clear;

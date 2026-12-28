@@ -19,6 +19,7 @@ layout(set = 1, binding = 6) uniform sampler2D dofTex;       // DOF-blurred scen
 // rebuild each pixel's world position, and the sky, to light the water (#58). A prefix of a std140 block
 // is layout-compatible with the whole.
 #include "globals_block.glsl"   // (the one globals block: never a copy)
+#include "lens_flare.glsl"
 
 layout(push_constant) uniform Push {
     float exposure;
@@ -28,7 +29,7 @@ layout(push_constant) uniform Push {
     int   bloomEnabled;
     float bloomIntensity;
     float taaSharpen;       // the temporal resolve's sharpen (ADR-0661): 0 none
-    int   unused1;          // (the AO multiply's other, gone: mesh.frag occludes the indirect light, ADR-0651)
+    float flare;            // the lens flare's strength (ADR-0799): 0 none
     int   ssrEnabled;
     int   lensEnabled;
     float lensK1;
@@ -249,6 +250,10 @@ void main() {
     }
     if (pc.bloomEnabled != 0)
         hdr += texture(bloomTex, uvG).rgb * pc.bloomIntensity;
+    if (pc.bloomEnabled != 0 && pc.flare > 0.0 && pc.underwater.x < 0.5) {   // (it reads the bloom's bright picture)
+        const vec4 sun = g.viewProjection * vec4(g.skySunDir.xyz, 0.0);
+        if (sun.w > 0.0) hdr += lensFlare(bloomTex, uvG, sun.xy / sun.w * 0.5 + 0.5, pc.lensAspect, 1.0 / pc.exposure) * pc.flare;
+    }
     hdr *= pc.exposure;
     hdr = applyGrade(hdr, pc.gradeContrast, pc.gradeSaturation);
     vec3 color = (pc.tonemapOp == 1) ? tonemapAgX(hdr) : tonemapACES(hdr);

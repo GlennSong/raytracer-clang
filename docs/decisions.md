@@ -34396,3 +34396,39 @@ With the weather off: `clouds cirrus|veil|ripples <0-1>`, or a level's `clouds` 
 
 **Not done.** Middle clouds (altocumulus, altostratus), a storm's anvil (the map holds one top for each place) and lens clouds.
 The veil does not dim the sun on the ground beyond what the weather state already does.
+
+## ADR-0798 — The sun's rays: the haze is dark where the sun does not reach it
+
+**Context.** Glenn: "Volumetric light rays that shine through the clouds and across the ground." The haze in front of things
+(ADR-0370) was lit everywhere as if nothing stood in the sun's way, so the sun's glow shone through the front of a tower.
+
+**Decision.**
+
+- *Take away, not add.* The clouds' pass walks each pixel's line of sight through the same air (28 steps, longer with distance,
+  to 15 km) and takes away the sunlight a cloud or a building kept off it. What is left stands as beams, over the patches of
+  ground that are lit. `clSunRays` in `clouds_march.glsl`, one text for both renderers.
+- *Nothing new decides what is in shadow*: the clouds' shadow is `cloudShadowOn`, the buildings' the sun's shadow maps, both as the
+  ground reads them.
+- *In front of a cloud it adds.* A cloud is drawn over the scene with no such haze before it, so there the walk adds what the
+  sun does reach.
+- *A closed deck has no beams.* The share of the sun a deck spreads out (ADR-0650) lights the haze alike from every side.
+- *It lives in the clouds' pass* because that already runs at half size and blends over frames, which hides the steps.
+- *The mist is the weather's.* Beams show only in haze. Each state in `clouds.lua` gives a least and a most; where between
+  them a day stands wanders by the seed (`mistPick`), mostly low; dawn has three times as much (`mistAt`).
+
+`RT_SUN_RAYS=0` turns it off.
+
+**Not done.** No rays where a level has no volumetric clouds, nor from the moon or lamps. The mist is one thickness everywhere:
+it does not pool in low ground.
+
+## ADR-0799 — The lens flare, lit by the sun as the picture has it
+
+**Context.** Glenn: "lens flare effects when looking at the sun at different brightness".
+
+**Decision.** `lens_flare.glsl`, one text for both renderers, added in the composite: a veil and thin streaks round the sun, pale
+discs through the picture's middle and a faint ring. Its light is read from the bloom's bright picture where the sun is, so a
+tower's edge cuts it off, a thin cloud dims it and a low sun reddens it, with no test of their own. It levels off for a very
+bright sun. Strength is `bloomParams.flare`, or `flare` in a level's `bloom` block (0 none, 1 a clean modern lens). None under
+water, in a headset or with the bloom off.
+
+**Not done.** The sun only: no flare from lamps, headlights or the moon. No second strength for photos and replays yet.

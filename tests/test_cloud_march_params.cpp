@@ -81,3 +81,25 @@ TEST_CASE(cloud_shadow_needs_a_map_and_the_deck) {
     CHECK(s.typeMid[1] == 1300.0f);
     CHECK(s.typeMid[2] < s.typeBase[2]);   // no span: the shader passes it over
 }
+
+// THE SUN'S RAYS (ADR-0798): there with the physical sky while its light is up, and gone when it sets
+TEST_CASE(cloud_march_sun_rays_follow_the_sun) {
+    VolumetricCloudParams clouds;
+    PhysicalSkyFrame sky;
+    sky.enabled = true;
+    sky.lightGround = Vec3(2, 2, 2);
+    sky.lightSharp = 0.4f;
+    const auto rays = [&](const Vec3& toSun, const PhysicalSkyFrame* frame) {
+        CloudHistory history;
+        CloudView view = viewFrom(Vec3(0, 50, 0), Vec3(0, 0, -1));
+        view.sunDirection = toSun;
+        view.physicalSky = frame;
+        return cloudMarchParams(clouds, view, history);
+    };
+    const CloudMarchParams up = rays(normalize(Vec3(0, 1, 1)), &sky);
+    CHECK(up.raySun[3] > 0.0f);
+    CHECK(std::abs(up.raySun[0] - 2.0f) < 1e-5f);
+    CHECK(up.sunMapCount[1] == sky.lightSharp);
+    CHECK(rays(normalize(Vec3(0, -0.1, 1)), &sky).raySun[3] == 0.0f);
+    CHECK(rays(normalize(Vec3(0, 1, 1)), nullptr).raySun[3] == 0.0f);
+}

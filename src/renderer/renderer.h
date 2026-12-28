@@ -644,6 +644,8 @@ struct PhysicalSkyFrame {
     bool enabled = false;
     Vec3 lightDir{0, 1, 0};   float lightTop = 0;    // the active light: toward it, its illuminance above the air
     Vec3 otherDir{0, -1, 0};  float otherTop = 0;    // the other one (the moon by day, the sun by night)
+    // that light at the ground, before the weather spreads any of it out (ADR-0650), and the share still a sharp beam
+    Vec3 lightGround{0, 0, 0};  float lightSharp = 1;
     float cameraHeight = 2;                          // m above the ground the atmosphere stands on
     float groundRadius = 6360000, topRadius = 6460000;
     Vec3 rayleigh{5.802e-6, 13.558e-6, 33.1e-6};
@@ -1595,6 +1597,9 @@ public:
         // how much of the blurred bright pass is added to the picture. Real lenses
         // scatter a few percent; film/game references sit at 0.02-0.10.
         float intensity = 0.05f;
+        // the lens flare the sun in the picture makes (ADR-0799, shaders/vulkan/lens_flare.glsl), read from the same
+        // bright pass: 0 none, 1 a clean modern lens
+        float flare = 1.0f;
     } bloomParams;
 
     // Tone mapping + color grade (the composite "Look" + view transform). The

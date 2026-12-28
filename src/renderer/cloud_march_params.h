@@ -16,6 +16,15 @@
 
 namespace engine {
 
+// THE CLOUDS' SHADOW (ADR-0387), as sky_common.glsl's cloudShadowOn reads it: the weather map's square and the drift, and
+// where the sun's line crosses each type; off without a map or the deck.
+struct CloudShadowParams {
+    float rect[4];       // xy the map's corner in the air, z 1/extent, w how much of the sun a cloud's heart takes (0: off)
+    float drift[4];      // xy the drift, z the deck's middle height
+    float typeBase[4];   // each type's base and middle height (middle < base: the type has no span)
+    float typeMid[4];
+};
+
 // clouds.frag's CloudUniforms and shader_types.h's: every member is four floats wide, so this plain layout is the
 // layout both shading languages give it.
 struct CloudMarchParams {
@@ -43,6 +52,14 @@ struct CloudMarchParams {
     float shape[4];                 // x the shape noise's frequency against noiseScale, yz the cirrus's sweep
     float high[4];                  // THE HIGH CLOUDS' cover (ADR-0797): x cirrus, y veil, z ripples, w unused
     float flash[4];                 // a lightning flash in the cloud (ADR-0635): xyz where, w its light, pre-exposed
+    // THE SUN'S RAYS (ADR-0798; clouds_march.glsl clSunRays): the sunlight in the air that a cloud or a building keeps off
+    float raySun[4];                // rgb the sun's light at the ground, pre-exposed, w how far the air is walked (m; 0: off)
+    float rayDir[4];                // xyz toward the sun, w the haze's forwardness (Mie g)
+    float rayAir[4];                // rgb Rayleigh scattering /m at the ground, w its scale height
+    float rayHaze[4];               // x Mie scattering, y extinction /m at the ground, z its scale height, w the ground's height
+    CloudShadowParams over;         // the clouds between a place and the sun
+    float sunMaps[4][16];           // the sun's shadow maps, each its view and projection
+    float sunMapCount[4];           // x how many, y the share of the sun still a sharp beam
 };
 static_assert(sizeof(CloudMarchParams) % 16 == 0, "every member four floats wide");
 
@@ -78,6 +95,9 @@ struct CloudView {
     float time = 0.0f;              // the wind's clock (s)
     const float* flash = nullptr;   // Renderer::lightningFlash
     CloudMapRect map;
+    // THE SUN'S RAYS (ADR-0798): its shadow maps (world -> clip, column by column), none without shadows
+    const float* sunMaps[4] = {};
+    int sunMapCount = 0;
     int stepsOverride = 0;          // Renderer::cloudStepsOverride (0: the level's)
     // Off where last frame's clouds cannot be blended in (a headset's two eyes, which would read each other's): then the
     // march's offsets hold still as well, since nothing would average their changes away.
@@ -106,6 +126,23 @@ inline bool envOff(const char* name) {
     return e && e[0] == '0';
 }
 }  // namespace cloud_params_detail
+
+inline CloudShadowParams cloudShadowParams(const VolumetricCloudParams& cp, const CloudMapRect& map, bool cloudsOn) {
+    static const bool kNoCloudShadow = cloud_params_detail::envOff("RT_CLOUD_SHADOW");   // (RT_CLOUD_SHADOW=0: the A/B)
+    CloudShadowParams s{};
+    std::memcpy(s.rect, map.v, sizeof(s.rect));
+    s.rect[3] = map.on() && cloudsOn && !kNoCloudShadow ? cp.shadow : 0.0f;
+    s.drift[0] = static_cast<float>(cp.driftX);
+    s.drift[1] = static_cast<float>(cp.driftZ);
+    s.drift[2] = 0.5f * (cp.bottom + cp.top);
+    // (every type the book gives a span: the simulation's cells reach a little past the weather's range)
+    for (std::size_t k = 0; k < 4; ++k) {
+        const VolumetricCloudParams::CloudType& t = cp.types[k];
+        s.typeBase[k] = t.base;
+        s.typeMid[k] = t.top > t.base ? 0.5f * (t.base + t.top) : t.base - 1.0f;
+    }
+    return s;
+}
 
 // This frame's march, and `history` rolled on to be the next frame's.
 inline CloudMarchParams cloudMarchParams(const VolumetricCloudParams& cp, const CloudView& view, CloudHistory& history) {
@@ -183,36 +220,32 @@ inline CloudMarchParams cloudMarchParams(const VolumetricCloudParams& cp, const 
     cu.frame[2] = kNoWisps ? 0.0f : std::max(0.0f, cp.wisps);
     const float kinds[3] = {cp.cirrus, cp.veil, cp.ripples};
     for (int k = 0; k < 3; ++k) cu.high[k] = kNoWisps ? 0.0f : std::clamp(kinds[k], 0.0f, 1.0f);
+    // THE SUN'S RAYS, in the physical sky's own air (the haze volume lights it all as if nothing stood in the way); gone
+    // as the sun sets, its light then skimming a ground that is not flat. RT_SUN_RAYS=0: none (the A/B)
+    static const bool kNoRays = envOff("RT_SUN_RAYS");
+    if (view.physicalSky && !kNoRays && view.sunDirection.y > 0.0) {
+        constexpr float kReach = 15000.0f;
+        constexpr double kLowSun = 0.05;   // the sine of the height it is whole from
+        const PhysicalSkyFrame& f = *view.physicalSky;
+        set(cu.raySun, f.lightGround, kReach);
+        const double strength = view.preExposure * std::min(1.0, view.sunDirection.y / kLowSun);
+        for (int k = 0; k < 3; ++k) cu.raySun[k] *= static_cast<float>(strength);
+        set(cu.rayDir, view.sunDirection, f.mieG);
+        set(cu.rayAir, f.rayleigh, f.rayleighHeight);
+        cu.rayHaze[0] = f.mieScatter;
+        cu.rayHaze[1] = f.mieExtinction;
+        cu.rayHaze[2] = f.mieHeight;
+        cu.rayHaze[3] = static_cast<float>(view.eye.y) - f.cameraHeight;
+        cu.over = cloudShadowParams(cp, view.map, true);
+        for (int c = 0; c < view.sunMapCount; ++c) std::memcpy(cu.sunMaps[c], view.sunMaps[c], sizeof(cu.sunMaps[c]));
+        cu.sunMapCount[0] = static_cast<float>(view.sunMapCount);
+        cu.sunMapCount[1] = f.lightSharp;
+    }
     history.clipFromOffset = view.clipFromOffset;
     history.eye = view.eye;
     history.valid = true;
     ++history.frames;
     return cu;
-}
-
-// THE CLOUDS' SHADOW (ADR-0387), as sky_common.glsl's cloudShadowOn reads it: the weather map's square and the drift, and
-// where the sun's line crosses each type; off without a map or the deck.
-struct CloudShadowParams {
-    float rect[4];       // xy the map's corner in the air, z 1/extent, w how much of the sun a cloud's heart takes (0: off)
-    float drift[4];      // xy the drift, z the deck's middle height
-    float typeBase[4];   // each type's base and middle height (middle < base: the type has no span)
-    float typeMid[4];
-};
-inline CloudShadowParams cloudShadowParams(const VolumetricCloudParams& cp, const CloudMapRect& map, bool cloudsOn) {
-    static const bool kNoCloudShadow = cloud_params_detail::envOff("RT_CLOUD_SHADOW");   // (RT_CLOUD_SHADOW=0: the A/B)
-    CloudShadowParams s{};
-    std::memcpy(s.rect, map.v, sizeof(s.rect));
-    s.rect[3] = map.on() && cloudsOn && !kNoCloudShadow ? cp.shadow : 0.0f;
-    s.drift[0] = static_cast<float>(cp.driftX);
-    s.drift[1] = static_cast<float>(cp.driftZ);
-    s.drift[2] = 0.5f * (cp.bottom + cp.top);
-    // (every type the book gives a span: the simulation's cells reach a little past the weather's range)
-    for (std::size_t k = 0; k < 4; ++k) {
-        const VolumetricCloudParams::CloudType& t = cp.types[k];
-        s.typeBase[k] = t.base;
-        s.typeMid[k] = t.top > t.base ? 0.5f * (t.base + t.top) : t.base - 1.0f;
-    }
-    return s;
 }
 
 }  // namespace engine

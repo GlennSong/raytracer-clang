@@ -35,6 +35,13 @@ layout(set = 0, binding = 0) uniform CloudUniforms {
     vec4 high;                 // THE HIGH CLOUDS' cover (ADR-0797): x cirrus, y veil, z ripples
     vec4 flash;                // A LIGHTNING FLASH (ADR-0635): xyz where in the cloud its light is (m), w its light
                                //   (pre-exposed engine units; 0: none) -- the cloud lit from inside, round the channel
+    vec4 raySun;               // THE SUN'S RAYS (ADR-0798, clSunRays): rgb the sun at the ground, w how far they are walked (0: off)
+    vec4 rayDir;               // xyz toward the sun, w the haze's Mie g
+    vec4 rayAir;               // rgb Rayleigh /m, w its scale height
+    vec4 rayHaze;              // x Mie scattering, y extinction /m, z its scale height, w the ground's height
+    vec4 overRect, overDrift, overBase, overMid;   // the clouds' shadow (CloudShadowParams, sky_common.glsl)
+    mat4 sunMaps[4];           // the sun's shadow maps' views
+    vec4 sunMapCount;          // x how many, y the share of the sun still a sharp beam
 } u;
 
 layout(set = 0, binding = 1) uniform sampler2D sceneDepth;
@@ -42,6 +49,23 @@ layout(set = 0, binding = 2) uniform sampler3D baseNoise;    // repeat, linear
 layout(set = 0, binding = 3) uniform sampler3D detailNoise;  // repeat, linear
 layout(set = 0, binding = 4) uniform sampler2D highClouds;   // R hairs, G ripples, B veil; tiling (high_cloud_noise.h)
 layout(set = 0, binding = 5) uniform sampler2D weatherMap;   // R coverage, G cloud type, B wetness (ADR-0336)
+
+layout(set = 0, binding = 6) uniform sampler2DArrayShadow sunMapPicture;   // the sun's shadow maps
+
+#include "sky_common.glsl"
+
+// How much of the sun gets past the clouds to a place in the air, and past everything solid (1: outside the maps)
+float clPastClouds(vec3 p) {
+    return cloudShadowOn(weatherMap, u.overRect, u.overDrift, u.overBase, u.overMid, p, u.rayDir.xyz);
+}
+float clPastSolid(vec3 p) {
+    for (int c = 0; c < int(u.sunMapCount.x); ++c) {   // (the finest map that holds it)
+        const vec4 clip = u.sunMaps[c] * vec4(p, 1.0);
+        const vec3 at = vec3(clip.xy / clip.w * 0.5 + 0.5, clip.z / clip.w);
+        if (all(greaterThan(at, vec3(0.0))) && all(lessThan(at, vec3(1.0)))) return texture(sunMapPicture, vec4(at.xy, float(c), at.z));
+    }
+    return 1.0;
+}
 
 #include "clouds_march.glsl"
 
@@ -65,7 +89,7 @@ void main() {
         vec4 w = u.invViewProjection * vec4(ndc, depth, 1.0);
         tScene = length(w.xyz / w.w);
     }
-    CloudSample s = clMarch(gl_FragCoord.xy, u.cameraPosition.xyz, dir, depth <= 0.0, tScene);
+    CloudSample s = clSkyAndAir(gl_FragCoord.xy, u.cameraPosition.xyz, dir, depth <= 0.0, tScene);
     outColor = s.overlay;
     outCloudDepth = s.depth;
 }

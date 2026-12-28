@@ -11,6 +11,7 @@ typedef float4x4 mat4;
 inline bool2 lessThan(float2 a, float2 b) { return a < b; }
 inline bool2 greaterThan(float2 a, float2 b) { return a > b; }
 inline float mod(float a, float b) { return a - b * floor(a / b); }
+inline float atan(float y, float x) { return atan2(y, x); }
 #define SHARED_INLINE
 #define SEA_INLINE
 // A GLSL sampler2D is a texture and how to read it in one: here a smooth picture read between its texels, its edges held

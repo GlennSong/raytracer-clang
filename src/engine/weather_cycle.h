@@ -66,6 +66,9 @@ struct WeatherTargets {
     // THE HIGH CLOUDS it holds, from the least to the most (ADR-0797): where between them the sky stands is the hour's
     // (highCloudPick), so two clear days do not have one sky
     HighClouds highLeast, highMost;
+    // THE MIST (ADR-0798): how much of a light a kilometre of the air near the ground takes, over the clear air's own
+    // (extinction /km), from the least to the most: the hour's (mistPick), and thickest about dawn (mistAt)
+    float mistLeast = 0.0f, mistMost = 0.0f;
 };
 
 // THE AIR TEMPERATURE's hour (ADR-0611; airTemperature below)
@@ -128,19 +131,31 @@ inline uint32_t weatherHash(uint32_t seed, uint32_t step) {
     return x;
 }
 
-// WHERE BETWEEN ITS LEAST AND MOST each high cloud stands at `hours` (the in-world clock since year one), 0..1: a slow
-// wander of its own, a new roll every kHighHours eased into the next. By the seed and the hour alone: a replay has the
-// same sky.
-inline HighClouds highCloudPick(uint32_t seed, double hours) {
-    constexpr double kHighHours = 7.0;
-    const double t = hours / kHighHours, whole = std::floor(t);
+// THE MIST by the hour (0..24): the night's cooled, damp air holds it until the sun has warmed the ground
+inline float mistAt(float mist, double hour) {
+    constexpr double kThickest = 6.5, kSpread = 1.5, kDawn = 2.0;   // the hour, how long about it, how much more
+    const double t = (hour - kThickest) / kSpread;
+    return static_cast<float>(mist * (1.0 + kDawn * std::exp(-t * t)));
+}
+
+// WHERE BETWEEN ITS LEAST AND MOST something of the sky stands at `hours` (the in-world clock since year one), 0..1: a
+// slow wander of its own (`kind`), a new roll every kWanderHours eased into the next. By the seed and the hour alone: a
+// replay has the same sky.
+inline float skyWander(uint32_t seed, uint32_t kind, double hours) {
+    constexpr double kWanderHours = 7.0;
+    const double t = hours / kWanderHours, whole = std::floor(t);
     const float f = static_cast<float>(t - whole), ease = f * f * (3.0f - 2.0f * f);
     const uint32_t step = static_cast<uint32_t>(static_cast<int64_t>(whole));
-    const auto pick = [&](uint32_t kind) {
-        const auto roll = [&](uint32_t s) { return static_cast<float>(weatherHash(seed + kind, s) >> 8) / 16777216.0f; };
-        return roll(step) + (roll(step + 1u) - roll(step)) * ease;
-    };
-    return {pick(0xC1D0u), pick(0xC1D1u), pick(0xC1D2u)};
+    const auto roll = [&](uint32_t s) { return static_cast<float>(weatherHash(seed + kind, s) >> 8) / 16777216.0f; };
+    return roll(step) + (roll(step + 1u) - roll(step)) * ease;
+}
+inline HighClouds highCloudPick(uint32_t seed, double hours) {
+    return {skyWander(seed, 0xC1D0u, hours), skyWander(seed, 0xC1D1u, hours), skyWander(seed, 0xC1D2u, hours)};
+}
+// ...and the mist, squared: most mornings have a little, now and then one has a lot
+inline float mistPick(uint32_t seed, double hours) {
+    const float w = skyWander(seed, 0xC1D3u, hours);
+    return w * w;
 }
 inline HighClouds highCloudsBetween(const HighClouds& a, const HighClouds& b, const HighClouds& t) {
     return {a.cirrus + (b.cirrus - a.cirrus) * t.cirrus, a.veil + (b.veil - a.veil) * t.veil,
@@ -250,8 +265,10 @@ struct WeatherCycle {
     float rainRate = 0.0f, rainCover = 0.8f;
     float lightningPerMin = 0.0f;
     float deck = 0.0f;   // (ADR-0637)
+    float mist = 0.0f;   // (ADR-0798)
     HighClouds high;                             // (ADR-0797) eased like the rest: in well before a front has crossed
     HighClouds highPick{0.5f, 0.5f, 0.5f};       // the hour's (highCloudPick), set by whoever keeps the clock
+    float mistPick = 0.25f;                      // ...and the mist's
 
     bool autoMode = false;
     double sinceStepHours = 0.0;   // in-world hours since the last auto roll
@@ -284,6 +301,7 @@ struct WeatherCycle {
         rainCover += (t.rainCover - rainCover) * a;
         lightningPerMin += (t.lightningPerMin - lightningPerMin) * a;
         deck += (t.deck - deck) * a;
+        mist += (t.mistLeast + (t.mistMost - t.mistLeast) * mistPick - mist) * a;
         high = highCloudsBetween(high, highCloudsBetween(t.highLeast, t.highMost, highPick), {a, a, a});
     }
     // the live values as targets (WeatherNow)
@@ -296,6 +314,7 @@ struct WeatherCycle {
         t.rainRate = rainRate; t.rainCover = rainCover;
         t.lightningPerMin = lightningPerMin;
         t.deck = deck;
+        t.mistLeast = t.mistMost = mist;
         t.highLeast = t.highMost = high;
         return t;
     }
@@ -323,6 +342,7 @@ struct WeatherCycle {
         rainCover = t.rainCover;
         lightningPerMin = t.lightningPerMin;
         deck = t.deck;
+        mist = t.mistLeast + (t.mistMost - t.mistLeast) * mistPick;
         high = highCloudsBetween(t.highLeast, t.highMost, highPick);
     }
 

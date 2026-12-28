@@ -1748,6 +1748,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/vulkan/taa_common.glsl",    // the camera's own motion at a pixel
         @"shaders/metal/post_upscale.metal",  // what MetalFX is given
         @"shaders/metal/post_bloom.metal",    // the bright pass and its blur
+        @"shaders/vulkan/lens_flare.glsl",    // what the camera's glass makes of the sun
         @"shaders/metal/post_composite.metal",// tone map + grade → drawable
         @"shaders/metal/reflect_probes_relight.metal",  // the reflection probes, lit
         @"shaders/metal/ray_hit.metal",       // what a ray meets, shaded
@@ -3778,6 +3779,9 @@ void MetalRenderer::Impl::drawClouds(int stepsOverride, const float* flash, bool
     view.time = cameraUniforms.windTime;
     view.flash = flash;
     view.map = cloudMap;
+    view.sunMapCount = shadowEnabled && shadowMap ? shadowUniforms.cascadeCount : 0;
+    for (int c = 0; c < view.sunMapCount; ++c)
+        view.sunMaps[c] = reinterpret_cast<const float*>(&shadowUniforms.cascadeViewProjection[c]);
     view.stepsOverride = stepsOverride;
     view.keepHistory = keepHistory;
     const CloudMarchParams cu = cloudMarchParams(cp, view, cloudHistory);
@@ -3805,6 +3809,7 @@ void MetalRenderer::Impl::drawClouds(int stepsOverride, const float* flash, bool
     [marchEnc setFragmentTexture:cloudDetailNoise atIndex:2];
     [marchEnc setFragmentTexture:(cloudMapTexture ?: cloudWeatherNoise) atIndex:3];
     [marchEnc setFragmentTexture:cloudHighPatterns atIndex:4];
+    [marchEnc setFragmentTexture:shadowMap atIndex:5];
     [marchEnc setFragmentBytes:&cu length:sizeof(cu) atIndex:0];
     [marchEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [marchEnc endEncoding];
@@ -7722,6 +7727,7 @@ void MetalRenderer::endFrame() {
         compositeParams.ssrBlendStrength = ssrParams.blendStrength;
         compositeParams.bloomEnabled = bloomEnabled ? 1 : 0;
         compositeParams.bloomIntensity = bloomParams.intensity;
+        compositeParams.flare = xrViewsToRender > 0 ? 0.0f : bloomParams.flare;   // (eyes in a headset are not a camera)
         const UnderwaterParams& water = impl->underwater;
         compositeParams.underwater = simd_make_float4(water.active ? 1.0f : 0.0f, water.surfaceY,
                                                       std::max(0.5f, water.visibility), impl->cameraUniforms.windTime);

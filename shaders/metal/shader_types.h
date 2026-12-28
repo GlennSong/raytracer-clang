@@ -429,6 +429,10 @@ struct CloudUniforms {
     simd_float4   typeRange, windOffset;
     simd_float4   typeHeights[4];
     simd_float4   mapRect, shape, high, flash;
+    simd_float4   raySun, rayDir, rayAir, rayHaze;
+    simd_float4   overRect, overDrift, overBase, overMid;
+    simd_float4x4 sunMaps[4];
+    simd_float4   sunMapCount;
 };
 
 // THE RAIN (rain_open.metal, rain.metal): the rain map's camera, how wet the ground is, and the falling rain's look. The
@@ -582,6 +586,7 @@ struct CompositeUniforms {
     float   ssrBlendStrength;
     int32_t bloomEnabled;
     float   bloomIntensity;
+    float   flare;          // the lens flare's strength (ADR-0799): 0 none
     int32_t tonemapOp;      // 0=ACES, 1=AgX (the "view transform" / film curve)
     float   gradeContrast;  // log-space contrast around middle grey (1 = neutral)
     float   gradeSaturation;// saturation around luma (1 = neutral)

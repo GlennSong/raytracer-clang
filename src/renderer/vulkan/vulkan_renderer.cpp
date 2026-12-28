@@ -337,7 +337,7 @@ struct CompositePush {
     int32_t  bloomEnabled;
     float    bloomIntensity;
     float    taaSharpen;     // the temporal resolve's sharpen (ADR-0661): 0 none (no resolve this frame)
-    int32_t  unused0;        // (the AO multiply's other, gone: mesh.frag occludes the indirect light, ADR-0651)
+    float    flare;          // the lens flare's strength (ADR-0799): 0 none
     int32_t  ssrEnabled;
     int32_t  lensEnabled;
     float    lensK1;          // Brown radial distortion
@@ -1021,6 +1021,7 @@ struct VulkanRenderer::Impl {
     float bloomThreshold = 1.0f;
     float bloomKnee = 0.5f;
     float bloomIntensity = 0.3f;
+    float flare = 0.0f;   // (the lens flare's strength, ADR-0799)
 
     // The normal target: the scene pass's second colour attachment (gbuffer.glsl); before it, the depth prepass's
     // (prepassEncode).
@@ -2563,12 +2564,12 @@ bool VulkanRenderer::Impl::createCloudResources() {
 
         // Set layouts: march = UBO + depth + base + detail (+ the resolve's cloud depth) + the weather map; composite =
         // cloud + depth.
-        std::array<VkDescriptorSetLayoutBinding, 6> mb{};
+        std::array<VkDescriptorSetLayoutBinding, 7> mb{};   // (6: the sun's shadow maps, the march's alone, ADR-0798)
         mb[0].binding = 0;
         mb[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         mb[0].descriptorCount = 1;
         mb[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        for (uint32_t i = 1; i < 6; ++i) {
+        for (uint32_t i = 1; i < mb.size(); ++i) {
             mb[i].binding = i;
             mb[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             mb[i].descriptorCount = 1;
@@ -2597,7 +2598,7 @@ bool VulkanRenderer::Impl::createCloudResources() {
         // (the march's sets, the resolve's -- one per frame and history -- and the composite's two)
         std::array<VkDescriptorPoolSize, 2> sizes{
             VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                 5 * MAX_FRAMES_IN_FLIGHT + 5 * 2 * MAX_FRAMES_IN_FLIGHT + 2 * 3},
+                                 6 * MAX_FRAMES_IN_FLIGHT + 6 * 2 * MAX_FRAMES_IN_FLIGHT + 2 * 3},
             VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, MAX_FRAMES_IN_FLIGHT + 2 * MAX_FRAMES_IN_FLIGHT}};
         VkDescriptorPoolCreateInfo pp{};
         pp.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -2743,21 +2744,22 @@ bool VulkanRenderer::Impl::createCloudResources() {
     // mip-aware REPEAT sampler; depth + the overlay use the CLAMP composite one.
     for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
         VkDescriptorBufferInfo ubo{cloudUboBuffers[i], 0, sizeof(CloudMarchParams)};
-        std::array<VkDescriptorImageInfo, 5> imgs{};   // (was 4, with imgs[4] written past its end)
+        std::array<VkDescriptorImageInfo, 6> imgs{};
         imgs[0] = {compositeSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
         imgs[1] = {textureSampler, cloudBaseView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         imgs[2] = {textureSampler, cloudDetailView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         imgs[3] = {textureSampler, cloudHighTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};   // binding 4 (the resolve's: the clouds' depth)
         imgs[4] = {textureSampler, cloudWeatherViewNow(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};   // the weather map
+        imgs[5] = {shadowSampler, shadowArrayView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};   // the sun's shadow maps (ADR-0798)
         cloudMapStale[i] = false;
-        std::array<VkWriteDescriptorSet, 6> writes{};
+        std::array<VkWriteDescriptorSet, 7> writes{};
         writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[0].dstSet = cloudMarchSets[i];
         writes[0].dstBinding = 0;
         writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         writes[0].descriptorCount = 1;
         writes[0].pBufferInfo = &ubo;
-        for (uint32_t k = 0; k < 5; ++k) {
+        for (uint32_t k = 0; k < imgs.size(); ++k) {
             writes[k + 1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[k + 1].dstSet = cloudMarchSets[i];
             writes[k + 1].dstBinding = k + 1;
@@ -10165,6 +10167,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     cpush.gradeSaturation = gradeSaturation;
     cpush.bloomEnabled = bloomEnabledFrame ? 1 : 0;
     cpush.bloomIntensity = bloomIntensity;
+    cpush.flare = flare;
     // (the temporal resolve mixed it in already, ADR-0661, or the upscaler's inputs pass, ADR-0666)
     cpush.ssrEnabled = ssrEnabledFrame && !taaSsrFrame && !upscaleSsrFrame ? 1 : 0;
     cpush.lensEnabled = lensEnabledFrame ? 1 : 0;
@@ -10586,6 +10589,8 @@ void VulkanRenderer::Impl::drawFrame() {
         view.time = cpuGlobals.wind1[3];
         view.flash = flashFrame;
         view.map = cloudMap;
+        view.sunMapCount = cpuGlobals.counts[1];
+        for (int c = 0; c < view.sunMapCount; ++c) view.sunMaps[c] = cpuGlobals.cascadeVP[c];
         view.stepsOverride = cloudStepsFrame;
         const CloudMarchParams cu = cloudMarchParams(cloudParams, view, cloudHistory);
         // a new weather map: this frame's march set takes it now (its fence is behind us)
@@ -14498,6 +14503,7 @@ void VulkanRenderer::endFrame() {
     impl->bloomThreshold = bloomParams.threshold;
     impl->bloomKnee = bloomParams.knee;
     impl->bloomIntensity = bloomParams.intensity;
+    impl->flare = bloomParams.flare;
     impl->ssaoEnabledFrame = ssaoEnabled;
     static const bool noPrepass = [] { const char* e = std::getenv("RT_NO_PREPASS"); return e && std::string(e) == "1"; }();
     impl->prepassFrame = depthPrepassEnabled && !noPrepass;   // (the depth prepass, ADR-0651; RT_NO_PREPASS=1 the A/B)

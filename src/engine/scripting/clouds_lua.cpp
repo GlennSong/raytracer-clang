@@ -115,6 +115,11 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
             *least = span[0];
             *most = span[1];
         }
+        float mist[2] = {-1.0f, -1.0f};   // (ADR-0798)
+        if (!numbers(L, t, "mist", mist, 2) || mist[0] < 0.0f || mist[0] > mist[1])
+            return fail(std::string("weathers.") + names[k] + ".mist: { least, most }, 0 or more");
+        w.mistLeast = mist[0];
+        w.mistMost = mist[1];
         if (w.coverage < 0.0f || w.coverage > 1.0f) return fail(std::string("weathers.") + names[k] + ".coverage: 0..1");
         if (w.rainRate < 0.0f || !(w.rainCover > 0.0f && w.rainCover < 1.0f) || w.lightningPerMin < 0.0f ||
             !(w.deck >= 0.0f && w.deck <= 1.0f))

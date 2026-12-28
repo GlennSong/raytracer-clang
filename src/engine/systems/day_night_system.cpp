@@ -488,6 +488,7 @@ void DayNightSystem::fixedUpdate(FrameContext& ctx) {
     // the cloud knobs — the ImGui sliders and `clouds` rule again after
     // `weather off`.
     weather.highPick = highCloudPick(weatherSeed_, cycle.absoluteDay() * 24.0);   // (ADR-0797)
+    weather.mistPick = mistPick(weatherSeed_, cycle.absoluteDay() * 24.0);       // (ADR-0798)
     // No policy anywhere (no persisted state, the level silent): a volumetric
     // deck gets today's weather and the walk, so days differ by default.
     if (!weatherDefaulted_ && !weatherFromSettings_ && ctx.view.lighting.volumetricClouds.enabled) {
@@ -774,6 +775,8 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
     f.enabled = true;
     f.lightDir = lit.sun.direction;
     f.lightTop = static_cast<float>(sunActive ? sunTop : moonTop) * weatherSun;
+    f.lightGround = act.lightColor * static_cast<double>(act.lightIntensity * weatherSun);
+    f.lightSharp = 1.0f - soft;
     f.otherDir = sunActive ? st.moonDirection : st.sunDirection;
     f.otherTop = static_cast<float>(sunActive ? moonTop : sunTop);
     f.lightIsSun = sunActive;
@@ -793,8 +796,9 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
         static const RainLook rl;
 #endif
         const float haze = rainHazePerM(rl, std::max(0.0f, ctx.renderer.rainAtCamera));
-        f.mieScatter += haze;
-        f.mieExtinction += haze;
+        const float mist = weatherActive ? mistAt(weather.mist, cycle.timeOfDay * 24.0) / 1000.0f : 0.0f;   // (ADR-0798)
+        f.mieScatter += haze + mist;
+        f.mieExtinction += haze + mist;
         rainHaze_ = haze;
     }
     f.mieHeight = static_cast<float>(a.mieHeight);

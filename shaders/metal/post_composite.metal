@@ -312,6 +312,12 @@ fragment float4 fragmentComposite(
 
     // The bloom, added in the light's own units, before what is left of the exposure (as shaders/vulkan/composite.frag has it)
     if (params.bloomEnabled != 0) hdrColor += bloomTexture.sample(smp, in.uv).rgb * params.bloomIntensity;
+    if (params.bloomEnabled != 0 && params.flare > 0.0 && params.underwater.x < 0.5) {   // (it reads the bloom's bright picture)
+        const float4 sun = camera.viewProjection * float4(lightData.skySunDir, 0.0);
+        if (sun.w > 0.0)
+            hdrColor += lensFlare(sampler2D{bloomTexture}, in.uv, sun.xy / sun.w * float2(0.5, -0.5) + 0.5,
+                                  float(sceneColor.get_width()) / float(sceneColor.get_height()), 1.0 / lightData.exposure) * params.flare;
+    }
 
     // What is left of the camera's exposure: the scene passes draw with it
     // already in (LightUniforms::preExposure, ADR-0366), so this is 1 unless

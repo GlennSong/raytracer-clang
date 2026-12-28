@@ -516,3 +516,50 @@ CloudSample clMarch(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScen
     return clSample(vec4(scattered + transmittance * high.rgb, transmittance * (1.0 - high.a)),
                     depthW > 1e-3 ? depthSum / depthW : -1.0);
 }
+
+// THE SUN'S RAYS (ADR-0798). The haze in front of things (aerial_volume.comp) and in the sky is lit as if nothing stood
+// between it and the sun. This walks the same air and TAKES AWAY the sunlight that a cloud or a building kept off it:
+// what is left stands as beams, under the clouds' gaps and between the towers, over the same patches of ground that are
+// lit, and as strong as the air is hazy. A cloud has no such haze in front of it yet (it is drawn over the scene), so in
+// front of one, as far as it hides what is behind, the walk ADDS the haze the sun does reach. Of the sun a closed deck
+// spreads out (ADR-0650) no beam is left: that share lights the haze alike from every side, with no glow about the sun.
+CloudSample clSunRays(CloudSample s, vec3 camPos, vec3 dir, float tEnd, float jitter) {
+    const int kSteps = 28;
+    const float kMost = 0.9;   // (never all of it: the two are not worked out in the same steps)
+    const float reach = min(tEnd, u.raySun.w);
+    const float mu = dot(dir, u.rayDir.xyz), g = u.rayDir.w, kPi = 3.14159265;
+    const float air = 3.0 / (16.0 * kPi) * (1.0 + mu * mu);
+    const float haze = 3.0 / (8.0 * kPi) * (1.0 - g * g) * (1.0 + mu * mu) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
+    const float seen = s.overlay.a, hidden = s.depth > 0.0 ? 1.0 - seen : 0.0;   // (what is behind the cloud, the cloud)
+    vec3 through = vec3(1.0), toCloud = vec3(1.0), kept = vec3(0.0), lit = vec3(0.0);
+    for (int i = 0; i < kSteps; ++i) {
+        // (steps growing with the distance: a street is near, a cloud's shadow far)
+        const float a = float(i) / float(kSteps), b = float(i + 1) / float(kSteps);
+        const float len = reach * (b * b - a * a), at = a + (b - a) * jitter;
+        const float t = reach * at * at;
+        const vec3 p = camPos + dir * t;
+        const float h = max(p.y - u.rayHaze.w, 0.0);
+        const float thinAir = exp(-h / u.rayAir.w), thinHaze = exp(-h / u.rayHaze.z);
+        const vec3 past = exp(-(u.rayAir.rgb * thinAir + vec3(u.rayHaze.y * thinHaze)) * len);
+        const float sun = clPastClouds(p) * clPastSolid(p);
+        const vec3 glow = through * (u.rayAir.rgb * (air * thinAir) + vec3(u.rayHaze.x * haze * thinHaze)) * len;
+        const vec3 even = through * (u.rayAir.rgb * thinAir + vec3(u.rayHaze.x * thinHaze)) * (len / (4.0 * kPi));
+        const vec3 reached = glow * (sun * u.sunMapCount.y) + even * (1.0 - u.sunMapCount.y);
+        kept += glow - reached;
+        through *= past;
+        if (t < s.depth) {
+            lit += reached;
+            toCloud = through;
+        }
+    }
+    s.overlay.rgb = s.overlay.rgb * mix(vec3(1.0), toCloud, hidden) + u.raySun.rgb * (lit * hidden - kept * (seen * kMost));
+    return s;
+}
+
+// What a ray meets: the clouds (clMarch), and the air in front of them.
+CloudSample clSkyAndAir(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScene) {
+    const CloudSample s = clMarch(pixel, camPos, dir, openSky, tScene);
+    if (u.raySun.w <= 0.0) return s;
+    const float jitter = fract(clHash(uvec2(pixel), 91138233u) + u.frame.x);
+    return clSunRays(s, camPos, dir, openSky ? u.raySun.w : tScene, jitter);
+}
