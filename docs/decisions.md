@@ -34493,3 +34493,28 @@ The change at each distance fades by the 250 m square, as the near buildings' do
 **Not done.** The cards past 3 km (measured in `docs/far-buildings-plan.md`; Glenn to decide), and loading by distance, which an island
 needs. Roof tanks and plant
 are only on the full building. Vulkan's `uploadTextureSharp` has been neither compiled nor run: this Mac has no Vulkan.
+
+---
+
+## ADR-0802 — A city seen from outside it at night
+
+**Context.** Glenn, of `ci_town` from 1 km at night: "all the lights at a certain distance are very bright", and no "real nighttime
+sky". Three causes, none of them the buildings.
+
+**Decision.**
+
+- *The eye counts small lights.* The highlight rule (ADR-0378) looks at the brightest 3% of the frame. A city from outside it is
+  less than that, so the eye opened for the dark fields, about four stops past the same city's streets. The meter now also reads
+  the brightest 1%, 0.3%, 0.1% and 0.03% (`LuminanceMeter::LIGHT_SHARES`). The smaller the share, the further over white it may
+  stand, on one curve, so nothing jumps as the lights shrink. A light counts as no brighter than a lit window (25 cd/m^2), or one
+  lamp would darken its street. Night and outdoors only. `RT_EYE_LIGHTS=0` turns it off to compare.
+- *A far lamp is a point.* A street lamp's far sprite grew 9 m a kilometre and a roof beacon's 12.5 m. Both now keep a few pixels'
+  width, and a street lamp's shines about as much light as the lamp. They reach 3.6 km, not 1.8, and shrink away over the last quarter.
+- *The city's glow on the sky* is 0.1 cd/m^2, not 2. A city sky of 18 mag/arcsec^2 is about 0.007 overhead. The ten times or so
+  allowed for the glow low down is an estimate; no measurement of it was found.
+
+**Seen** on Metal in clear weather at 22:00: the street and 500 m expose as before; from 1 km and 2.9 km the windows keep their pattern
+and the sky is dark, with stars.
+
+**Not done.** Vulkan's half (`measuredSceneLights`) is neither compiled nor run. The cost of the longer lamp reach on an island is not
+measured. `ci_town`'s land still ends in the air on its sides without sea.

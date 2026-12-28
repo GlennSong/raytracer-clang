@@ -37,7 +37,8 @@ return {
   -- is scaled by this until each class declares its own (a lit window, old 1.3, comes to ~100 cd/m^2)
   emission_scale = 0.004,
   -- the city's glow on the night sky (light pollution), low toward downtown, and the full moon's disc above the air
-  city_glow_nits = 2.0,
+  -- (a bright city's sky measures about 18 mag/arcsec^2, 0.007 cd/m^2, overhead; its glow low down is some ten times that)
+  city_glow_nits = 0.1,
   moon_nits = 2500,
   -- THE MOON'S LOOK (ADR-0642; Glenn: "it should read more like the moon; right now it's a big white glowy splotch, way
   -- too big"): the disc's angular radius (the real moon's is 0.26 deg: 0.5 is about twice it, so the phase still reads),

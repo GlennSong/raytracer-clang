@@ -4,6 +4,7 @@
 #include "../system.h"
 #include "../asset_manager.h"
 #include "../procgen/city/building_records.h"
+#include <algorithm>
 #include <cstddef>
 #include <vector>
 
@@ -36,7 +37,16 @@ public:
     void update(FrameContext& ctx) override;
     void onStop(FrameContext& ctx) override;
 
-    static constexpr Real SPRITE_FAR = 1800.0;   // sprites beyond this are skipped
+    static constexpr Real SPRITE_FAR = 3600.0;   // sprites beyond this are skipped, shrinking away over the last quarter
+    // A FAR LAMP IS A POINT (ADR-0802): its sprite keeps a few pixels' width whatever the distance (these shares of it),
+    // never less than the lamp's own size near by, and a street lamp's shines as much light as the lamp does. (They grew
+    // by 9 m and 12.5 m a kilometre, and a city from outside it was a heap of white balls.)
+    static constexpr Real LAMP_WIDTH = 0.0035, LAMP_LEAST = 0.9;
+    static constexpr Real BEACON_WIDTH = 0.0045, BEACON_LEAST = 1.6;
+    // A lamp's candela (lights.lua street_lamp) over what the sprite's glow covers, about 0.18 of LAMP_WIDTH squared, at
+    // a kilometre: a group has one brightness, so nearer and farther ones are only about right.
+    static constexpr Real LAMP_NITS = 700.0;
+    static Real spriteFade(Real d) { return std::clamp((SPRITE_FAR - d) / (0.25 * SPRITE_FAR), Real(0), Real(1)); }
     static constexpr int GLOW_TEX = 64;          // the baked glow texture's side
     // The tier distances come from the level's citysim block (CitySimConfig:
     // lightSpriteIn, lightSphereOut, lightRadius, lightRange, lightCount);

@@ -1,4 +1,5 @@
 #include "beacon_light_system.h"
+#include "../sky/sky_atmosphere.h"   // kLuxPerUnit
 #include "../mesh_builder.h"
 
 #include "../components.h"
@@ -124,7 +125,9 @@ void BeaconLightSystem::update(FrameContext& ctx) {
                 if (right.lengthSquared() < 1e-9) right = Vec3(1, 0, 0);
                 right = normalize(right);
                 const Vec3 up = normalize(cross(right, fwd));
-                g->material.emission = Vec3(1.0, 0.82, 0.55) * (2.0 * ramp / adapt);
+                const PhysicalSkyFrame& air = lighting.physicalSky;   // (the shader multiplies a glow by its scale)
+                const Real shine = air.enabled ? LAMP_NITS / (kLuxPerUnit * std::max(1e-6f, air.emissionScale)) : Real(2.0);
+                g->material.emission = Vec3(1.0, 0.82, 0.55) * (shine * ramp / adapt);
                 g->transforms.clear();
                 g->boundsCenter = cam.position;
                 g->boundsRadius = static_cast<Real>(SPRITE_FAR + 50.0);
@@ -141,7 +144,7 @@ void BeaconLightSystem::update(FrameContext& ctx) {
                         const Real d = std::sqrt(d2);
                         Real t = (d - fade0) / std::max(Real(1), fade1 - fade0);
                         t = std::min(Real(1), std::max(Real(0), t));
-                        const Real size = (0.9 + d * 0.009) * t;
+                        const Real size = std::max(LAMP_LEAST, d * LAMP_WIDTH) * t * spriteFade(d);
                         if (size <= 0.01) continue;
                         Mat4 m;
                         for (int r = 0; r < 3; ++r) {
@@ -217,9 +220,9 @@ void BeaconLightSystem::update(FrameContext& ctx) {
         Real nearT = (d - spriteFade0) / std::max(Real(0.5), spriteIn - spriteFade0);
         nearT = std::min(Real(1), std::max(Real(0), nearT));
         nearT = nearT * nearT * (3.0 - 2.0 * nearT);
-        // 1.4 m at arm's length, growing ~1 m per 80 m so the glow holds up
-        // on the skyline; the gate scales it so a lamp between flashes is gone.
-        const Real size = (1.4 + d * 0.0125) * nearT * (0.55 + 0.45 * gate);
+        // a few pixels at any distance, so the glow holds up on the
+        // skyline (BEACON_WIDTH); the gate scales it so a lamp between flashes is gone.
+        const Real size = std::max(BEACON_LEAST, d * BEACON_WIDTH) * spriteFade(d) * nearT * (0.55 + 0.45 * gate);
         if (size <= 0.01) continue;
         Mat4 m;
         for (int r = 0; r < 3; ++r) {

@@ -3854,6 +3854,12 @@ bool MetalRenderer::measuredSceneLuminance(float& log2Units) const {
     return impl->metered->valid;
 }
 
+bool MetalRenderer::measuredSceneLights(std::array<float, LuminanceMeter::LIGHT_SHARES.size()>& log2Units) const {
+    const std::lock_guard<std::mutex> hold(impl->metered->lock);
+    if (impl->metered->valid) log2Units = impl->metered->reading.lightsLog2;
+    return impl->metered->valid;
+}
+
 bool MetalRenderer::measuredSceneHighlight(float& log2Units) const {
     const std::lock_guard<std::mutex> hold(impl->metered->lock);
     if (impl->metered->valid) log2Units = impl->metered->reading.highlightLog2;

@@ -13218,6 +13218,12 @@ bool VulkanRenderer::measuredSceneLuminance(float& log2Units) const {
     return true;
 }
 
+bool VulkanRenderer::measuredSceneLights(std::array<float, LuminanceMeter::LIGHT_SHARES.size()>& log2Units) const {
+    if (!impl->lumValid) return false;
+    log2Units = impl->lum.lightsLog2;
+    return true;
+}
+
 bool VulkanRenderer::measuredSceneHighlight(float& log2Units) const {
     if (!impl->lumValid) return false;
     log2Units = impl->lum.highlightLog2;

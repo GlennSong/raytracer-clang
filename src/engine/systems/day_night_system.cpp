@@ -16,6 +16,7 @@
 
 #include "../../log.h"
 
+#include <array>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -904,6 +905,19 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
         float highLog2 = 0.0f;
         if (!lit.viewerBoxValid && ctx.renderer.measuredSceneHighlight(highLog2))
             target = std::min(target, kHighlightCeiling / std::max(std::exp2(static_cast<double>(highLog2)), 1e-12) * bias);
+        // ...AND A CITY SEEN FROM OUTSIDE IT AT NIGHT (ADR-0802): its lights are a sliver of a dark picture, so the 3% never
+        // met them and the eye opened for the fields, four stops past the same city's streets. The smaller the share, the
+        // further over white it may stand (kFewer): no step where the lights shrink past any one share. A lamp's
+        // own glare counts as a lit window's (kLitNits): it clips in any photograph, and is not to darken its street.
+        constexpr double kLitNits = 25.0, kFewer = 0.75;
+        std::array<float, LuminanceMeter::LIGHT_SHARES.size()> lightsLog2{};
+        static const bool fewLightsOff = [] { const char* e = std::getenv("RT_EYE_LIGHTS"); return e && e[0] == '0'; }();   // (the A/B)
+        if (night > 0.0 && !fewLightsOff && !lit.viewerBoxValid && ctx.renderer.measuredSceneLights(lightsLog2))
+            for (std::size_t k = 0; k < lightsLog2.size(); ++k) {
+                const double over = kHighlightCeiling * std::pow((1.0 - LuminanceMeter::HIGHLIGHT_SHARE) / LuminanceMeter::LIGHT_SHARES[k], kFewer);
+                const double light = std::min(std::exp2(static_cast<double>(lightsLog2[k])), kLitNits / kLuxPerUnit);
+                target = std::min(target, over / std::max(light, 1e-12) * bias * std::exp2(20.0 * (1.0 - night)));   // (unbounded by day)
+            }
         const double lo = kLuxPerUnit / (1.2 * std::exp2(17.0)), hi = kLuxPerUnit / (1.2 * std::exp2(-3.0));
         target = std::clamp(target, lo, hi);
         const double dt = std::max(0.0f, std::min(lastDt_, 0.25f));

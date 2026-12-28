@@ -7,6 +7,7 @@
 #include "cascade_fit.h"   // CascadeFit (shadowCascades)
 #include "gi_dump.h"      // GiProbeDump (`gi?`)
 #include <array>
+#include "luminance_meter.h"
 #include <functional>
 #include <vector>
 #include <memory>
@@ -1051,6 +1052,8 @@ public:
     // ...and its HIGHLIGHTS (ADR-0378): the log2 luminance the brightest 3% of the frame reaches (its 97th percentile),
     // so the exposure can keep them from washing out to white -- a night tower's lit windows.
     virtual bool measuredSceneHighlight(float& /*log2Units*/) const { return false; }
+    // ...and what the brightest LuminanceMeter::LIGHT_SHARES of it reach: lights too few to be 3% of the frame.
+    virtual bool measuredSceneLights(std::array<float, LuminanceMeter::LIGHT_SHARES.size()>& /*log2Units*/) const { return false; }
     // THE PHYSICAL SKY's tables (ADR-0367: sky_atmosphere.h AtmosphereTables): transmittance and multiple scattering,
     // RGB floats row by row. Uploaded when the atmosphere changes; the sky-view pass samples them each frame.
     virtual void setSkyTables(const float* /*transmittance*/, int /*tw*/, int /*th*/, const float* /*multiScatter*/,

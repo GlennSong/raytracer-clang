@@ -44,6 +44,7 @@ public:
     int upscaleModeRunning() const override;
     bool measuredSceneLuminance(float& log2Units) const override;
     bool measuredSceneHighlight(float& log2Units) const override;
+    bool measuredSceneLights(std::array<float, LuminanceMeter::LIGHT_SHARES.size()>& log2Units) const override;
     const OcclusionDepth* occlusionDepth() const override;
     int lightCapacity() const override;
     bool supportsGpuCrowd() const override;
