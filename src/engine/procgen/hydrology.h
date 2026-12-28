@@ -124,6 +124,10 @@ public:
     // On a sea mouth's SHELF channel (the carve carried past the coast, River::shelf) or its banks: where
     // the ocean surface must cover the carved ground, though the uncarved ground stands above the sea.
     bool onShelf(double x, double z) const;
+    // THE GROUND THE SEA IS SPREAD OVER at (x, z): `ground`, except in a river whose water stands above `seaLevel` --
+    // there it is that water, however deep the bed. A height map may already hold the channel (a baked one does), and
+    // a bed below the sea made the middle of a river sea, miles inland: its own water was cut away in squares.
+    double seaExtent(double x, double z, double ground, double seaLevel) const;
     // THE SHORE (ADR-0131, Glenn: "where the rivers and lakes meet the ground ... pebbly/dirt-like"): how
     // much the ground at (x, z), height y, is a river's or lake's margin, 0..1 -- 1 within a metre or so of
     // the water line and a few decimetres above it, fading out by ~6 m and ~1.8 m up. `waterline` gets

@@ -135,9 +135,9 @@ How to read the columns:
 | Terrain normal map + cover / macro maps (FLAG_TERRAIN) | ✅ | 🟡 | ❌ | ADR-0205 / 0208 (a1aace05, 8c5e07e2): far ground lit by a baked normal map, cover weights and macro shading (gullies darker, ridges paler) per texel; set 0 bindings 5–7 (Metal: fragment textures 12–14). `setTerrainNormalMap` / `setTerrainSurfaceMaps` are no-ops on WebGPU. The CDLOD coarse-normal morph (ADR-0204) is on all three. |
 | Ground surface relief, crags, stains | ✅ | 🟡 | ❌ | ADR-0207 (layer heights + hummock field), ADR-0120 (rock crags, snow ripple), ADR-0213 (streak stains under ledges), and the ground raised under deep snow (ADR-0210). Vulkan `mesh.frag`, Metal `terrainRelief`. `RT_TERRAIN_DETAIL=0` A/B on both. |
 | Rivers and lakes: one water mesh with a flow map (Surface::River, id 20) | ✅ | 🟡 | ❌ | ADR-0099 (d0818ed8): flow direction in the tangent, speed/fade in colour; two-phase advected noise (Vlachos). Metal since 2026-12-23 (`riverAt`, `riverColour`, `riverNormal` in `surface_water.metal`), seen on an M3 on 2026-12-24. WebGPU has no id 20 and draws the base colour. |
-| Water composite: depth opacity, Fresnel sky, sparkle, shore foam | ✅ | 🟡 | ❌ | ADR-0099 (3fdcce6a): Beer-Lambert depth over the bed, Fresnel sky, per-cell sun sparkle, shore foam, SSR mirror. Metal since 2026-12-23 (`waterOverBed`; water has its own pass between the ground and the glass), not yet seen on a Mac; it lacks the softening of distant glints, and its baked reflection probes leave water out. WebGPU has none of it. |
-| The sea: rings that follow the camera, depth and state maps, waves, whitecaps, dark deep floor | ✅ | 🟡 | ❌ | ADR-0620, 0621, 0630 to 0632. Metal since 2026-12-23 (`vertexWater`, `seaMapAt`), not yet seen on a Mac. It loads `sea_waves.glsl` and `sea_caps.glsl` themselves, so the wave heights and whitecaps have one text for Vulkan, Metal and the CPU. WebGPU draws the rings where they were built, with the depth baked into them. |
-| Surf: breakers on a signed waterline distance | ✅ | 🟡 | ❌ | ADR-0330 (92bc4f73). Metal since 2026-12-23 (`surfWater`), not yet seen on a Mac. |
+| Water composite: depth opacity, Fresnel sky, sparkle, shore foam | ✅ | 🟡 | ❌ | ADR-0099 (3fdcce6a): Beer-Lambert depth over the bed, Fresnel sky, per-cell sun sparkle, shore foam, SSR mirror. Metal since 2026-12-23 (`waterOverBed`; water has its own pass between the ground and the glass), seen on an M3 on 2026-12-28, distant glints softened as on Vulkan. WebGPU has none of it. |
+| The sea: rings that follow the camera, depth and state maps, waves, whitecaps, dark deep floor | ✅ | 🟡 | ❌ | ADR-0620, 0621, 0630 to 0632. Metal since 2026-12-23 (`vertexWater`, `seaMapAt`), seen on an M3 on 2026-12-28. It loads `sea_waves.glsl` and `sea_caps.glsl` themselves, so the wave heights and whitecaps have one text for Vulkan, Metal and the CPU. WebGPU draws the rings where they were built, with the depth baked into them. |
+| Surf: breakers on a signed waterline distance | ✅ | 🟡 | ❌ | ADR-0330 (92bc4f73). Metal since 2026-12-23 (`surfWater`), seen on an M3 on 2026-12-28. |
 | SSAO fades with camera distance | ✅ | 🟡 | ❌ | ADR-0128: AO fades out over 120–350 m (`SSAOParams::FADE_NEAR`, `FADE_FAR`) so the far kernel stops darkening whole hillsides (Vulkan: `gtao.frag` since ADR-0651; Metal: `gtaoCompute`). `ssao.wgsl` has no distance fade. |
 
 ### Foliage & impostors (new since August)
@@ -568,8 +568,10 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
     2026-12-28: ADR-0796.)
   - `river_valley` at 23:00, camera `0 60 0 35 0`: the night sky shows stepped bands, five display levels a step. Likely
     cause: the sky view is kept unscaled in 16-bit floats, whose smallest step (6e-8) is coarse for a night's light.
-  - `ci_town` at 13:00, camera `30 20 235 -30 0`: flat blue-grey blocks with straight edges lie at the foot of the river
-    bank. They are the sea, drawn where the sea's map calls a 20 m square wet; Metal's rule for that is Vulkan's.
+  - `ci_town` at 13:00, camera `30 20 235 -30 0`: flat blue-grey blocks with straight edges lay at the foot of the river
+    bank. They were what was left of the river: the level's height map already holds the river's bed, which lies below the
+    sea, so the sea's map called the middle of the river ocean and the river's water was cut away there. (Fixed for both
+    renderers, 2026-12-28: `Hydrology::seaExtent`.)
   - `ci_town` at 22:00, camera `60 40 200 4 0`: many a lit window shows bands of two or three different rooms. The room is
     picked by its corner at the storey's floor, which needs the storey's height. The city's builder puts that height in the
     tangent's length (`shape_grammar.cpp` `roomUV`), and both vertex stages make the tangent one long (`mesh.vert`,

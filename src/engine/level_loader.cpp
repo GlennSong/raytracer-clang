@@ -5308,8 +5308,9 @@ bool LevelLoader::load(const std::string& path,
                 // is the SEA's -- without the ocean over it its carved floor showed as dark squares
                 auto hyp = terrainParams.hydro;
                 auto wet = std::make_shared<TerrainParams>(terrainParams);
-                wp.extent = [dry, dn, hyp, wet](double x, double z) {
-                    const double h = terrainHeight(*dry, *dn, x, z);
+                const double sea = wp.seaLevel;
+                wp.extent = [dry, dn, hyp, wet, sea](double x, double z) {
+                    const double h = hyp->seaExtent(x, z, terrainHeight(*dry, *dn, x, z), sea);
                     return hyp->onShelf(x, z) ? std::min(h, terrainHeight(*wet, *dn, x, z)) : h;
                 };
             }

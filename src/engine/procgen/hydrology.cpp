@@ -355,6 +355,14 @@ double Hydrology::lakeLevelAt(double x, double z, double margin) const {
     return level;
 }
 
+double Hydrology::seaExtent(double x, double z, double ground, double seaLevel) const {
+    constexpr double kAboveSea = 0.1;   // (m) lower than this a river has met the sea: its mouth, which the sea covers
+    if (ground >= seaLevel) return ground;
+    double level = 0.0;
+    const bool inRiver = distanceToRiver(x, z, 0.0, &level) < 0.0;
+    return inRiver && level > seaLevel + kAboveSea ? level : ground;
+}
+
 bool Hydrology::onShelf(double x, double z) const {
     const Vec2 q(x, z);
     for (const River& r : rivers_) {

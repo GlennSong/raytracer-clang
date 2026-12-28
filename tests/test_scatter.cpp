@@ -367,6 +367,34 @@ TEST_CASE(trail_network_measures_distance_to_the_nearest_path) {
     CHECK(e.empty() && e.distance(0, 0, 5) == 5.0);
 }
 
+// A river's bed may lie below the sea far inland, its water well above it: that is no sea (ci_town's river was drawn in
+// squares, its middle cut away as ocean). Where the river has come down to the sea, and off the rivers, the sea stands.
+TEST_CASE(hydrology_a_deep_river_bed_is_not_the_sea) {
+    auto ground = [](double x, double) { return -0.04 * x + 4.0; };   // the sea from x = 100 east
+    engine::HydroParams hp;
+    hp.half = 600; hp.cell = 8; hp.seaLevel = 0; hp.autoRivers = false;
+    engine::HydroParams::Course course;
+    course.points = {engine::Vec2(-500, 0), engine::Vec2(0, 0), engine::Vec2(300, 0)};
+    course.width0 = course.width1 = 40.0;
+    course.meander = 0.0;
+    hp.courses.push_back(course);
+    auto hy = engine::Hydrology::build(ground, hp);
+    CHECK(!hy->rivers().empty());
+    if (hy->rivers().empty()) return;
+    const double bed = -6.0;   // a baked map's carved ground: below the sea
+    int inland = 0;
+    for (const auto& r : hy->rivers())
+        for (const auto& nd : r.nodes) {
+            if (nd.level < 1.0) continue;
+            ++inland;
+            CHECK(hy->seaExtent(nd.p.x, nd.p.y, bed, hp.seaLevel) > hp.seaLevel);
+        }
+    CHECK(inland > 0);
+    CHECK(hy->seaExtent(-300, 300, bed, hp.seaLevel) == bed);       // no river there
+    CHECK(hy->seaExtent(500, 0, bed, hp.seaLevel) == bed);          // out at sea
+    CHECK(hy->seaExtent(-300, 0, 12.0, hp.seaLevel) == 12.0);       // ground above the sea is left alone
+}
+
 // #54 (review): a rock is seated on its base plane, tilted with the ground -- on an even 35-degree slope
 // exactly `bed` below the ground at its centre (not sunk by the downhill drop), and on bumpy ground nowhere
 // floating over the footprint.
