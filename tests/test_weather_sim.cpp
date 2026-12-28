@@ -3,6 +3,7 @@
 // a summit above the inversion clear, cloud carried downwind; by night the land clears; an overcast closes over the
 // sea too.
 #include "test_framework.h"
+#include "../src/engine/procgen/noise.h"
 
 #include "../src/engine/sky/weather_sim.h"
 #include "../src/engine/sky/cloud_map.h"
@@ -426,10 +427,12 @@ TEST_CASE(weather_sim_a_storm_closes_the_sky_over_land_and_sea_at_any_hour) { cl
 // ...and an overcast is a grey sheet by definition (ADR-0637 follow-up), its rain no more than its own drizzle
 TEST_CASE(weather_sim_an_overcast_closes_the_sky_over_land_and_sea_at_any_hour) { closesTheSkyAtAnyHour(WeatherKind::Overcast); }
 
-// THE MAP BAKES A STORM ABOUT AS FAST AS A FAIR DAY (#385): under a front's deck every square holds the most cells and
+// THE MAP BAKES A STORM QUICKLY (#385): under a front's deck every square holds the most cells and
 // the bake went from 0.6 s to 4+ s in Glenn's viewer (6.1 s here against 0.3 s); cells that cannot change a texel are
 // now skipped before their noise, their radius, or (a square at a time) their rolls -- the same bytes either way.
-TEST_CASE(cloud_map_bakes_a_storm_about_as_fast_as_a_fair_day) {
+// Measured against a fixed piece of work on the same machine, sixteen noise reads a texel. (It was four times the fair
+// day's bake, until ADR-0796 made that one ten times faster and a storm merely quicker than a fair day had been.)
+TEST_CASE(cloud_map_bakes_a_storm_quickly) {
     double ms[2] = {0.0, 0.0};
     int at = 0;
     for (WeatherKind kind : {WeatherKind::Fair, WeatherKind::Storm}) {
@@ -463,8 +466,19 @@ TEST_CASE(cloud_map_bakes_a_storm_about_as_fast_as_a_fair_day) {
         }
         ms[at++] = best;
     }
-    std::printf("    [bake] %d^2: fair %.0f ms, storm %.0f ms (%.1fx)\n", cloudBook().mapSize, ms[0], ms[1], ms[1] / ms[0]);
-    CHECK(ms[1] < 4.0 * ms[0]);   // (it was 20x)
+    constexpr int kReads = 16;
+    const Noise noise(7u);
+    const long long reads = static_cast<long long>(cloudBook().mapSize) * cloudBook().mapSize * kReads;
+    double yard = 1e30, sum = 0.0;
+    for (int run = 0; run < 3; ++run) {
+        const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        for (long long k = 0; k < reads; ++k) sum += noise.noise2(k * 0.37, k * 0.011);
+        yard = std::min(yard, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    CHECK(std::isfinite(sum));   // (used, so the reads are not optimised away)
+    std::printf("    [bake] %d^2: fair %.0f ms, storm %.0f ms; %d noise reads a texel %.0f ms (storm %.1fx)\n",
+                cloudBook().mapSize, ms[0], ms[1], kReads, yard, ms[1] / yard);
+    CHECK(ms[1] < 4.0 * yard);
 }
 
 // THE WEATHER STEPS WITHOUT THE CLOUD DECK (review #8): WeatherSimSystem returned early when the level's volumetric

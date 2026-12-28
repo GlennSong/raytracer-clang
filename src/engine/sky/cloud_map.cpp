@@ -40,6 +40,35 @@ struct Grid {
     float slot = 0.0f;
 };
 
+// A cell's warped rim never lies further out than this many of its longest radii
+constexpr double kRimMost = 1.5;
+
+// The cells of `g` that can reach some point between (x0, z) and (x1, z), from the squares round it
+void cellsInReach(const Grid& g, double x0, double x1, double z, std::vector<const Cell*>& found) {
+    found.clear();
+    if (g.perSquare <= 0.0) return;
+    const double aspect = std::max(1.0, static_cast<double>(g.type->aspect));
+    const int64_t iA = static_cast<int64_t>(std::floor(x0 / g.spacing)) - 1, iB = static_cast<int64_t>(std::floor(x1 / g.spacing)) + 1;
+    const int64_t j = static_cast<int64_t>(std::floor(z / g.spacing));
+    for (int64_t cj = std::max(j - 1, g.j0); cj <= std::min(j + 1, g.j0 + g.nj - 1); ++cj)
+        for (int64_t ci = std::max(iA, g.i0); ci <= std::min(iB, g.i0 + g.ni - 1); ++ci) {
+            const std::size_t square = static_cast<std::size_t>((cj - g.j0) * g.ni + (ci - g.i0));
+            for (std::size_t m = g.first[square]; m < g.first[square + 1]; ++m) {
+                const Cell& c = g.cells[m];
+                const double dx = std::max({x0 - c.x, 0.0, c.x - x1}), dz = z - c.z, reach = c.radius * aspect * kRimMost;
+                if (dx * dx + dz * dz <= reach * reach) found.push_back(&c);
+            }
+        }
+    // (the ones that count for most first, each by how deep the run's middle lies in it: they settle the texel, and the
+    //  rest are passed over before their noise. The order changes nothing else: every use of them is a largest-of)
+    const double mid = 0.5 * (x0 + x1);
+    auto depth = [&](const Cell* c) {
+        const double dx = mid - c->x, dz = z - c->z;
+        return (dx * dx + dz * dz) / (c->radius * c->radius);
+    };
+    std::sort(found.begin(), found.end(), [&](const Cell* a, const Cell* b) { return depth(a) < depth(b); });
+}
+
 // A footprint's area against its radius^2 x aspect x pi: the soft edge (full to a quarter of its radius, gone by its
 // rim, warped) counts about this much of the ellipse as "under cloud" at the 0.5 footprint (measured: test_cloud_map)
 constexpr double kAreaShare = 0.41;
@@ -270,11 +299,20 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
     // a mass's top rolls: this much of its height, over swells this long (m)
     constexpr double kSwell = 0.45, kSwellLong = 6000.0, kSwellShort = 2300.0;
 
+    constexpr int kRun = 16;   // texels along a row that share one gathering of cells
+
     auto rows = [&](int j0, int j1) {
         for (int j = j0; j < j1; ++j) {
             const double z = out.originZ + (j + 0.5) * texel;
+            // THE CELLS IN REACH of a short run of texels, gathered once a run: neighbours along a row ask of the same
+            // few, and each texel looking through nine squares for every type was most of a storm's bake
+            std::array<std::vector<const Cell*>, 4> nearby;
             for (int i = 0; i < n; ++i) {
                 const double x = out.originX + (i + 0.5) * texel;
+                if (i % kRun == 0) {
+                    const double x1 = x + (kRun - 1) * texel;
+                    for (std::size_t k = 0; k < grids.size(); ++k) cellsInReach(grids[k], x, x1, z, nearby[k]);
+                }
                 // THE SIMULATION's SOLID CLOUD and A RAINING STATE's CLOSED BASE (below), read first: they decide the
                 // texel wherever they beat the cells, so a cell that cannot reach them is skipped unshaded (#385: under
                 // a storm's deck every square holds the most cells, and the bake went from 0.6 s to 4+ s)
@@ -334,55 +372,40 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
                 for (std::size_t kind = grids.size(); kind-- > 0;) {
                     const Grid& g = grids[kind];
                     if (g.perSquare <= 0.0) continue;
-                    const int64_t gi = static_cast<int64_t>(std::floor(x / g.spacing));
-                    const int64_t gj = static_cast<int64_t>(std::floor(z / g.spacing));
-                    const double longestAspect = std::max(1.0, static_cast<double>(g.type->aspect));
-                    const double longest = g.type->radiusMax * longestAspect;
-                    for (int64_t dj = -1; dj <= 1; ++dj)
-                        for (int64_t di = -1; di <= 1; ++di) {
-                            const int64_t ci = gi + di, cj = gj + dj;
-                            // (#385: no cell of this square, at its biggest, can reach the texel by enough to matter --
-                            //  the cells so far or the masses decide it: the whole square skipped, rolls and all)
-                            const double need = std::min(std::max(best, massBest), footprintToStand(*g.type, kCounts * stands));
-                            if (need != lastNeed) { lastNeed = need; lastFar = farthestThatCounts(need); }
-                            const double reachMost = lastFar * longest;
-                            if (reachMost <= 0.0) continue;
-                            {
-                                const double ex = std::max({ci * g.spacing - x, 0.0, x - (ci + 1) * g.spacing});
-                                const double ez = std::max({cj * g.spacing - z, 0.0, z - (cj + 1) * g.spacing});
-                                if (ex * ex + ez * ez > reachMost * reachMost) continue;
-                            }
-                            const CloudTypeSpec& t = *g.type;
-                            double& mine = thickOf[kind];
-                            const std::size_t square = static_cast<std::size_t>((cj - g.j0) * g.ni + (ci - g.i0));
-                            for (std::size_t m = g.first[square]; m < g.first[square + 1]; ++m) {
-                                const Cell& cell = g.cells[m];
-                                const double dx = x - cell.x, dz = z - cell.z, r = cell.radius;
-                                // (as far as it can matter, in its own radii: farthestThatCounts, or the edge of its warped rim)
-                                const double reach = r * longestAspect * std::min(lastFar, 1.5);
-                                if (dx * dx + dz * dz > reach * reach) continue;
-                                // (whether the most this cell can give here, `near` its centre in its own radii with the
-                                //  rim's warp at its lowest, changes anything: a wider footprint than the clouds so far,
-                                //  or a thicker cloud than its own type's and than kCounts of the thickest. If not it is
-                                //  skipped before its noise)
-                                auto counts = [&](double near) {
-                                    const double most = 1.0 - smoothstep(0.25, 1.0, near * kWarpLeast);
-                                    return most > std::max(best, massBest) ||
-                                           standing(t, cell.height, most) > std::max(mine, kCounts * stands);
-                                };
-                                const double u = (dx * cell.ca + dz * cell.sa) / (r * t.aspect), v = (-dx * cell.sa + dz * cell.ca) / r;
-                                if (!counts(std::sqrt(u * u + v * v))) continue;
-                                // the rim warped by two octaves of noise at the cell's own scale: a cloud, not a disc
-                                const double warp = field01(rimNoise, x / (0.7 * r) + 11.0 * g.slot, z / (0.7 * r)) +
-                                                    0.5 * field01(rimNoise, x / (0.3 * r) - 7.0 * g.slot, z / (0.3 * r) + 3.1) - 0.75;
-                                const double d = std::sqrt(u * u + v * v) * (1.0 + 0.45 * warp);
-                                const double f = 1.0 - smoothstep(0.25, 1.0, d);   // (a long soft edge, for the billows to cut into)
-                                best = std::max(best, f);
-                                const double thick = standing(t, cell.height, f);
-                                mine = std::max(mine, thick);
-                                stands = std::max(stands, thick);
-                            }
-                        }
+                    const CloudTypeSpec& t = *g.type;
+                    double& mine = thickOf[kind];
+                    const double longestAspect = std::max(1.0, static_cast<double>(t.aspect));
+                    // (#385: once the cells so far or the masses decide this texel, no cell of the type can matter)
+                    const double need = std::min(std::max(best, massBest), footprintToStand(t, kCounts * stands));
+                    if (need != lastNeed) { lastNeed = need; lastFar = farthestThatCounts(need); }
+                    if (lastFar <= 0.0) continue;
+                    for (const Cell* found : nearby[kind]) {
+                        const Cell& cell = *found;
+                        const double dx = x - cell.x, dz = z - cell.z, r = cell.radius;
+                        // (as far as it can matter, in its own radii: farthestThatCounts, or the edge of its warped rim)
+                        const double reach = r * longestAspect * std::min(lastFar, kRimMost);
+                        if (dx * dx + dz * dz > reach * reach) continue;
+                        // (whether the most this cell can give here, `near` its centre in its own radii with the
+                        //  rim's warp at its lowest, changes anything: a wider footprint than the clouds so far,
+                        //  or a thicker cloud than its own type's and than kCounts of the thickest. If not it is
+                        //  skipped before its noise)
+                        auto counts = [&](double near) {
+                            const double most = 1.0 - smoothstep(0.25, 1.0, near * kWarpLeast);
+                            return most > std::max(best, massBest) ||
+                                   standing(t, cell.height, most) > std::max(mine, kCounts * stands);
+                        };
+                        const double u = (dx * cell.ca + dz * cell.sa) / (r * t.aspect), v = (-dx * cell.sa + dz * cell.ca) / r;
+                        if (!counts(std::sqrt(u * u + v * v))) continue;
+                        // the rim warped by two octaves of noise at the cell's own scale: a cloud, not a disc
+                        const double warp = field01(rimNoise, x / (0.7 * r) + 11.0 * g.slot, z / (0.7 * r)) +
+                                            0.5 * field01(rimNoise, x / (0.3 * r) - 7.0 * g.slot, z / (0.3 * r) + 3.1) - 0.75;
+                        const double d = std::sqrt(u * u + v * v) * (1.0 + 0.45 * warp);
+                        const double f = 1.0 - smoothstep(0.25, 1.0, d);   // (a long soft edge, for the billows to cut into)
+                        best = std::max(best, f);
+                        const double thick = standing(t, cell.height, f);
+                        mine = std::max(mine, thick);
+                        stands = std::max(stands, thick);
+                    }
                 }
                 best = std::max(best, massBest);
                 // WHERE TWO TYPES MEET they pass into each other: the slot and the thickness are the types' own, weighed
