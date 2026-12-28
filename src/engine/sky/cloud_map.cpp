@@ -149,11 +149,10 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
     out.rgba.assign(static_cast<std::size_t>(n) * n * 4, 0);
 
     const float cover = std::clamp(in.coverage, 0.0f, 1.0f);
-    // THE CIRRUS's veils: two octaves of gradient noise (Noise) stretched 4:1 along the sweep, cut to its cover
-    const float cirrus = std::clamp(in.cirrus, 0.0f, 1.0f);
+    // THE HIGH AIR (ADR-0797): two octaves of gradient noise, longer along the sweep than across it
     float sweepX = 1.0f, sweepZ = 0.0f;
     cloudCirrusSweep(in.seed, sweepX, sweepZ);
-    const Noise cirrusNoise(hashPair(in.seed, 0x0C1Bu));
+    const Noise highAirNoise(hashPair(in.seed, 0x0C1Bu));
     // THE AIR's ORGANISATION: clouds bunch into fields and lines along the wind with clear air between, they are not
     // sprinkled evenly (the map from above was speckle: Glenn's "dense in the sky all the time"). A slow moisture
     // field, stretched along the sweep into streets, scales how many cells each square holds -- its mean about one,
@@ -299,6 +298,9 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
     // a mass's top rolls: this much of its height, over swells this long (m)
     constexpr double kSwell = 0.45, kSwellLong = 6000.0, kSwellShort = 2300.0;
 
+    // the high air's noise lies about a half; this far to each side of it is spread over 0..1 (measured: test_cloud_map)
+    constexpr double kHighSpread = 0.24;
+
     constexpr int kRun = 16;   // texels along a row that share one gathering of cells
 
     auto rows = [&](int j0, int j1) {
@@ -428,20 +430,17 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
                     const double span = (a.top - a.base) + ((b.top - b.base) - (a.top - a.base)) * (axis - static_cast<double>(i));
                     height = std::clamp(thickSum / weightSum / std::max(1.0, span), 0.0, 1.0);
                 }
-                double veil = 0.0;
-                if (cirrus > 0.0f) {
-                    double sx = x, sz = z;
-                    swirl(sx, sz);   // (the high cloud wraps round the same eddies)
-                    const double a = sx * sweepX + sz * sweepZ, b = -sx * sweepZ + sz * sweepX;
-                    const double nv = 0.65 * field01(cirrusNoise, a / 16000.0, b / 4000.0) +
-                                      0.35 * field01(cirrusNoise, a / 6000.0 + 53.0, b / 1500.0);
-                    veil = smoothstep(1.0 - cirrus, 1.0 - cirrus + 0.35, nv);
-                }
+                double sx = x, sz = z;
+                swirl(sx, sz);   // (the high cloud wraps round the same eddies)
+                const double along = sx * sweepX + sz * sweepZ, across = -sx * sweepZ + sz * sweepX;
+                const double highNoise = 0.7 * field01(highAirNoise, along / 15000.0, across / 7000.0) +
+                                         0.3 * field01(highAirNoise, along / 5000.0 + 53.0, across / 2400.0);
+                const double highAir = smoothstep(0.5 - kHighSpread, 0.5 + kHighSpread, highNoise);
                 uint8_t* p = &out.rgba[(static_cast<std::size_t>(j) * n + i) * 4];
                 p[0] = static_cast<uint8_t>(std::lround(std::clamp(best, 0.0, 1.0) * 255.0));
                 p[1] = static_cast<uint8_t>(std::lround(slot * 255.0));
                 p[2] = static_cast<uint8_t>(std::lround(height * 255.0));
-                p[3] = static_cast<uint8_t>(std::lround(veil * 255.0));
+                p[3] = static_cast<uint8_t>(std::lround(highAir * 255.0));
             }
         }
     };

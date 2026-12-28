@@ -54,11 +54,12 @@ fragment CloudsMarched fragmentClouds(CloudsOut in [[stage_in]],
                                       texture3d<float> baseNoise [[texture(1)]],
                                       texture3d<float> detailNoise [[texture(2)]],
                                       texture2d<float> weatherMap [[texture(3)]],
+                                      texture2d<float> highClouds [[texture(4)]],
                                       constant CloudUniforms& u [[buffer(0)]]) {
     const float2 ndc = cloudNdc(in.uv);
     const float depth = cloudSceneDepth(sceneDepth, in.uv);
     const bool openSky = depth <= 0.0;
-    CloudMarch march{u, sampler3D{baseNoise}, sampler3D{detailNoise}, TilingPicture{weatherMap}};
+    CloudMarch march{u, sampler3D{baseNoise}, sampler3D{detailNoise}, TilingPicture{highClouds}, TilingPicture{weatherMap}};
     const auto s = march.clMarch(in.position.xy, u.cameraPosition.xyz, cloudRay(u, ndc), openSky,
                                  openSky ? u.march.w : length(cloudOffset(u, ndc, depth)));
     return {s.overlay, s.depth};

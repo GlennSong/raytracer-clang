@@ -9652,7 +9652,7 @@ bool LevelLoader::load(const std::string& path,
     //                         perspective (replaces exp fog while active).
     //   "environment.clouds" {coverage?, bottom?, top?, density?, noiseScale?,
     //                         wind?, steps?, lightSteps?, phaseG?, far?,
-    //                         ambient?, detailStrength?, wisps?, cirrus?, enabled?} -> volumetric
+    //                         ambient?, detailStrength?, wisps?, cirrus?, veil?, ripples?, enabled?} -> volumetric
     //                         cloud slab (retires the 2D FBM overlay while
     //                         active).
     view.lighting.skyScattering = SkyScatteringParams{};
@@ -9696,7 +9696,9 @@ bool LevelLoader::load(const std::string& path,
             vc.ambient     = c.value("ambient", vc.ambient);
             vc.detailStrength = c.value("detailStrength", vc.detailStrength);
             vc.wisps = c.value("wisps", vc.wisps);
-            vc.cirrus = c.value("cirrus", vc.cirrus);
+            vc.cirrus = c.value("cirrus", vc.cirrus);   // (the high clouds with the weather off, ADR-0797)
+            vc.veil = c.value("veil", vc.veil);
+            vc.ripples = c.value("ripples", vc.ripples);
             // the type range when the weather is off (ADR-0336; the types themselves are clouds.lua's, ADR-0386)
             if (c.contains("typeRange") && c["typeRange"].is_array() && c["typeRange"].size() == 2) {
                 vc.typeLo = c["typeRange"][0].get<float>();

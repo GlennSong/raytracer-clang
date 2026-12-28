@@ -46,7 +46,7 @@ void describeEngineEvents(EventBus& bus) {
     describeEvent<FindPlaceRequest>(bus, "FindPlaceRequest", "Find the places whose name contains this; findplace? answers.");
     describeEvent<CityLayerRequest>(bus, "CityLayerRequest", "Show or hide a city sim debug layer: master, agents, cones, nav or plan.");
     describeEvent<JitterRequest>(bus, "JitterRequest", "Record how evenly a vehicle is drawn for some frames; jitter? answers.");
-    describeEvent<CloudsRequest>(bus, "CloudsRequest", "Set the cloud deck live: enabled, coverage, density, scale, wind (below zero: unchanged).");
+    describeEvent<CloudsRequest>(bus, "CloudsRequest", "Set the cloud deck live: enabled, coverage, density, scale, wind, the high clouds (below zero: unchanged).");
     describeEvent<LampLightsRequest>(bus, "LampLightsRequest", "The street lamps' point lights on or off (their heads stay lit).");
     describeEvent<LightPoolRequest>(bus, "LightPoolRequest", "A light pool (lights.lua pools: street, rooms, ...) on or off; its fittings stay lit.");
     describeEvent<TeleportPanelRequest>(bus, "TeleportPanelRequest", "Unfold the Debug window's Teleport section once.");

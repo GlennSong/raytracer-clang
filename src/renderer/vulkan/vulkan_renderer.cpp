@@ -64,6 +64,7 @@
 // CPU header the Metal backend uses (pure C++, disk-cached in cache/clouds/),
 // so both backends march identical noise fields.
 #include "../cloud_noise.h"
+#include "../high_cloud_noise.h"
 #include <map>
 #include <vector>
 #ifdef RT_HAVE_FSR2
@@ -809,6 +810,7 @@ struct VulkanRenderer::Impl {
     VkDeviceMemory cloudDepthMemory = VK_NULL_HANDLE;
     VkImageView cloudDepthView = VK_NULL_HANDLE;
     GpuTexture cloudWeatherTex;
+    GpuTexture cloudHighTex;   // the high clouds' patterns (ADR-0797, high_cloud_noise.h), mipped
     // THE WEATHER MAP (ADR-0386, setCloudMap): its view (null: the baked static one), its square in the air, and the
     // frames whose march set still binds the old one (rewritten as each frame comes round, after its fence)
     VkImageView cloudMapView = VK_NULL_HANDLE;
@@ -2645,6 +2647,8 @@ bool VulkanRenderer::Impl::createCloudResources() {
             !createImageRGBA8(nz.weather.data(), static_cast<uint32_t>(nz.weatherSize),
                               static_cast<uint32_t>(nz.weatherSize), cloudWeatherTex))
             return false;
+        const std::vector<uint8_t> high = cloudnoise::highClouds();
+        if (!createImageRGBA8(high.data(), cloudnoise::kHighSize, cloudnoise::kHighSize, cloudHighTex)) return false;
 
         // March pipeline: fullscreen triangle, no blend, half-res target.
         VkPipelineLayoutCreateInfo mpl{};
@@ -2743,7 +2747,7 @@ bool VulkanRenderer::Impl::createCloudResources() {
         imgs[0] = {compositeSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
         imgs[1] = {textureSampler, cloudBaseView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         imgs[2] = {textureSampler, cloudDetailView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        imgs[3] = {textureSampler, cloudBaseView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};   // (binding 4: the resolve's; unread here)
+        imgs[3] = {textureSampler, cloudHighTex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};   // binding 4 (the resolve's: the clouds' depth)
         imgs[4] = {textureSampler, cloudWeatherViewNow(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};   // the weather map
         cloudMapStale[i] = false;
         std::array<VkWriteDescriptorSet, 6> writes{};
@@ -11387,6 +11391,7 @@ void VulkanRenderer::shutdown() {
     if (impl->cloudDetailImage) vkDestroyImage(impl->device, impl->cloudDetailImage, nullptr);
     if (impl->cloudDetailMemory) vkFreeMemory(impl->device, impl->cloudDetailMemory, nullptr);
     impl->destroyTexture(impl->cloudWeatherTex);
+    impl->destroyTexture(impl->cloudHighTex);
     for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
         if (impl->occBuffers[i]) vkDestroyBuffer(impl->device, impl->occBuffers[i], nullptr);
         if (impl->occMemory[i]) vkFreeMemory(impl->device, impl->occMemory[i], nullptr);

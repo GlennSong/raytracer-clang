@@ -25,6 +25,12 @@ namespace engine {
 // clear noon never jump-cuts to a thunderhead.
 enum class WeatherKind : int { Clear = 0, Fair = 1, Overcast = 2, Storm = 3 };
 
+// THE HIGH CLOUDS (ADR-0797): the share of the sky under each kind, 0..1 -- cirrus (hairs), the veil (cirrostratus, a
+// milky sheet with a halo round the sun) and ripples (cirrocumulus, a mackerel sky)
+struct HighClouds {
+    float cirrus = 0.35f, veil = 0.0f, ripples = 0.0f;
+};
+
 // A state's TARGETS: the weather data's (assets/scripts/clouds.lua `weathers`, ADR-0388; sky/cloud_book.cpp), where
 // a new kind of weather's numbers belong. The defaults below are fair's -- what every state is without clouds.lua.
 struct WeatherTargets {
@@ -57,6 +63,9 @@ struct WeatherTargets {
     float rainRate = 0.0f, rainCover = 0.8f;
     // LIGHTNING (ADR-0635): strikes a minute round the camera (a storm's; none in plain rain)
     float lightningPerMin = 0.0f;
+    // THE HIGH CLOUDS it holds, from the least to the most (ADR-0797): where between them the sky stands is the hour's
+    // (highCloudPick), so two clear days do not have one sky
+    HighClouds highLeast, highMost;
 };
 
 // THE AIR TEMPERATURE's hour (ADR-0611; airTemperature below)
@@ -68,6 +77,7 @@ struct AirTemperature {
 // it each step on the Wind's entity, its targets eased. `active` false: the weather is off (the level's own sky).
 struct WeatherNow {
     WeatherTargets live;
+    HighClouds high;          // the high clouds now (ADR-0797)
     bool active = false;
     WeatherKind kind = WeatherKind::Fair;   // the state it is in or easing to
     // THE AIR (ADR-0611): the hour's temperature (where it is: temperatureHereC with the simulation's cloud and the
@@ -116,6 +126,25 @@ inline uint32_t weatherHash(uint32_t seed, uint32_t step) {
     x ^= x >> 15; x *= 0x735A2D97u;
     x ^= x >> 15;
     return x;
+}
+
+// WHERE BETWEEN ITS LEAST AND MOST each high cloud stands at `hours` (the in-world clock since year one), 0..1: a slow
+// wander of its own, a new roll every kHighHours eased into the next. By the seed and the hour alone: a replay has the
+// same sky.
+inline HighClouds highCloudPick(uint32_t seed, double hours) {
+    constexpr double kHighHours = 7.0;
+    const double t = hours / kHighHours, whole = std::floor(t);
+    const float f = static_cast<float>(t - whole), ease = f * f * (3.0f - 2.0f * f);
+    const uint32_t step = static_cast<uint32_t>(static_cast<int64_t>(whole));
+    const auto pick = [&](uint32_t kind) {
+        const auto roll = [&](uint32_t s) { return static_cast<float>(weatherHash(seed + kind, s) >> 8) / 16777216.0f; };
+        return roll(step) + (roll(step + 1u) - roll(step)) * ease;
+    };
+    return {pick(0xC1D0u), pick(0xC1D1u), pick(0xC1D2u)};
+}
+inline HighClouds highCloudsBetween(const HighClouds& a, const HighClouds& b, const HighClouds& t) {
+    return {a.cirrus + (b.cirrus - a.cirrus) * t.cirrus, a.veil + (b.veil - a.veil) * t.veil,
+            a.ripples + (b.ripples - a.ripples) * t.ripples};
 }
 
 // A PLACE'S CLIMATE (ADR-0340): the odds of each state (clear, fair, overcast, storm; any scale) in midsummer and in
@@ -221,6 +250,8 @@ struct WeatherCycle {
     float rainRate = 0.0f, rainCover = 0.8f;
     float lightningPerMin = 0.0f;
     float deck = 0.0f;   // (ADR-0637)
+    HighClouds high;                             // (ADR-0797) eased like the rest: in well before a front has crossed
+    HighClouds highPick{0.5f, 0.5f, 0.5f};       // the hour's (highCloudPick), set by whoever keeps the clock
 
     bool autoMode = false;
     double sinceStepHours = 0.0;   // in-world hours since the last auto roll
@@ -253,6 +284,7 @@ struct WeatherCycle {
         rainCover += (t.rainCover - rainCover) * a;
         lightningPerMin += (t.lightningPerMin - lightningPerMin) * a;
         deck += (t.deck - deck) * a;
+        high = highCloudsBetween(high, highCloudsBetween(t.highLeast, t.highMost, highPick), {a, a, a});
     }
     // the live values as targets (WeatherNow)
     WeatherTargets live() const {
@@ -264,6 +296,7 @@ struct WeatherCycle {
         t.rainRate = rainRate; t.rainCover = rainCover;
         t.lightningPerMin = lightningPerMin;
         t.deck = deck;
+        t.highLeast = t.highMost = high;
         return t;
     }
 
@@ -290,6 +323,7 @@ struct WeatherCycle {
         rainCover = t.rainCover;
         lightningPerMin = t.lightningPerMin;
         deck = t.deck;
+        high = highCloudsBetween(t.highLeast, t.highMost, highPick);
     }
 
     // Advance the auto clock by in-world hours. At each kAutoHours boundary:

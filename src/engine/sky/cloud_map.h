@@ -12,8 +12,8 @@
 //   G  the type there, its slot on the axis (0, 1/3, 2/3, 1; between two where one passes into the other)
 //   B  the cloud's top HERE, as a fraction of its type's height: lower for a small cell, and falling to every cell's rim,
 //      so no cloud ends in a cliff (ADR-0796)
-//   A  the CIRRUS: the high ice veils' cover there, streaked along cloudCirrusSweep(seed) (clouds.frag reads it at
-//      the 9 km sheet)
+//   A  THE HIGH AIR (ADR-0797): how moist it is there, 0..1, every value about as common as any other -- so a high cloud
+//      that is to cover a share c of the sky stands where this is over 1 - c, and its cover changes without a rebake
 
 #include "cloud_book.h"
 #include "weather_sim.h"
@@ -26,7 +26,6 @@ namespace engine {
 struct CloudMapInputs {
     float coverage = 0.25f;               // the share of the sky under cloud (the weather's)
     float typeLo = 0.5f, typeHi = 0.8f;   // the weather's range along the type axis
-    float cirrus = 0.0f;                  // the cirrus's cover, 0..1
     uint32_t seed = 1;
     double centreX = 0.0, centreZ = 0.0;  // the camera, in the air (world + drift)
     // THE SIMULATED WEATHER (ADR-0390), when there is one: it places the cloud -- how much over each square (its
@@ -50,7 +49,7 @@ struct CloudMapImage {
     float bakeMs = 0.0f;                   // how long the bake took (the system's log)
 };
 
-// The direction the cirrus streaks lie along, a unit (x, z), by the seed (the jet stream's, for now)
+// The direction the high clouds are drawn out along, a unit (x, z), by the seed (the jet stream's, for now)
 void cloudCirrusSweep(uint32_t seed, float& x, float& z);
 // Each slot's share of the cells for a type range (sums to 1): the overlap of [lo, hi] with the slot's own third
 std::array<float, 4> cloudTypeWeights(float typeLo, float typeHi);

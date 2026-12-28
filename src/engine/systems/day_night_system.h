@@ -76,6 +76,7 @@ inline void describeProperties(WindRequest& r, PropertyVisitor& v) {
 struct CloudsRequest {
     int enabled = -1;
     Real coverage = -1;
+    Real cirrus = -1, veil = -1, ripples = -1;   // the high clouds (ADR-0797)
     Real density = -1;
     Real scale = -1;
     Real wind = -1;
@@ -83,6 +84,9 @@ struct CloudsRequest {
 inline void describeProperties(CloudsRequest& r, PropertyVisitor& v) {
     v.field(FieldMeta("enabled"), r.enabled);
     v.field(FieldMeta("coverage").range(0, 1), r.coverage);
+    v.field(FieldMeta("cirrus").range(0, 1), r.cirrus);
+    v.field(FieldMeta("veil").range(0, 1), r.veil);
+    v.field(FieldMeta("ripples").range(0, 1), r.ripples);
     v.field(FieldMeta("density"), r.density);
     v.field(FieldMeta("scale"), r.scale);
     v.field(FieldMeta("wind").units("m/s"), r.wind);
@@ -196,6 +200,7 @@ private:
     float  cloudCoverage  = 0.35f;
     float  cloudDensity   = 0.55f;
     float  cloudScale     = 1.2f;
+    HighClouds highClouds;                             // the high clouds' cover (ADR-0797; the weather's while it runs)
     float  cloudTypeLo = -1.0f, cloudTypeHi = -1.0f;   // the weather's cloud types (ADR-0336); < 0: the level's
     float  cloudWindSpeed = 1.0f;
     double cloudPhase     = 0.0;   // accumulated drift, seconds

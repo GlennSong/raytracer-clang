@@ -135,7 +135,7 @@ void Application::registerCameraVerbs() {
                      unanswered("a CameraSystem"));
     commandTable.add("cloudmap", "cloudmap <path.png>",
                      "Write the clouds' weather map as a picture (ADR-0386): every cloud from above, tinted by its type "
-                     "(stratus grey .. cumulonimbus red), the cirrus faint blue, the camera a red dot.",
+                     "(stratus grey .. cumulonimbus red), the high air's moisture faint blue, the camera a red dot.",
                      unanswered("a CloudMapSystem: a level with volumetric clouds and clouds.lua"));
     commandTable.add("sea?", "sea?",
                      "The sea's height under the camera two ways (ADR-0632): the CPU's, what a swimmer rides, and the one "
@@ -602,12 +602,14 @@ void Application::registerSkyVerbs() {
         return "ok wet held";
     });
 
-    commandTable.add("clouds", "clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>]",
-                     "Set the cloud deck live: on or off, coverage, density, scale, wind. Kept with the deck's settings.",
+    commandTable.add("clouds", "clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>] "
+                     "[cirrus <0-1>] [veil <0-1>] [ripples <0-1>]",
+                     "Set the cloud deck live: on or off, coverage, density, scale, wind, and the high clouds. Kept with the deck's settings.",
                      [this](const ControlCommand& cmd) -> std::string {
         // A CloudsRequest for DayNightSystem; a knob not named is left alone.
         // Under `weather` other than off the weather drives the deck instead.
-        const char* usage = "err usage: clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>]";
+        const char* usage = "err usage: clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>] "
+                     "[cirrus <0-1>] [veil <0-1>] [ripples <0-1>]";
         if (cmd.args.empty()) return usage;
         CloudsRequest r;
         for (size_t i = 0; i < cmd.args.size(); ++i) {
@@ -620,6 +622,9 @@ void Application::registerSkyVerbs() {
             else if (k == "density") r.density = v;
             else if (k == "scale") r.scale = v;
             else if (k == "wind") r.wind = v;
+            else if (k == "cirrus") r.cirrus = v;
+            else if (k == "veil") r.veil = v;
+            else if (k == "ripples") r.ripples = v;
             else return usage;
         }
         return publishRequest(eventBus, r, "clouds", "ok clouds");

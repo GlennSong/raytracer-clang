@@ -6,4 +6,5 @@ struct CloudMarch {
     constant CloudUniforms& u;
     sampler3D baseNoise;        // the billows and the finer noise that eats into them (cloud_noise.h)
     sampler3D detailNoise;
+    TilingPicture highClouds;   // the high clouds' patterns (high_cloud_noise.h)
     TilingPicture weatherMap;   // where the clouds stand: the live map (ADR-0386), or the one baked with the noise

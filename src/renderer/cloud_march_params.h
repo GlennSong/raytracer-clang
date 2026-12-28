@@ -31,7 +31,7 @@ struct CloudMarchParams {
     float detail[4];                // x detailStrength, y unused, z 1: reproject by cloud
                                     // depth, w 1: no cloud types
     float prevViewProjection[16];   // the offset from this camera -> last frame's clip (the history's reprojection)
-    float frame[4];                 // x dither offset in [0,1), y history weight (0: reset), z wisps, w cirrus cover
+    float frame[4];                 // x dither offset in [0,1), y history weight (0: reset), z wisps, w unused
     // THE CLOUD TYPES (ADR-0336): each type's height profile, and its density, erosion and anvil; the live type range
     float typeProfile[4][4];
     float typeParams[4][4];         // x density, y erosion, z anvil, w unused
@@ -41,6 +41,7 @@ struct CloudMarchParams {
     float typeHeights[4][4];        // x base, y top (m; top <= base: the deck's span)
     float mapRect[4];               // x originX, y originZ, z 1 / extent, w 1: the map places the clouds
     float shape[4];                 // x the shape noise's frequency against noiseScale, yz the cirrus's sweep
+    float high[4];                  // THE HIGH CLOUDS' cover (ADR-0797): x cirrus, y veil, z ripples, w unused
     float flash[4];                 // a lightning flash in the cloud (ADR-0635): xyz where, w its light, pre-exposed
 };
 static_assert(sizeof(CloudMarchParams) % 16 == 0, "every member four floats wide");
@@ -177,10 +178,11 @@ inline CloudMarchParams cloudMarchParams(const VolumetricCloudParams& cp, const 
     const float weight = view.keepHistory ? kHistory : 0.0f;
     cu.frame[0] = weight > 0.0f ? static_cast<float>(std::fmod(static_cast<double>(history.frames) * 0.6180339887, 1.0)) : 0.0f;
     cu.frame[1] = history.valid && !jumped ? weight : 0.0f;
-    // the wisps and the cirrus (ADR-0384); RT_CLOUD_WISPS=0 the old solid clouds, no cirrus (the A/B)
+    // the wisps (ADR-0384) and the high clouds; RT_CLOUD_WISPS=0 the old solid clouds, no high ones (the A/B)
     static const bool kNoWisps = envOff("RT_CLOUD_WISPS");
     cu.frame[2] = kNoWisps ? 0.0f : std::max(0.0f, cp.wisps);
-    cu.frame[3] = kNoWisps ? 0.0f : std::clamp(cp.cirrus, 0.0f, 1.0f);
+    const float kinds[3] = {cp.cirrus, cp.veil, cp.ripples};
+    for (int k = 0; k < 3; ++k) cu.high[k] = kNoWisps ? 0.0f : std::clamp(kinds[k], 0.0f, 1.0f);
     history.clipFromOffset = view.clipFromOffset;
     history.eye = view.eye;
     history.valid = true;

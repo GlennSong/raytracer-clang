@@ -45,8 +45,8 @@ void CloudMapSystem::onStart(FrameContext& ctx) {
 }
 
 // THE MAP AS A PICTURE (`cloudmap`): from above, north up (-z), each texel a cloud's footprint over the sea-blue of
-// clear air, tinted by its type -- stratus grey, stratocumulus pale, cumulus white, cumulonimbus red -- the cirrus
-// a faint blue wash, the camera a red dot
+// clear air, tinted by its type -- stratus grey, stratocumulus pale, cumulus white, cumulonimbus red -- the high
+// air's moisture a faint blue wash, the camera a red dot
 void CloudMapSystem::writePicture(const std::string& path, const Vec3& camera) const {
     const int n = last_.size;
     std::vector<uint8_t> img(static_cast<std::size_t>(n) * n * 3);
@@ -60,7 +60,7 @@ void CloudMapSystem::writePicture(const std::string& path, const Vec3& camera) c
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < n; ++i) {
             const uint8_t* p = &last_.rgba[(static_cast<std::size_t>(j) * n + i) * 4];
-            const double f = p[0] / 255.0, slot = p[1] / 255.0 * 3.0, cirrus = p[3] / 255.0;
+            const double f = p[0] / 255.0, slot = p[1] / 255.0 * 3.0, highAir = p[3] / 255.0;
             const int a = std::min(static_cast<int>(slot), 2);
             const Vec3 tint = tints[a] * (1.0 - (slot - a)) + tints[a + 1] * (slot - a);
             // (the ground under clear air, where the map was baked with the simulation: land green, the sea blue --
@@ -71,7 +71,7 @@ void CloudMapSystem::writePicture(const std::string& path, const Vec3& camera) c
                 const double z = last_.originZ + (j + 0.5) * last_.extent / n - last_.inputs.driftZ;
                 if (last_.inputs.field->landAt(x, z)) ground = Vec3(0.22, 0.30, 0.14);
             }
-            const Vec3 air = ground + Vec3(0.25, 0.3, 0.4) * cirrus;
+            const Vec3 air = ground + Vec3(0.25, 0.3, 0.4) * highAir;
             put(i, j, air * (1.0 - f) + tint * f);
         }
     // the camera, in the air
@@ -161,7 +161,6 @@ void CloudMapSystem::update(FrameContext& ctx) {
     in.coverage = vc.coverage;
     in.typeLo = vc.typeLo;
     in.typeHi = vc.typeHi;
-    in.cirrus = vc.cirrus * vc.wisps > 0.0f ? vc.cirrus : 0.0f;
     in.seed = static_cast<uint32_t>(ctx.settings.getDouble("weather.seed", 7.0));
     ctx.world.each<WeatherNow>([&](Entity, WeatherNow& now) {   // (the closed base under a raining state, ADR-0637)
         if (now.active) in.rainMmH = now.live.rainRate;
@@ -182,7 +181,6 @@ void CloudMapSystem::update(FrameContext& ctx) {
     const double moved = std::hypot(in.centreX - built_.centreX, in.centreZ - built_.centreZ);
     const bool weatherMoved = std::fabs(in.coverage - built_.coverage) > 0.01f ||
                               std::fabs(in.typeLo - built_.typeLo) > 0.01f || std::fabs(in.typeHi - built_.typeHi) > 0.01f ||
-                              std::fabs(in.cirrus - built_.cirrus) > 0.01f ||
                               (in.rainMmH > 0.0f) != (built_.rainMmH > 0.0f) ||
                               in.seed != built_.seed;
     const bool fieldMoved = in.fieldVersion != built_.fieldVersion && sinceBake_ > kMinSecondsForField;

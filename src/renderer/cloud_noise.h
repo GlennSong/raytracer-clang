@@ -23,6 +23,9 @@
 #include <filesystem>
 #include "../hash.h"         // frozenCloudNoiseHash
 #include "../job_system.h"   // parallelRows: the shared pool (ADR-0288)
+#include <initializer_list>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace cloudnoise {
@@ -284,46 +287,56 @@ inline void bakeWeather(NoiseSet& s, uint32_t seed) {
     });
 }
 
+// THE CACHE: a bake's raw bytes under cache/clouds/, the file named by a hash of a description of everything that
+// shapes them -- a new version tag (or any frequency) is a new file, and stale ones are simply never read again.
+inline std::string cachePath(const char* desc) {
+    unsigned long long key = 1469598103934665603ull;   // FNV-1a
+    for (const char* c = desc; *c; ++c) {
+        key ^= static_cast<unsigned char>(*c);
+        key *= 1099511628211ull;
+    }
+    char path[64];
+    std::snprintf(path, sizeof path, "cache/clouds/%016llx.bin", key);
+    return path;
+}
+// Each part with its size in bytes, one after another; false when the file is missing or short
+inline bool readCached(const std::string& path, std::initializer_list<std::pair<std::vector<uint8_t>*, size_t>> parts) {
+    std::FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    bool ok = true;
+    for (const auto& part : parts) {
+        part.first->resize(part.second);
+        ok = ok && std::fread(part.first->data(), 1, part.second, fp) == part.second;
+    }
+    std::fclose(fp);
+    return ok;
+}
+inline void writeCached(const std::string& path, std::initializer_list<const std::vector<uint8_t>*> parts) {
+    std::error_code ec;
+    std::filesystem::create_directories("cache/clouds", ec);
+    if (std::FILE* fp = std::fopen(path.c_str(), "wb")) {
+        for (const std::vector<uint8_t>* part : parts) std::fwrite(part->data(), 1, part->size(), fp);
+        std::fclose(fp);
+    }
+}
+
 // Load the cached bake, or bake (a few hundred ms, threaded) and cache it.
-// The key hashes a descriptor of everything that shapes the bytes — bumping
-// the "pw-clouds-v2" tag (or any frequency) invalidates cleanly, and stale
-// entries are simply never referenced again.
 inline NoiseSet generateOrLoad() {
     NoiseSet s;
     const uint32_t seed = 0x510adb15u;   // fixed: the bake is deterministic
     char desc[160];
     std::snprintf(desc, sizeof desc, "pw-clouds-v2|%d|%d|%08x|p4o5|w4.8.16.32|d2.4.8",
                   s.baseSize, s.detailSize, seed);
-    unsigned long long key = 1469598103934665603ull;   // FNV-1a
-    for (const char* c = desc; *c; ++c) {
-        key ^= static_cast<unsigned char>(*c);
-        key *= 1099511628211ull;
-    }
-    char path[256];
-    std::snprintf(path, sizeof path, "cache/clouds/%016llx.bin",
-                  static_cast<unsigned long long>(key));
+    const std::string path = cachePath(desc);
     const size_t baseBytes = static_cast<size_t>(s.baseSize) * s.baseSize * s.baseSize * 4;
     const size_t detailBytes =
         static_cast<size_t>(s.detailSize) * s.detailSize * s.detailSize * 4;
-    if (std::FILE* fp = std::fopen(path, "rb")) {
-        s.base.resize(baseBytes);
-        s.detail.resize(detailBytes);
-        const bool ok =
-            std::fread(s.base.data(), 1, baseBytes, fp) == baseBytes &&
-            std::fread(s.detail.data(), 1, detailBytes, fp) == detailBytes;
-        std::fclose(fp);
-        if (ok) { bakeWeather(s, seed); return s; }
+    if (!readCached(path, {{&s.base, baseBytes}, {&s.detail, detailBytes}})) {
+        bakeBase(s.baseSize, seed, s.base);
+        bakeDetail(s.detailSize, seed ^ 0xd317a115u, s.detail);
+        writeCached(path, {&s.base, &s.detail});
     }
-    bakeBase(s.baseSize, seed, s.base);
-    bakeDetail(s.detailSize, seed ^ 0xd317a115u, s.detail);
     bakeWeather(s, seed);
-    std::error_code ec;
-    std::filesystem::create_directories("cache/clouds", ec);
-    if (std::FILE* fp = std::fopen(path, "wb")) {
-        std::fwrite(s.base.data(), 1, baseBytes, fp);
-        std::fwrite(s.detail.data(), 1, detailBytes, fp);
-        std::fclose(fp);
-    }
     return s;
 }
 

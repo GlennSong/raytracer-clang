@@ -3,6 +3,7 @@
 // the DayNightSystem only copies these numbers onto its cloud knobs.
 #include "test_framework.h"
 
+#include "../src/engine/sky/cloud_book.h"
 #include "../src/engine/weather_cycle.h"
 #include "../src/engine/wind.h"
 
@@ -216,4 +217,45 @@ TEST_CASE(weather_calendar_climate_and_season) {
     // the walk's seed follows the day: different days walk differently, the same day the same way
     CHECK(weatherDaySeed(7u, 100, 2026) == weatherDaySeed(7u, 100, 2026));
     CHECK(weatherDaySeed(7u, 100, 2026) != weatherDaySeed(7u, 101, 2026));
+}
+
+// THE HIGH CLOUDS (ADR-0797)
+TEST_CASE(weather_high_clouds_stay_in_the_states_range_and_wander) {
+    float least = 1.0f, most = 0.0f, step = 0.0f;
+    HighClouds last = highCloudPick(7, 0.0);
+    for (int i = 1; i <= 24 * 60; ++i) {   // two months, an hour at a time
+        const HighClouds h = highCloudPick(7, i);
+        for (float v : {h.cirrus, h.veil, h.ripples}) CHECK(v >= 0.0f && v <= 1.0f);
+        least = std::min(least, h.cirrus);
+        most = std::max(most, h.cirrus);
+        step = std::max(step, std::fabs(h.cirrus - last.cirrus));
+        last = h;
+    }
+    CHECK(least < 0.1f && most > 0.9f);   // (all of a range is seen)
+    CHECK(step < 0.25f);                  // ...slowly
+    CHECK(highCloudPick(7, 31.5).veil == highCloudPick(7, 31.5).veil);
+    CHECK(highCloudPick(8, 31.5).veil != highCloudPick(7, 31.5).veil);
+    WeatherCycle w;
+    for (WeatherKind k : {WeatherKind::Clear, WeatherKind::Fair, WeatherKind::Overcast, WeatherKind::Storm}) {
+        w.state = k;
+        const WeatherTargets t = weatherTargets(k);
+        w.highPick = {0.0f, 1.0f, 0.5f};
+        w.snap();
+        CHECK(w.high.cirrus == t.highLeast.cirrus);
+        CHECK(std::fabs(w.high.veil - t.highMost.veil) < 1e-6f);
+        CHECK(w.high.ripples >= t.highLeast.ripples && w.high.ripples <= t.highMost.ripples);
+    }
+}
+
+// A front is a veil first: by the time a third of the crossing is done, the veil stands
+TEST_CASE(weather_veil_comes_ahead_of_a_front) {
+    WeatherCycle w;
+    w.state = WeatherKind::Clear;
+    w.snap();
+    const float before = w.high.veil;
+    w.state = WeatherKind::Storm;
+    const double third = cloudBook().front.seconds / 3.0;
+    for (double t = 0.0; t < third; t += 1.0) w.ease(1.0);
+    CHECK(before < 0.15f);
+    CHECK(w.high.veil > 0.6f);
 }

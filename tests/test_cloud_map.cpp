@@ -6,6 +6,7 @@
 #include "../src/engine/scripting/clouds_lua.h"
 #include "../src/engine/sky/cloud_map.h"
 #include "../src/engine/sky/lightning.h"
+#include "../src/renderer/high_cloud_noise.h"
 
 #include <algorithm>
 #include <cmath>
@@ -237,4 +238,51 @@ TEST_CASE(a_flash_lights_the_rain_round_the_camera) {
     CHECK(near > far && far > 0.0);
     CHECK(std::fabs(near / far - 9.0) < 1e-6);                         // (as the square of the distance)
     CHECK(flashOnRain(L, 1.0, 10.0, lux) == flashOnRain(L, 1.0, 300.0, lux));   // (the channel at least 300 m off)
+}
+
+// THE HIGH CLOUDS (ADR-0797): the map's A is the high air's moisture, spread so that a cloud asked to cover a share of
+// the sky finds about that share of it moist enough -- whatever the share, with no rebake
+TEST_CASE(cloud_map_high_air_gives_any_cover_its_share) {
+    const CloudBook b = labBook();
+    constexpr float kWithin = 0.15f;   // (of the sky: a 40 km map holds few of its patches)
+    for (float ask : {0.2f, 0.5f, 0.8f}) {
+        double got = 0.0;
+        constexpr uint32_t kSeeds = 6;
+        for (uint32_t seed = 1; seed <= kSeeds; ++seed) {
+            CloudMapInputs in;
+            in.seed = seed;
+            CloudMapImage m;
+            bakeCloudMap(b, in, m);
+            std::size_t over = 0;
+            for (std::size_t i = 3; i < m.rgba.size(); i += 4) over += m.rgba[i] >= (1.0f - ask) * 255.0f;
+            got += static_cast<double>(over) / (m.rgba.size() / 4) / kSeeds;
+        }
+        CHECK(std::fabs(got - ask) < kWithin);
+    }
+}
+
+// Their patterns tile: the picture's last column runs on into its first no more abruptly than any two neighbours do
+TEST_CASE(high_cloud_patterns_tile_and_are_used_in_full) {
+    constexpr int n = 256;
+    const std::vector<uint8_t> px = cloudnoise::bakeHighClouds(n, 7);
+    CHECK(px.size() == static_cast<std::size_t>(n) * n * 4);
+    CHECK(px == cloudnoise::bakeHighClouds(n, 7));   // (the same every time)
+    for (int c = 0; c < 3; ++c) {
+        auto at = [&](int i, int j) { return static_cast<int>(px[(static_cast<std::size_t>(j) * n + i) * 4 + c]); };
+        double seamX = 0.0, seamY = 0.0, insideX = 0.0, insideY = 0.0;
+        int least = 255, most = 0;
+        for (int k = 0; k < n; ++k) {
+            seamX += std::abs(at(n - 1, k) - at(0, k));
+            seamY += std::abs(at(k, n - 1) - at(k, 0));
+            for (int i = 0; i + 1 < n; ++i) {
+                insideX += std::abs(at(i, k) - at(i + 1, k)) / double(n - 1);
+                insideY += std::abs(at(k, i) - at(k, i + 1)) / double(n - 1);
+                least = std::min(least, at(i, k));
+                most = std::max(most, at(i, k));
+            }
+        }
+        CHECK(seamX < 2.0 * insideX);
+        CHECK(seamY < 2.0 * insideY);
+        CHECK(least == 0 && most == 255);
+    }
 }

@@ -22,7 +22,7 @@ layout(set = 0, binding = 0) uniform CloudUniforms {
     vec4 detail;          // x detailStrength (edge-erosion depth), y 1: the old coherent march offset (the A/B), z 1: the resolve reprojects by cloud depth, w 1: no cloud types (the A/B)
     mat4 prevViewProjection;   // last frame's (clouds_resolve.frag: the history's reprojection)
     vec4 frame;                // x this frame's dither offset in [0,1), y history weight (0: reset), z wisps (0: the old
-                               // solid edges, RT_CLOUD_WISPS=0), w the cirrus's cover (0: none) -- ADR-0384
+                               // solid edges, RT_CLOUD_WISPS=0; ADR-0384), w unused
     // THE CLOUD TYPES (ADR-0336): along the axis 0 stratus, 1/3 stratocumulus, 2/3 cumulus, 1 cumulonimbus
     vec4 typeProfile[4];       // the height fractions: rise from x, full by y, full to z, gone by w
     vec4 typeParams[4];        // x density, y erosion, z anvil
@@ -32,6 +32,7 @@ layout(set = 0, binding = 0) uniform CloudUniforms {
     vec4 typeHeights[4];       // x base, y top (m; top <= base: the deck's span)
     vec4 mapRect;              // x originX, y originZ, z 1 / extent, w 1: the map places the clouds
     vec4 shape;                // x the shape noise's frequency against noiseScale, yz the cirrus's sweep (x, z)
+    vec4 high;                 // THE HIGH CLOUDS' cover (ADR-0797): x cirrus, y veil, z ripples
     vec4 flash;                // A LIGHTNING FLASH (ADR-0635): xyz where in the cloud its light is (m), w its light
                                //   (pre-exposed engine units; 0: none) -- the cloud lit from inside, round the channel
 } u;
@@ -39,6 +40,7 @@ layout(set = 0, binding = 0) uniform CloudUniforms {
 layout(set = 0, binding = 1) uniform sampler2D sceneDepth;
 layout(set = 0, binding = 2) uniform sampler3D baseNoise;    // repeat, linear
 layout(set = 0, binding = 3) uniform sampler3D detailNoise;  // repeat, linear
+layout(set = 0, binding = 4) uniform sampler2D highClouds;   // R hairs, G ripples, B veil; tiling (high_cloud_noise.h)
 layout(set = 0, binding = 5) uniform sampler2D weatherMap;   // R coverage, G cloud type, B wetness (ADR-0336)
 
 #include "clouds_march.glsl"

@@ -409,6 +409,9 @@ void DayNightSystem::applyRequests(FrameContext&) {
     for (const CloudsRequest& r : cloudRequests_) {
         if (r.enabled >= 0) cloudsEnabled = r.enabled > 0;
         if (r.coverage >= 0.0) cloudCoverage = static_cast<float>(r.coverage);
+        if (r.cirrus >= 0.0) highClouds.cirrus = static_cast<float>(r.cirrus);
+        if (r.veil >= 0.0) highClouds.veil = static_cast<float>(r.veil);
+        if (r.ripples >= 0.0) highClouds.ripples = static_cast<float>(r.ripples);
         if (r.density >= 0.0) cloudDensity = static_cast<float>(r.density);
         if (r.scale >= 0.0) cloudScale = static_cast<float>(r.scale);
         if (r.wind >= 0.0) cloudWindSpeed = static_cast<float>(r.wind);
@@ -484,6 +487,7 @@ void DayNightSystem::fixedUpdate(FrameContext& ctx) {
     // in-flight front always finishes arriving. While active, weather owns
     // the cloud knobs — the ImGui sliders and `clouds` rule again after
     // `weather off`.
+    weather.highPick = highCloudPick(weatherSeed_, cycle.absoluteDay() * 24.0);   // (ADR-0797)
     // No policy anywhere (no persisted state, the level silent): a volumetric
     // deck gets today's weather and the walk, so days differ by default.
     if (!weatherDefaulted_ && !weatherFromSettings_ && ctx.view.lighting.volumetricClouds.enabled) {
@@ -515,6 +519,7 @@ void DayNightSystem::fixedUpdate(FrameContext& ctx) {
         cloudScale    = weather.scale;
         cloudTypeLo   = weather.typeLo;
         cloudTypeHi   = weather.typeHi;
+        highClouds    = weather.high;
     } else {
         cloudTypeLo = cloudTypeHi = -1.0f;   // (the level's own range)
     }
@@ -541,6 +546,7 @@ void DayNightSystem::fixedUpdate(FrameContext& ctx) {
         // ...and the weather now, beside it (ADR-0390: the simulation follows it)
         WeatherNow now;
         now.live = weatherActive ? weather.live() : weatherTargets(WeatherKind::Fair);
+        now.high = weather.high;
         now.active = weatherActive;
         now.kind = weatherActive ? weather.state : WeatherKind::Fair;
         now.snaps = weather.snaps;
@@ -1042,6 +1048,7 @@ void DayNightSystem::applyClouds(FrameContext& ctx) {
             cloudBase_ = vc;
             cloudBaseCaptured_ = true;
             cloudCoverage = vc.coverage;
+            highClouds = {vc.cirrus, vc.veil, vc.ripples};
             cloudDensity = std::clamp((vc.density - 0.02f) / 0.065f, 0.0f, 1.0f);
             cloudScale = 1.2f;      // identity vs the authored noise frequency
             sky.cloudCoverage = cloudCoverage;
@@ -1049,6 +1056,9 @@ void DayNightSystem::applyClouds(FrameContext& ctx) {
             sky.cloudScale = cloudScale;
         }
         vc.coverage = cloudCoverage;
+        vc.cirrus = highClouds.cirrus;
+        vc.veil = highClouds.veil;
+        vc.ripples = highClouds.ripples;
         vc.density = 0.02f + 0.065f * cloudDensity;
         // Bigger artistic scale = bigger cells = LOWER noise frequency,
         // anchored to the level's authored value at the 1.2 identity point.
@@ -1359,18 +1369,20 @@ void DayNightSystem::render(FrameContext& ctx) {
                 ImGui::Checkbox("Enabled##vclouds",
                                 &ctx.renderer.volumetricCloudsEnabled);
                 if (weatherActive) {
-                    ImGui::TextDisabled("Weather (%s) sets coverage and density.", weatherKindName(weather.state));
+                    ImGui::TextDisabled("Weather (%s) sets coverage, density and the high clouds.", weatherKindName(weather.state));
                     if (ImGui::Button("Weather off: tune them here##v")) weatherActive = false;
                 }
                 ImGui::BeginDisabled(weatherActive);
                 ImGui::SliderFloat("Coverage##v", &cloudCoverage, 0.0f, 1.0f);
                 ImGui::SliderFloat("Density##v", &cloudDensity, 0.0f, 1.0f);
+                ImGui::SliderFloat("Cirrus##v", &highClouds.cirrus, 0.0f, 1.0f);       // (the high clouds, ADR-0797)
+                ImGui::SliderFloat("High veil##v", &highClouds.veil, 0.0f, 1.0f);
+                ImGui::SliderFloat("High ripples##v", &highClouds.ripples, 0.0f, 1.0f);
                 ImGui::EndDisabled();
                 ImGui::SliderFloat("Ambient##v", &vc.ambient, 0.0f, 2.0f);
                 ImGui::SliderFloat("Detail erosion##v", &vc.detailStrength,
                                    0.0f, 1.0f);
                 ImGui::SliderFloat("Wisps##v", &vc.wisps, 0.0f, 2.0f);       // (ADR-0384)
-                ImGui::SliderFloat("Cirrus##v", &vc.cirrus, 0.0f, 1.0f);
                 ImGui::SliderFloat("Phase g##v", &vc.phaseG, -0.9f, 0.9f);
                 ImGui::SliderFloat("Wind (m/s)##v", &vc.wind, 0.0f, 60.0f);
                 // (the level's own scale: the weather's `scale` multiplies it)

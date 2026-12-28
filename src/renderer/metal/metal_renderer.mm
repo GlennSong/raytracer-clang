@@ -33,6 +33,7 @@
 #include "../gpu_pass_times.h"       // RT_GPU_TIMES' arithmetic: whose time each moment was
 #include "../luminance_meter.h"      // the brightness histogram's bins and its reading (ADR-0368)
 #include "../physical_sky_params.h"  // what the physical sky's passes are given (ADR-0367)
+#include "../high_cloud_noise.h"
 #include "../cloud_noise.h"   // Perlin-Worley 3D noise bake (volumetric clouds)
 #include "ray_scene.h"
 #include "light_probes.h"
@@ -1281,6 +1282,8 @@ struct MetalRenderer::Impl {
     id<MTLTexture> cloudBaseNoise;
     id<MTLTexture> cloudDetailNoise;
     id<MTLTexture> cloudWeatherNoise;
+    id<MTLTexture> mippedRgba8(const uint8_t* rgba, int width, int height);
+    id<MTLTexture> cloudHighPatterns;   // the high clouds' (ADR-0797, high_cloud_noise.h), mipped
     // THE LIVE WEATHER MAP (ADR-0386, setCloudMap), which places the clouds instead of the baked one, and its square in
     // the air. Held here, so the map stays while a frame may still read it, whatever becomes of its handle.
     id<MTLTexture> cloudMapTexture;
@@ -2140,6 +2143,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
             MTLTextureDescriptor* weather = [MTLTextureDescriptor
                 texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:n height:n mipmapped:NO];
             weather.usage = MTLTextureUsageShaderRead;
+            const std::vector<uint8_t> high = cloudnoise::highClouds();
+            impl->cloudHighPatterns = impl->mippedRgba8(high.data(), cloudnoise::kHighSize, cloudnoise::kHighSize);
             impl->cloudWeatherNoise = [impl->device newTextureWithDescriptor:weather];
             [impl->cloudWeatherNoise replaceRegion:MTLRegionMake2D(0, 0, n, n)
                                        mipmapLevel:0
@@ -2808,41 +2813,18 @@ void MetalRenderer::removeMesh(MeshHandle handle) {
     impl->meshes.erase(handle);
 }
 
-TextureHandle MetalRenderer::uploadTexture(int width, int height, int channels,
-                                            const uint8_t* data) {
-    // Past the device's limit Metal aborts the process; an invalid handle draws the material without this map.
-    constexpr int kMaxTextureSide = 16384;
-    if (width <= 0 || height <= 0 || width > kMaxTextureSide || height > kMaxTextureSide) {
-        NSLog(@"uploadTexture: %d x %d refused (this GPU takes 1 to %d a side)", width, height, kMaxTextureSide);
-        return TextureHandle{};
-    }
+// An RGBA8 picture with its whole chain of mips
+id<MTLTexture> MetalRenderer::Impl::mippedRgba8(const uint8_t* rgba, int width, int height) {
     MTLTextureDescriptor* desc = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                      width:width height:height mipmapped:YES];
     desc.usage = MTLTextureUsageShaderRead;
     desc.storageMode = MTLStorageModeShared;
-
-    id<MTLTexture> texture = [impl->device newTextureWithDescriptor:desc];
-
-    if (channels == 4) {
-        [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
-                   mipmapLevel:0
-                     withBytes:data
-                   bytesPerRow:width * 4];
-    } else {
-        std::vector<uint8_t> rgba(width * height * 4);
-        for (int i = 0; i < width * height; i++) {
-            rgba[i * 4 + 0] = (channels > 0) ? data[i * channels + 0] : 255;
-            rgba[i * 4 + 1] = (channels > 1) ? data[i * channels + 1] : 255;
-            rgba[i * 4 + 2] = (channels > 2) ? data[i * channels + 2] : 255;
-            rgba[i * 4 + 3] = (channels > 3) ? data[i * channels + 3] : 255;
-        }
-        [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
-                   mipmapLevel:0
-                     withBytes:rgba.data()
-                   bytesPerRow:width * 4];
-    }
-
+    id<MTLTexture> texture = [device newTextureWithDescriptor:desc];
+    [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
+               mipmapLevel:0
+                 withBytes:rgba
+               bytesPerRow:width * 4];
     // Generate mipmaps. NOTE (ADR-0077 hitch hunt): the waitUntilCompleted here
     // drains the whole GPU pipeline on the calling thread, so a texture created
     // DURING play stalls the frame and shows up as a long acquire on the frames
@@ -2851,13 +2833,35 @@ TextureHandle MetalRenderer::uploadTexture(int width, int height, int channels,
     // a Metal change nobody can verify in this environment, so it is recorded
     // in TECH_DEBT with the counter below to prove when it fires, rather than
     // removed blind.
-    id<MTLCommandBuffer> cmdBuf = [impl->commandQueue commandBuffer];
+    id<MTLCommandBuffer> cmdBuf = [commandQueue commandBuffer];
     id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
     [blit generateMipmapsForTexture:texture];
     [blit endEncoding];
     [cmdBuf commit];
     [cmdBuf waitUntilCompleted];
+    return texture;
+}
 
+TextureHandle MetalRenderer::uploadTexture(int width, int height, int channels,
+                                            const uint8_t* data) {
+    // Past the device's limit Metal aborts the process; an invalid handle draws the material without this map.
+    constexpr int kMaxTextureSide = 16384;
+    if (width <= 0 || height <= 0 || width > kMaxTextureSide || height > kMaxTextureSide) {
+        NSLog(@"uploadTexture: %d x %d refused (this GPU takes 1 to %d a side)", width, height, kMaxTextureSide);
+        return TextureHandle{};
+    }
+    std::vector<uint8_t> rgba;
+    if (channels != 4) {
+        rgba.resize(static_cast<size_t>(width) * height * 4);
+        for (int i = 0; i < width * height; i++) {
+            rgba[i * 4 + 0] = (channels > 0) ? data[i * channels + 0] : 255;
+            rgba[i * 4 + 1] = (channels > 1) ? data[i * channels + 1] : 255;
+            rgba[i * 4 + 2] = (channels > 2) ? data[i * channels + 2] : 255;
+            rgba[i * 4 + 3] = (channels > 3) ? data[i * channels + 3] : 255;
+        }
+        data = rgba.data();
+    }
+    id<MTLTexture> texture = impl->mippedRgba8(data, width, height);
     impl->textureUploadsTotal++;
     return impl->textures.insert(texture);
 }
@@ -3800,6 +3804,7 @@ void MetalRenderer::Impl::drawClouds(int stepsOverride, const float* flash, bool
     [marchEnc setFragmentTexture:cloudBaseNoise atIndex:1];
     [marchEnc setFragmentTexture:cloudDetailNoise atIndex:2];
     [marchEnc setFragmentTexture:(cloudMapTexture ?: cloudWeatherNoise) atIndex:3];
+    [marchEnc setFragmentTexture:cloudHighPatterns atIndex:4];
     [marchEnc setFragmentBytes:&cu length:sizeof(cu) atIndex:0];
     [marchEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [marchEnc endEncoding];

@@ -428,7 +428,7 @@ struct CloudUniforms {
     simd_float4   typeParams[4];
     simd_float4   typeRange, windOffset;
     simd_float4   typeHeights[4];
-    simd_float4   mapRect, shape, flash;
+    simd_float4   mapRect, shape, high, flash;
 };
 
 // THE RAIN (rain_open.metal, rain.metal): the rain map's camera, how wet the ground is, and the falling rain's look. The

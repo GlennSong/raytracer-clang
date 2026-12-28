@@ -3,7 +3,8 @@
 // The includer has these names in scope already:
 //   u            -- the clouds' settings (clouds.frag's CloudUniforms; filled by src/renderer/cloud_march_params.h)
 //   baseNoise, detailNoise -- the tiling noise volumes (cloud_noise.h)
-//   weatherMap   -- R coverage, G cloud type, B wetness or the cell's height, A the cirrus's veils; tiling
+//   weatherMap   -- R coverage, G cloud type, B wetness or the cell's height, A the high air's moisture; tiling
+//   highClouds   -- the high clouds' patterns, R hairs, G ripples, B veil (high_cloud_noise.h); tiling, mipped
 // Written in the words the two languages share: no `out` parameters, no array constructors, no gl_ names.
 //
 // It covers two domains, by u.layer.w: 0 a SLAB (the cloudscape over a ground scene) and 1 a SHELL (a planet's deck).
@@ -248,43 +249,71 @@ vec2 clLayerInterval(vec3 origin, vec3 dir) {
     return vec2(t0, t1);
 }
 
-// THE CIRRUS (ADR-0384): the high ice cloud the deck never had -- mare's tails and veils, most of a fair sky's
-// wispiness. A thin sheet at 9 km, not marched: broad veils of the base volume read as a plane, stretched along one
-// sweep, faintly streaked by a finer read (fine fibres alone came out as scratches); drifting with the deck's wind, faster (the
-// jet stream). Thin (at most half opaque), lit by the sun's forward-scattering ice and the sky. Over the slab only;
-// `cover` (u.frame.w) from the level's "cirrus" (0: none). Returns premultiplied rgb and its opacity.
-vec4 clCirrus(vec3 camPos, vec3 dir, vec3 sunDir) {
+// THE HIGH CLOUDS (ADR-0384, ADR-0797): the ice sheet 9 km up, thin and far enough off that it has no depth to march --
+// one flat reading of patterns baked once (high_cloud_noise.h) and drawn out along the sweep, drifting with the deck.
+// Three kinds, each covering the share of the sky the weather gives it (u.high): CIRRUS, hairs of falling ice;
+// RIPPLES, a mackerel sky's rows of grains; the VEIL, a milky sheet that rings the sun. The high air's moisture places
+// them (the weather map's A), and one kind passes into another. Over the slab only. Premultiplied rgb, and its opacity.
+
+// The high clouds' patterns at a place on the sheet, x along the sweep (m); `metres` across the pixel there
+vec3 clHighPattern(vec2 p, float metres) {
+    const float kTile = 26000.0, kTexels = 1024.0;   // the picture's width, m; high_cloud_noise.h kHighSize
+    return textureLod(highClouds, p / kTile, log2(max(metres * kTexels / kTile, 1.0))).rgb;
+}
+// How deep a place lies in a cloud covering the share `cover` of the sky, 0 at its edge .. 1, `soft` of the axis wide
+float clHighDepth(float cover, float air, float soft) {
+    return cover <= 0.0 ? 0.0 : clamp((air - (1.0 - cover)) / soft, 0.0, 1.0);
+}
+vec4 clHighClouds(vec3 camPos, vec3 dir, vec3 sunDir) {
     const float kHeight = 9000.0;
-    if (u.frame.w <= 0.0 || u.layer.w > 0.5 || dir.y < 0.02 || camPos.y > kHeight) return vec4(0.0);
-    float t = (kHeight - camPos.y) / dir.y;
-    vec3 P = camPos + dir * t;
-    float c, fade;
+    if (max(u.high.x, max(u.high.y, u.high.z)) <= 0.0 || u.layer.w > 0.5 || dir.y < 0.02 || camPos.y > kHeight) return vec4(0.0);
+    const float t = (kHeight - camPos.y) / dir.y;
+    const vec3 P = camPos + dir * t;
+    const vec2 sweep = u.shape.yz, xz = P.xz + u.windOffset.xy;
+    const vec2 p = vec2(dot(xz, sweep), dot(xz, vec2(-sweep.y, sweep.x)));
+    const float kPixel = 0.0015;                          // a half-size pixel's angle, about; the sheet lies slant to it
+    const float metres = t * kPixel / sqrt(dir.y);
+    const vec3 pattern = clHighPattern(p, metres);
+
+    // THE HIGH AIR's moisture: the map's, passing before its edge into the veil's own pattern read very large -- the
+    // sheet runs on to the horizon, where a flat map 40 km across does not reach
+    float air = clHighPattern(p * 0.31, 0.0).b;
     if (clMapOn()) {
-        // the VEILS from the weather map's A (ADR-0386: laid out with the clouds, nothing tiling), faded before the
-        // map's edge, faintly streaked along its sweep by a finer read
-        const vec2 a = u.shape.yz;
-        const vec2 xz = P.xz + u.windOffset.xy;
-        const vec2 uv = vec2(dot(xz, a), dot(xz, vec2(-a.y, a.x)));
-        const vec2 m = (xz - u.mapRect.xy) * u.mapRect.z;
-        const float veil = any(lessThan(m, vec2(0.0))) || any(greaterThan(m, vec2(1.0))) ? 0.0 : textureLod(weatherMap, m, 0.0).a;
-        const float fib = textureLod(baseNoise, vec3(uv.x / 12000.0, 0.29, uv.y / 900.0), 0.0).r;
-        c = veil * (0.55 + 0.45 * fib);
-        fade = 1.0 - smoothstep(24000.0, 38000.0, length(P.xz - camPos.xz));
-    } else {
-        vec2 xz = P.xz + u.windOffset.xy * 2.5;
-        const vec2 a = vec2(0.8, 0.6);                               // the sweep the streaks lie along
-        vec2 uv = vec2(dot(xz, a), dot(xz, vec2(-a.y, a.x)));
-        vec4 pn = textureLod(baseNoise, vec3(uv.x / 24000.0, 0.61, uv.y / 9000.0), 0.0);       // the veils
-        float n = pn.r * 0.6 + pn.g * 0.25 + pn.b * 0.15;
-        float fib = textureLod(baseNoise, vec3(uv.x / 12000.0, 0.29, uv.y / 900.0), 0.0).r;    // the streaks in them
-        float cover = u.frame.w;
-        c = smoothstep(1.0 - cover, 1.0 - cover + 0.45, n) * (0.6 + 0.4 * fib);
-        fade = 1.0 - smoothstep(60000.0, 140000.0, t);
+        const float mapped = 1.0 - smoothstep(20000.0, 32000.0, length(P.xz - camPos.xz));
+        air = mix(air, textureLod(weatherMap, (xz - u.mapRect.xy) * u.mapRect.z, 0.0).a, mapped);
     }
-    float alpha = c * 0.5 * fade;
-    vec3 sunLight = u.sunColor.rgb * u.sunColor.w;
-    vec3 lit = sunLight * (0.6 * clPhase(dot(dir, sunDir), 0.6)) + u.skyAmbient.rgb;
-    return vec4(lit * alpha, alpha);
+    const float fade = 1.0 - smoothstep(60000.0, 200000.0, t);   // (into the haze)
+
+    // CIRRUS: at a patch's edge only its strongest hairs stand, so it frays; deeper in the fainter ones join
+    const float tuft = clHighDepth(u.high.x, air, 0.55);
+    const float hairs = tuft <= 0.0 ? 0.0 : smoothstep(0.0, 1.0, pattern.r * 1.15 - 0.4 * (1.0 - tuft)) * smoothstep(0.0, 0.5, tuft);
+    // RIPPLES: where the air is drier than the hairs' (they are a different cloud, seldom in one place)
+    const float shoal = clHighDepth(u.high.z, 1.0 - air, 0.4);
+    float grains = 0.0, relief = 0.0;
+    if (shoal > 0.0) {
+        grains = smoothstep(0.0, 0.8, pattern.g - 0.3 * (1.0 - shoal)) * smoothstep(0.0, 0.5, shoal);
+        // each grain brighter on the side toward the sun (the pattern a little way that way is thinner)
+        const float kGrain = 110.0;                       // m
+        const vec2 toSun = normalize(vec2(dot(sunDir.xz, sweep), dot(sunDir.xz, vec2(-sweep.y, sweep.x))) + vec2(1e-5, 0.0));
+        relief = (pattern.g - clHighPattern(p + toSun * kGrain, metres).g) * grains;
+    }
+    // THE VEIL: it comes in everywhere at once and thickens, only a little sooner where the air is moist (left to the air
+    // alone it stood in marbled swirls), and a little thicker in drawn-out bands
+    const float sheet = u.high.y <= 0.0 ? 0.0 : smoothstep(0.0, 1.0, 1.5 * u.high.y - 0.2 * (1.0 - air)) * (0.7 + 0.3 * pattern.b);
+
+    // (each lets through what the others leave)
+    const float kHairs = 0.55, kGrains = 0.45, kSheet = 0.4;   // the most each hides of the sky
+    const float alpha = (1.0 - (1.0 - kHairs * hairs) * (1.0 - kGrains * grains) * (1.0 - kSheet * sheet)) * fade;
+
+    // THE LIGHT: the ice scatters the sun forward, and through a veil its crystals ring the sun at 22 degrees -- a sharp
+    // inner edge, fading outward
+    const float cosSun = dot(dir, sunDir);
+    const float out22 = 57.29578 * acos(clamp(cosSun, -1.0, 1.0)) - 22.0;
+    const float halo = smoothstep(-0.8, 0.2, out22) * exp(-max(out22, 0.0) / 2.0) * sheet;
+    const vec3 sunLight = u.sunColor.rgb * u.sunColor.w;
+    const float kHalo = 0.45, kRelief = 0.10;
+    const vec3 lit = sunLight * (0.6 * clPhase(cosSun, 0.6) + kHalo * halo + kRelief * relief) + u.skyAmbient.rgb;
+    return vec4(max(lit, vec3(0.0)) * alpha, alpha);
 }
 
 // What a pixel's ray found: the overlay (rgb the light the cloud adds, a the share of what is behind that comes
@@ -377,12 +406,12 @@ const float kFineGone = 16000.0;      // ...to here
 // each pixel: grain, and shelves where the steps line up.
 CloudSample clMarch(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScene) {
     const vec3 sunDir = normalize(u.sunDirection.xyz);
-    // the cirrus behind everything the deck holds, over the open sky only (ADR-0384)
-    const vec4 cirrus = openSky ? clCirrus(camPos, dir, sunDir) : vec4(0.0);
+    // the high clouds behind everything the deck holds, over the open sky only (ADR-0384)
+    const vec4 high = openSky ? clHighClouds(camPos, dir, sunDir) : vec4(0.0);
     const vec2 span = clLayerInterval(camPos, dir);
     const float t0 = span.x;
     const float t1 = min(span.y, openSky ? u.march.w : tScene);
-    if (t1 <= t0) return clSample(vec4(cirrus.rgb, 1.0 - cirrus.a), -1.0);
+    if (t1 <= t0) return clSample(vec4(high.rgb, 1.0 - high.a), -1.0);
 
     const int steps = int(u.march.x);
     // (the lengths above are a sky's, in metres; a planet's shell has its own scale, a cloudscape's deck being ~1500 m)
@@ -484,6 +513,6 @@ CloudSample clMarch(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScen
     float ringFade = 1.0 - smoothstep(0.75 * u.march.w, u.march.w, t0);
     scattered *= ringFade;
     transmittance = mix(1.0, transmittance, ringFade);
-    return clSample(vec4(scattered + transmittance * cirrus.rgb, transmittance * (1.0 - cirrus.a)),
+    return clSample(vec4(scattered + transmittance * high.rgb, transmittance * (1.0 - high.a)),
                     depthW > 1e-3 ? depthSum / depthW : -1.0);
 }

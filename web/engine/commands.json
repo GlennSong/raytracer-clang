@@ -98,14 +98,14 @@
  {
   "name": "cloudmap",
   "owner": "engine",
-  "summary": "Write the clouds' weather map as a picture (ADR-0386): every cloud from above, tinted by its type (stratus grey .. cumulonimbus red), the cirrus faint blue, the camera a red dot.",
+  "summary": "Write the clouds' weather map as a picture (ADR-0386): every cloud from above, tinted by its type (stratus grey .. cumulonimbus red), the high air's moisture faint blue, the camera a red dot.",
   "usage": "cloudmap <path.png>"
  },
  {
   "name": "clouds",
   "owner": "engine",
-  "summary": "Set the cloud deck live: on or off, coverage, density, scale, wind. Kept with the deck's settings.",
-  "usage": "clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>]"
+  "summary": "Set the cloud deck live: on or off, coverage, density, scale, wind, and the high clouds. Kept with the deck's settings.",
+  "usage": "clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>] [cirrus <0-1>] [veil <0-1>] [ripples <0-1>]"
  },
  {
   "name": "commands?",

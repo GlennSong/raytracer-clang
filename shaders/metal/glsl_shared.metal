@@ -28,6 +28,6 @@ inline float4 textureLod(sampler3D s, float3 uvw, float lod) {
     return s.picture.sample(tiling, uvw, level(lod));
 }
 inline float4 textureLod(TilingPicture s, float2 uv, float lod) {
-    constexpr sampler tiling(filter::linear, mip_filter::nearest, address::repeat);
+    constexpr sampler tiling(filter::linear, mip_filter::linear, address::repeat);
     return s.picture.sample(tiling, uv, level(lod));
 }

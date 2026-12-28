@@ -34370,3 +34370,29 @@ and under a storm. The same shader varied by as much from run to run, so this is
 
 **Revisit** when it can be timed on a quiet machine, on both renderers. First things to try: fewer light samples far away, and a
 coarse volume of the sun's light instead of a march at each step.
+
+## ADR-0797 — High clouds by kind, chosen by the weather
+
+**Context.** Glenn: "what's making all of the stripey clouds?" The cirrus was one stretched noise across a flat sheet 9 km up, its
+stripes cutting across the curls they lay in, and its cover was one number a level fixed. "Can we express a variety of clouds?
+... we should also fit it into the weather system to generate these clouds."
+
+**Decision.**
+
+- *Still a flat sheet, not marched*: high ice cloud is thin and far away, with no depth to see. What tells its kinds apart is
+  pattern, so the patterns are baked once into a tiling picture (`src/renderer/high_cloud_noise.h`, cached in `cache/clouds/`):
+  hairs (small heads drawn into long tails along one bending flow), ripples (rows of grains, in patches) and a soft veil.
+- *Three kinds*: cirrus, ripples (cirrocumulus) and the veil (cirrostratus, which rings the sun at 22 degrees).
+  `clHighClouds` in `clouds_march.glsl`, one text for both renderers.
+- *The weather chooses.* Each state in `clouds.lua` gives every kind a least and a most. Where between them the sky stands
+  wanders over the hours by the seed (`highCloudPick`), so two clear days differ and a replay does not.
+- *A front is a veil first.* The high clouds ease in over about 40 s and a front takes 180 s to cross, so the veil stands
+  before the rain cloud does. A test holds it: `weather_veil_comes_ahead_of_a_front`.
+- *The weather map's A* is now the high air's moisture, every value about as common as any other: a kind covering a share c
+  stands where it is over 1 - c, and its cover changes without a rebake. Ripples take the dry end, so they and the hairs
+  seldom share a place. Past the map a pattern read very large carries on to the horizon.
+
+With the weather off: `clouds cirrus|veil|ripples <0-1>`, or a level's `clouds` block.
+
+**Not done.** Middle clouds (altocumulus, altostratus), a storm's anvil (the map holds one top for each place) and lens clouds.
+The veil does not dim the sun on the ground beyond what the weather state already does.

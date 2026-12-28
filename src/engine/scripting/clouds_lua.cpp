@@ -5,6 +5,7 @@
 #include "../script_assets.h"
 #include "../../log.h"
 #include <mutex>
+#include <tuple>
 
 namespace engine {
 
@@ -102,6 +103,18 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
             return fail(std::string("weathers.") + names[k] + ".types: { lo, hi } within 0..1");
         w.typeLo = range[0];
         w.typeHi = range[1];
+        // THE HIGH CLOUDS (ADR-0797): { least, most } of each kind
+        const std::tuple<const char*, float*, float*> high[3] = {
+            {"cirrus", &w.highLeast.cirrus, &w.highMost.cirrus},
+            {"veil", &w.highLeast.veil, &w.highMost.veil},
+            {"ripples", &w.highLeast.ripples, &w.highMost.ripples}};
+        for (const auto& [key, least, most] : high) {
+            float span[2] = {-1.0f, -1.0f};
+            if (!numbers(L, t, key, span, 2) || span[0] < 0.0f || span[1] > 1.0f || span[0] > span[1])
+                return fail(std::string("weathers.") + names[k] + "." + key + ": { least, most } within 0..1");
+            *least = span[0];
+            *most = span[1];
+        }
         if (w.coverage < 0.0f || w.coverage > 1.0f) return fail(std::string("weathers.") + names[k] + ".coverage: 0..1");
         if (w.rainRate < 0.0f || !(w.rainCover > 0.0f && w.rainCover < 1.0f) || w.lightningPerMin < 0.0f ||
             !(w.deck >= 0.0f && w.deck <= 1.0f))
