@@ -34357,6 +34357,8 @@ the cloud with a ray and then take shorter steps inside of the cloud volume", "c
   come in from 1500 m thick and are whole at 3.5 km. The rim is eaten by two sizes of lump with their contrast stretched,
   and thins as a square, so an edge is ragged and can be seen into. A tower leans by a noise five times longer: the
   shorter one had shredded its upper half into popcorn.
+- *Search strides grow with the distance.* What was left of a ray was shared evenly over the steps left, so a ray 40 km
+  long strode hundreds of metres right in front of the camera and a near cloud's thin rim came out as speckle.
 - *The history* keeps 0.95 of itself (it was 0.9: some twenty frames' memory, not ten). How much
   a pixel jumps from frame to frame, summed over sixteen skies: 9.5 before and 2.9 now standing still, 9.6 and 3.4 moving.
 

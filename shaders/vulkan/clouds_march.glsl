@@ -358,6 +358,7 @@ vec3 clLight(vec3 p, vec3 sunDir, float mu, float metre, float jitter) {
 const float kSearchLeast = 45.0;      // looking for a cloud
 const float kSearchMost = 220.0;
 const float kSearchShare = 0.012;
+const float kSearchFrom = 1000.0;     // (nearer than this the least step grows no smaller)
 const int   kFaceHalvings = 5;        // finding its face: the last search step halved this often
 const float kInsideLeast = 4.0;       // inside it
 const float kInsideShare = 0.0012;
@@ -409,8 +410,11 @@ CloudSample clMarch(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScen
     // it to be looked for in strides that miss them)
     int looked = 0;
     for (int i = 0; i < 2 * steps && looked < steps && t < t1; ++i) {
-        // THE RAY ALWAYS REACHES ITS END: what is left of it over the steps left is the least a search step may be
-        const float least = (t1 - t) / float(steps - looked);
+        // THE RAY ALWAYS REACHES ITS END: the least a search step may be is the one that, growing with the distance,
+        // brings the steps left to it. (Shared out evenly, a ray 40 km long strode hundreds of metres right in front of
+        // the camera, and a near cloud's thin rim was met by one pixel and missed by the next: speckle)
+        const float from = max(t, kSearchFrom * metre);
+        const float least = from * (pow(max(t1 / from, 1.0), 1.0 / float(steps - looked)) - 1.0);
         const float search = max(clamp(kSearchShare * t, kSearchLeast * metre, kSearchMost * metre), least);
         const float fine = 1.0 - smoothstep(kFineFrom * metre, kFineGone * metre, t);
         if (!inside) {
