@@ -239,6 +239,51 @@ TEST_CASE(interior_layout_fits_the_plan_and_repeats) {
 // engine::auditFacadeCracks over each recipe's exterior on two lots, two seeds -- a level ray from outside that meets
 // the BACK of a face first came in through a gap. Above the ground storey (its doors are open by design).
 // RT_CRACKS_ONLY=<recipe> narrows it; RT_CRACKS_SHOW=<n> prints n samples a building.
+// THE FAR CITY'S SHAPE (ADR-0800): the building's own outline, in few triangles, as tall and as wide as the flat one
+TEST_CASE(shape_detail_keeps_the_silhouette_every_recipe) {
+    const Poly2 plan = {{-15, -12}, {15, -12}, {15, 12}, {-15, 12}};
+    const auto box = [](const BuildingMesh& b, Vec3& lo, Vec3& hi) {
+        lo = Vec3(1e9, 1e9, 1e9); hi = Vec3(-1e9, -1e9, -1e9);
+        for (const RenderMesh& p : b.parts) {
+            const PartId id = static_cast<PartId>(p.materialIndex);
+            if (id == PartId::Beacon || id == PartId::BeaconGlow || id == PartId::BeaconHaze || id == PartId::Ground) continue;
+            for (const Vertex& v : p.vertices) {
+                lo = Vec3(std::min(lo.x, v.position.x), std::min(lo.y, v.position.y), std::min(lo.z, v.position.z));
+                hi = Vec3(std::max(hi.x, v.position.x), std::max(hi.y, v.position.y), std::max(hi.z, v.position.z));
+            }
+        }
+    };
+    std::size_t most = 0, sum = 0, count = 0;
+    std::string mostName;
+    for (int i = 0; i < architectRecipeCount(); ++i)
+        for (uint32_t seed : {3u, 17u, 29u}) {
+            BuildingRecipe r;
+            if (!architectRecipeByName(architectRecipeName(i), seed, 0.6, 24, 720, r)) continue;
+            if (r.massing == BuildingRecipe::Massing::Park || r.massing == BuildingRecipe::Massing::Plaza) continue;
+            const BuildingMesh far = growPlanBuilding(plan, r.params, 0.0, FacadeDetail::Shape);
+            const BuildingMesh flat = growPlanBuilding(plan, r.params, 0.0, FacadeDetail::Flat);
+            Vec3 lo, hi, flo, fhi;
+            box(far, lo, hi);
+            box(flat, flo, fhi);
+            const std::size_t t = tris(far);
+            const bool close = std::fabs(hi.y - fhi.y) < 1.6 && std::fabs(hi.x - fhi.x) < 2.5 && std::fabs(lo.x - flo.x) < 2.5;
+            if (!close || t == 0)
+                std::printf("    [shape] %s seed %u: %zu tris (flat %zu), top %.1f / %.1f, x %.1f..%.1f / %.1f..%.1f\n", architectRecipeName(i), seed, t,
+                            tris(flat), hi.y, fhi.y, lo.x, hi.x, flo.x, fhi.x);
+            CHECK(t > 0);
+            CHECK(close);
+            sum += t; ++count;
+            if (std::getenv("RT_SHAPE_LIST") && t > 150) {
+                std::printf("    [shape] %5zu %s:", t, architectRecipeName(i));
+                for (const RenderMesh& p : far.parts) std::printf(" part %d %zu", p.materialIndex, p.indices.size() / 3);
+                std::printf("\n");
+            }
+            if (t > most) { most = t; mostName = architectRecipeName(i); }
+        }
+    std::printf("    [shape] %zu buildings, %.0f triangles each, most %zu (%s)\n", count, static_cast<double>(sum) / count, most, mostName.c_str());
+    CHECK(sum / count < 150);
+}
+
 TEST_CASE(building_facades_have_no_cracks_every_recipe) {
     // an instrument for now (~8 min over every recipe): RT_CRACKS=1 runs it
     if (!std::getenv("RT_CRACKS") && !std::getenv("RT_CRACKS_ONLY")) { std::printf("    [cracks] skipped (RT_CRACKS=1 runs it)\n"); return; }

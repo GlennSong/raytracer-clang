@@ -1,10 +1,10 @@
 # Distant buildings: a plan for review
 
-Status: **draft, nothing built.** For issue [#217](https://github.com/GlennSong/raytracer-clang/issues/217). Glenn, 2026-12-28:
+Status: **steps 1 and 2 done for `ci_town` (2026-12-28, ADR-0800); the rest waits for Glenn.** For issue [#217](https://github.com/GlennSong/raytracer-clang/issues/217). Glenn, 2026-12-28:
 imposters for individual buildings and blocks, "so we can draw distant cities better", with "normal maps and reflection
 maps etc so that they maintain a level of visual fidelity".
 
-## What happens today
+## What happened before step 2
 
 | Distance (`ci_town`, the islands) | What is drawn | How it looks |
 |---|---|---|
@@ -41,17 +41,29 @@ keeping pictures, but on a shape.
 **No picture of reflections.** The surface picture is enough for the live sky to reflect in the glass, at the right hour and
 in the right weather. A baked reflection would show noon at sunset.
 
-## Three distances
+## The distances
 
-1. **Under 950 m**: as today.
-2. **950 m to about 3 km**: the shape with its pictures, a building at a time, merged for each 250 m square.
-3. **Past about 3 km**: the same shapes with the small steps dropped. Texture mipmaps already thin the pictures, so this
-   needs no second set.
+| Distance | What is drawn |
+|---|---|
+| 0 - 950 m | as today |
+| 950 m to about 3 km | the shape with its pictures, merged for each 250 m square |
+| past about 3 km | one **imposter** a building: a flat card with pictures from many angles, as the forest's trees have (ADR-0193) |
 
-The change at 950 m crossfades over a band, as the trees do, so nothing pops.
+Agreed with Glenn on 2026-12-28. At 3 km an ordinary building is about 10 pixels wide, so a card's soft edges do not show. Its
+pictures take about a fifth of the memory (an estimate) and hold the masts and roof things too. Nearer, a card would show doubled edges and
+window rows as the camera moves round, and a shape of tens of triangles is as cheap, so the middle distance keeps the shape.
 
-A picture of a *whole block* is left out on purpose. The merged mesh already draws a square in one or two calls, so it would
-save little, and it would lose the gaps between buildings that make a skyline look deep.
+The two must not look different:
+
+- both sets of pictures are taken from the same flat building, and lit by the same sun, sky and haze;
+- masts and spires are in the shape as well, or they would appear as the camera moves *away*;
+- each change crossfades over a band, as the trees do.
+
+Where the card takes over is chosen by eye: one building drawn both ways, side by side, at 1, 2, 3 and 4 km, by day, sunset and
+night. The nearest distance at which nobody can tell wins.
+
+A picture of a *whole block* is left out on purpose. Cards for single buildings can be drawn together just as well, and the gaps
+between buildings, which make a skyline look deep, still move as they should.
 
 ## Detail and memory
 
@@ -61,11 +73,11 @@ At 950 m one pixel of a 1080-line picture covers about 1 m of wall (60 degree vi
 - The tallest tower in `ci_town` (247 m) is about 160,000.
 - `ci_town` has 199 buildings, so about 4 million texels: with three pictures at 4 bytes a texel, about **50 MB**.
 
-These are sums, not measurements, and 50 MB is for one small town. A large island needs one or both of these:
+Those were sums. **Counted** (`RT_FAR_COUNT=1` logs it): `ci_town`'s 199 shapes have 3.1 million texels, so 38 MB for three
+pictures, or about 50 MB with their smaller copies for distance. That is for one small town, and an island needs more care:
 
-- **Share walls**: buildings of the same style and size use the same pictures, tinted. How often that happens is not known
-  yet; step 1 counts it.
-- **Load by distance**: the pictures come and go with their 250 m square, as the near buildings already do.
+- **Sharing whole buildings saves nothing**: 198 of the 199 are different. Single walls that match were not counted.
+- **Load by distance** is therefore needed: the pictures come and go with their 250 m square, as the near buildings already do.
 
 Compressed textures would cut it to about a quarter, but I found no support for them in either renderer, so that is separate work.
 
@@ -74,10 +86,12 @@ Compressed textures would cut it to about a quarter, but I found no support for 
 Each can be seen and judged by itself.
 
 1. **Count.** For `ci_town` and an island: buildings, distinct walls, texels, megabytes. Decides how much sharing is needed.
+   *Done for `ci_town`. An island has not been counted: that needs its bake, which this Mac has no room for.*
 2. **The shape.** An outline from the same floor plans and heights the building grows from, so the two cannot disagree.
    Shown with today's plain colours; this alone fixes the skyline's outline.
+   *Done: 7,939 triangles for `ci_town`, where the boxes had 1,990.*
 3. **The pictures**, taken from the *flat* building (what is drawn just nearer, so the change matches), kept with the bake.
-4. **Drawing**: Metal and Vulkan read the pictures; the crossfade; the windows at night.
+4. **Drawing**: Metal and Vulkan read the pictures; the crossfade; the windows at night. Then the cards past 3 km.
 5. **Compare** at 750 m, 1.5 km and 3 km, by day, sunset and night, with the frame time and memory of before and after.
 
 ## Risks
@@ -90,6 +104,4 @@ Each can be seen and judged by itself.
 
 ## For Glenn to decide
 
-1. Is the plan right: a simple shape with pictures, and no whole-block cards?
-2. May the lots tag be raised, so every city is baked again?
-3. Should steps 1 and 2 (the count, and true outlines in plain colours) come first by themselves?
+May the lots tag be raised, so every city is baked again? Steps 1 and 2 do not need it.

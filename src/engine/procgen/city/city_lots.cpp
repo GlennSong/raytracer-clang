@@ -8,6 +8,7 @@
 #include "../../../hash.h"   // hashPair: blocks and lots told apart
 #include "trades.h"
 
+#include <set>
 #include <unordered_map>
 #include <memory>
 #include <functional>
@@ -8194,6 +8195,69 @@ void appendLotMassBox(RenderMesh& out, const LotBuilding& lot,
     const float rc = static_cast<float>(0.5 / kMassBoxTile);
     MeshBuilder::emitQuadUV(out, top + c[0], top + c[1], top + c[2], top + c[3],
                             Vec3(0, 1, 0), roofColor, rc, rc, rc, rc, rc, rc, rc, rc);
+}
+
+bool appendLotShape(RenderMesh& masonry, RenderMesh& glass, const LotBuilding& lot, Real bottomY) {
+    // As the near buildings are drawn (level_loader's part materials): the vertex's colour times its part's.
+    const Vec3 kNearWall(0.80, 0.78, 0.75);
+    constexpr Real kWindowShade = 0.92;   // a wall's dark windows, spread over it
+    constexpr Real kGlassMatte = 0.42;    // glass is a mirror near by; matte here, that much of its tint is as dark
+    constexpr double kLevel = 0.3;        // (a face whose normal rises more than this is a roof, not a wall)
+    bool any = false;
+    for (const BuildingUnit& unit : lot.units) {
+        const BuildingMesh b = growPlanBuilding(unit.plan, unit.params, unit.baseY, FacadeDetail::Shape);
+        for (const RenderMesh& part : b.parts) {
+            const PartId id = static_cast<PartId>(part.materialIndex);
+            const bool pane = id == PartId::Glass || id == PartId::GlassLit, wall = id == unit.params.wallPart;
+            const Vec3 paint = pane ? Vec3(kGlassMatte, kGlassMatte, kGlassMatte)
+                                    : materialFor(id, kNearWall).albedo * (wall ? kWindowShade : Real(1));
+            RenderMesh& out = pane ? glass : masonry;
+            const uint32_t first = static_cast<uint32_t>(out.vertices.size());
+            for (Vertex v : part.vertices) {
+                v.color = Vec3(v.color.x * paint.x, v.color.y * paint.y, v.color.z * paint.z);
+                if ((pane || wall) && std::fabs(v.normal.y) < kLevel) {   // the window grid, along the wall and up it
+                    const double along = (v.position.x - lot.site.x) * v.normal.z - (v.position.z - lot.site.y) * v.normal.x;
+                    v.u = static_cast<float>(along / (kMassBoxCell * kMassBoxTile));
+                    v.v = static_cast<float>((v.position.y - unit.baseY) / (kMassBoxCell * kMassBoxTile));
+                } else {
+                    v.u = v.v = static_cast<float>(0.5 / kMassBoxTile);
+                }
+                if (std::isfinite(bottomY) && v.position.y <= unit.baseY + 1e-3) v.position.y = std::min(v.position.y, bottomY);
+                out.vertices.push_back(v);
+            }
+            for (uint32_t i : part.indices) out.indices.push_back(first + i);
+            any = any || !part.indices.empty();
+        }
+    }
+    return any;
+}
+
+FarCityCount countFarCity(const std::vector<LotBuilding>& lots, double texel) {
+    FarCityCount c;
+    std::set<std::vector<long>> seen;
+    for (const LotBuilding& lb : lots) {
+        if (lb.height < 1.5 || lb.pad.size() >= 3) continue;
+        RenderMesh wall, glass;
+        if (!appendLotShape(wall, glass, lb)) continue;
+        ++c.buildings;
+        const std::size_t tris = (wall.indices.size() + glass.indices.size()) / 3;
+        c.triangles += tris;
+        c.boxTriangles += 10;   // (appendLotMassBox: four walls and a roof)
+        if (tris > c.mostTriangles) { c.mostTriangles = tris; c.mostRecipe = lb.recipe; }
+        double area = 0;
+        std::vector<long> key;   // its triangles' sizes and colours, to a decimetre: where it stands and faces left out
+        for (const RenderMesh* m : {&wall, &glass})
+            for (std::size_t i = 0; i + 2 < m->indices.size(); i += 3) {
+                const Vertex &p = m->vertices[m->indices[i]], &q = m->vertices[m->indices[i + 1]], &r = m->vertices[m->indices[i + 2]];
+                area += 0.5 * cross(q.position - p.position, r.position - p.position).length();
+                for (const Real x : {(q.position - p.position).length(), (r.position - p.position).length(), p.color.x, p.color.y, p.color.z})
+                    key.push_back(std::lround(x * 10.0));
+            }
+        const double texels = area / (texel * texel);
+        c.texels += texels;
+        if (seen.insert(key).second) { ++c.distinct; c.distinctTexels += texels; }
+    }
+    return c;
 }
 
 Mat4 outdoorPieceXform(const OutdoorPiece& p, Real y) {

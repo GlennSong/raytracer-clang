@@ -989,7 +989,9 @@ Real stairWallDoorX(Real wallLen, const BuildingParams& params);
 // opening placement once), so they can never disagree about where a window or
 // the door is — the first in-engine step of the blueprint model
 // (lot-system-plan §15.2).
-enum class FacadeDetail : uint8_t { Full, Flat };
+// Shape is the far city's (ADR-0800): the building's outline alone -- its storeys' walls joined wherever the outline holds,
+// a deck at each setback, and the same roof, crown and spire as the other two -- with no openings and no dressing.
+enum class FacadeDetail : uint8_t { Full, Flat, Shape };
 
 // THE CURTAIN STYLE a glass facade is drawn in (skyscrapers NYC variety M2; the numbers live on BuildingParams:
 // glassTint, mullionTone, fins, curtainBay, spandrelFrac). The defaults are the curtain wall as it always was:

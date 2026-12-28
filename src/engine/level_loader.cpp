@@ -8246,12 +8246,18 @@ bool LevelLoader::load(const std::string& path,
                 // the wall colour its facade never shows read as a pale slab by day and
                 // night beside the mirror-dark real towers; Glenn's skyline shot).
                 std::map<std::tuple<int, int, int>, RenderMesh> proxies;
+                const char* shapes = std::getenv("RT_FAR_SHAPES");   // (RT_FAR_SHAPES=0: the plain boxes, the A/B)
+                const bool plainBoxes = shapes && shapes[0] == '0';
+                if (std::getenv("RT_FAR_COUNT")) {
+                    constexpr double kTexel = 0.5;   // metres (docs/far-buildings-plan.md)
+                    const engine::FarCityCount c = engine::countFarCity(grown.lots, kTexel);
+                    LOG_INFO << "[lots] far city: " << c.buildings << " buildings, " << c.distinct << " distinct | triangles " << c.triangles
+                             << " (boxes " << c.boxTriangles << "), most " << c.mostTriangles << " in " << c.mostRecipe << " | texels at "
+                             << kTexel << " m: " << c.texels / 1e6 << " M, distinct " << c.distinctTexels / 1e6 << " M";
+                }
                 for (const engine::LotBuilding& lb : grown.lots) {
                     if (lb.height < 1.5 || lb.pad.size() >= 3) continue;   // parks/greens: skip
                     const bool curtain = !lb.units.empty() && lb.units.front().params.curtainWall;
-                    RenderMesh& pmesh =
-                        proxies[{(int)std::floor(lb.site.x / cell),
-                                 (int)std::floor(lb.site.y / cell), curtain ? 1 : 0}];
                     // Value-match the detail look (device: pop at the swap):
                     // real facades read darker than their wall colour because
                     // of the window grid, and every roof deck is near-charcoal
@@ -8277,8 +8283,10 @@ bool LevelLoader::load(const std::string& path,
                     // Glass carries the pane colour; masonry the wall colour, a touch darker
                     // than the day match so the far blocks do not float pale at night.
                     const Vec3 sideCol = curtain ? Vec3(0.10, 0.14, 0.18) : lb.color * 0.74;
-                    engine::appendLotMassBox(pmesh, lb, sideCol,
-                                             Vec3(0.20, 0.20, 0.22), boxBottom);
+                    // by its real outline (ADR-0800); the plain box only for a lot with no grown building in it
+                    const int cx = (int)std::floor(lb.site.x / cell), cz = (int)std::floor(lb.site.y / cell);
+                    if (plainBoxes || !engine::appendLotShape(proxies[{cx, cz, 0}], proxies[{cx, cz, 1}], lb, boxBottom))
+                        engine::appendLotMassBox(proxies[{cx, cz, curtain ? 1 : 0}], lb, sideCol, Vec3(0.20, 0.20, 0.22), boxBottom);
                 }
                 // The distant tier's NIGHT: a baked lit-window emissive map — one window
                 // per bay and storey (the mass box's UVs are in those cells), a third of

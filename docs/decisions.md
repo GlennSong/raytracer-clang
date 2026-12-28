@@ -34432,3 +34432,28 @@ bright sun. Strength is `bloomParams.flare`, or `flare` in a level's `bloom` blo
 water, in a headset or with the bloom off.
 
 **Not done.** The sun only: no flare from lamps, headlights or the moon. No second strength for photos and replays yet.
+
+## ADR-0800 — The far city is drawn by each building's own outline
+
+**Context.** Past `facadeDistance` (950 m) every building was one plain box, so a skyline read as a bar chart. Glenn asked for
+distant cities to be drawn better (#217); the whole plan is `docs/far-buildings-plan.md`, and this is its first two steps.
+
+**Decision.**
+
+- *A third detail level in the same builder.* `growPlanBuilding(..., FacadeDetail::Shape)` walks the same storeys and ends in the
+  same roof, crown and spire as the near building, so the two cannot disagree. It leaves out openings, trim and dressing.
+- *Walls are joined* as far up as the outline holds. Where it turns or leans, they are ruled between every fourth storey. A
+  setback of more than 1.5 m gets a deck; a narrower one is a lean in the wall, since its parapet hides it near by.
+- *Grown at load, not baked.* A lot keeps the plan and parameters of its buildings (`LotBuilding::units`), so no city has to be
+  baked again. `appendLotShape` merges them for each 250 m square, as the boxes were.
+- *The near building's colours*: vertex colour times the part's own. Glass is a mirror near by and matte here, so its tint is
+  darkened to match. The night window grid is as it was.
+- *A lot with no grown building keeps the box.* A parking garage is its walls and roof, with no decks.
+
+**Cost.** `ci_town`: 7,939 triangles for 199 buildings (the boxes: 1,990). A test over every recipe holds the outline to the flat
+building's height and width and the mean to under 150 triangles: `shape_detail_keeps_the_silhouette_every_recipe`.
+
+`RT_FAR_SHAPES=0` brings the boxes back to compare. `RT_FAR_COUNT=1` logs the triangles and what pictures would cost.
+
+**Not done.** No windows by day, no shine in the glass, and at night still one shared window grid, so lit windows change at 950 m.
+The pictures (steps 3 and 4) are for that.

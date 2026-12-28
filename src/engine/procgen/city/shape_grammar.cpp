@@ -2785,7 +2785,7 @@ static void emitPortico(BuildingMesh& out, const Face& fr,
 // capitol crown, all lathe-and-array.
 static void emitRotunda(BuildingMesh& out, const Vec3& c, Real R, Real roofY,
                         const Vec3& r3, const Vec3& f3, const Vec3& wallCol,
-                        const Vec3& trimCol) {
+                        const Vec3& trimCol, bool columns) {
     const Real drumH = std::max(Real(2.6), R * 0.85);
     Vec3 cc(c.x, 0, c.z);
     // Solid inner drum.
@@ -2794,7 +2794,7 @@ static void emitRotunda(BuildingMesh& out, const Vec3& c, Real R, Real roofY,
     // The colonnade ring (a RADIAL array of columns).
     const int nCols = std::max(8, static_cast<int>(R * 4));
     const Real tau = 6.283185307179586;
-    for (int i = 0; i < nCols; ++i) {
+    for (int i = 0; i < nCols && columns; ++i) {
         const Real a = tau * i / nCols;
         Vec3 cb(c.x + std::cos(a) * R, roofY, c.z + std::sin(a) * R);
         emitColumn(out, cb, drumH - 0.5, std::min(Real(0.24), R * 0.09),
@@ -3546,7 +3546,8 @@ PitchPlan pitchPlanOf(const Poly2& plan, const BuildingParams& params) {
 
 static bool pitchedRoofFits(const Poly2& plan, const BuildingParams& params) { return pitchPlanOf(plan, params).ok; }
 
-static PitchedRoof emitPitchedRoof(BuildingMesh& out, const Poly2& plan, Real y, const BuildingParams& params, const Vec3& wallColor) {
+// `edges`: the fascias and the undersides too (the far shape goes without: a hand deep, and never seen from below).
+static PitchedRoof emitPitchedRoof(BuildingMesh& out, const Poly2& plan, Real y, const BuildingParams& params, const Vec3& wallColor, bool edges) {
     PitchedRoof res;
     const PitchPlan pp = pitchPlanOf(plan, params);
     if (!pp.ok) return res;
@@ -3606,7 +3607,7 @@ static PitchedRoof emitPitchedRoof(BuildingMesh& out, const Poly2& plan, Real y,
         for (std::size_t k = 1; k + 1 < c.size(); ++k) {
             MeshBuilder::emitTriUV(roof, over(e, c[0]), over(e, c[k]), over(e, c[k + 1]), nUp, roofCol, u(c[0]), v(c[0]), u(c[k]), v(c[k]),
                                    u(c[k + 1]), v(c[k + 1]));
-            MeshBuilder::emitTri(trim, over(e, c[0]) + drop, over(e, c[k]) + drop, over(e, c[k + 1]) + drop, nUp * -1.0, tc);
+            if (edges) MeshBuilder::emitTri(trim, over(e, c[0]) + drop, over(e, c[k]) + drop, over(e, c[k + 1]) + drop, nUp * -1.0, tc);
         }
         for (std::size_t k = 0; k < c.size(); ++k) {
             const Vec2 a = c[k], b = c[(k + 1) % c.size()];
@@ -3614,7 +3615,7 @@ static PitchedRoof emitPitchedRoof(BuildingMesh& out, const Poly2& plan, Real y,
             if (h > top + 1e-3 || top == 0) { top = h; ridge.clear(); }
             if (h > top - 1e-3) ridge.push_back(a);
             // THE FASCIA: where this slope ends at the roof's outline -- an eave, a rake, a party wall
-            for (std::size_t o = 0; o < n; ++o)
+            for (std::size_t o = 0; o < n && edges; ++o)
                 if (std::fabs(dot(a, in[o]) - at[o]) < 1e-5 && std::fabs(dot(b, in[o]) - at[o]) < 1e-5 && (b - a).length() > 1e-4)
                     MeshBuilder::emitQuad(trim, over(e, a) + drop, over(e, b) + drop, over(e, b), over(e, a), Vec3(-in[o].x, 0, -in[o].y), tc);
         }
@@ -6906,6 +6907,65 @@ BuildingMesh growSectionBuilding(const Section& section, const BuildingParams& p
     return growPlanBuilding(section.tessellate(), params, baseY, detail);
 }
 
+// THE OUTLINE's walls (FacadeDetail::Shape): the storeys, one wall as far up as the outline holds, to `topY` over the last.
+// Where the outline turns or leans storey by storey (a twist, a bulge) the walls are ruled between every fourth. A deck
+// closes the storeys below a setback (one too narrow to see over its own parapet is a lean in the wall instead), and an underside those that hang past the ones below. `skin`: the veil round the
+// floors where there is one (skinSlices), which hides them.
+static void emitShapeWalls(BuildingMesh& out, const std::vector<StoreyPlan>& storeys, const std::vector<Poly2>& skin,
+                           const BuildingParams& params, const Vec3& wallColor, Real baseY, Real topY) {
+    constexpr std::size_t kRuledStoreys = 4;
+    constexpr Real kLedge = 1.5;   // metres a setback's corners move in before it has a deck of its own
+    const std::size_t n = storeys.size();
+    const auto veiled = [&](std::size_t k) { return k < skin.size() && skin[k].size() >= 3; };
+    const auto outline = [&](std::size_t k) -> const Poly2& { return veiled(k) ? skin[k] : storeys[k].plan; };
+    const auto foot = [&](std::size_t k) { return k < n ? baseY + storeys[k].y0 : topY; };
+    const auto oneForm = [&](std::size_t a, std::size_t b) {
+        return storeys[a].tier == storeys[b].tier && veiled(a) == veiled(b) && outline(a).size() == outline(b).size();
+    };
+    const auto leansTo = [&](const Poly2& lo, const Poly2& hi) {
+        if (lo.size() != hi.size()) return false;
+        for (std::size_t c = 0; c < lo.size(); ++c)
+            if ((hi[c] - lo[c]).length() > kLedge) return false;
+        return true;
+    };
+    const auto walls = [&](std::size_t k, const Poly2& lo, const Poly2& hi, Real y0, Real y1) {
+        const bool glass = params.curtainWall || veiled(k);
+        RenderMesh m;
+        loftSlices(m, {lo, hi}, {y0, y1}, glass ? curtainGlassColour(params.glassTint, glassGrey()) : wallColor, false);
+        appendToPart(out, glass ? PartId::Glass : params.wallPart, m);
+    };
+    for (std::size_t i = 0; i < n;) {
+        const Poly2& at = outline(i);
+        std::size_t j = i + 1;
+        if (at.size() < 3) { i = j; continue; }
+        while (j < n && oneForm(i, j) && samePlan(outline(j), at)) ++j;
+        if (j == i + 1 && j < n && oneForm(i, j)) {   // it turns: ruled on, as far as it keeps turning
+            while (j + 1 < n && j < i + kRuledStoreys && oneForm(i, j + 1) && !samePlan(outline(j + 1), outline(j))) ++j;
+            walls(i, at, outline(j), foot(i), foot(j));
+            i = j;
+            continue;
+        }
+        if (j < n && leansTo(at, outline(j)) && veiled(i) == veiled(j)) {
+            walls(i, at, outline(j), foot(i), foot(j));
+            i = j;
+            continue;
+        }
+        walls(i, at, at, foot(i), foot(j));
+        if (j < n && outline(j).size() >= 3) {
+            const Vec3 under = materialFor(PartId::Trim, wallColor).albedo;
+            RenderMesh deck, soffit;
+            MeshBuilder::emitPlanPrism(deck, at, {}, foot(j) - 0.1, foot(j), roofDeckColour(params), kFaceTop);
+            appendToPart(out, PartId::Roof, deck);
+            if (params.shape == BuildingShape::Pagoda) emitPagodaEave(out, at, foot(j), pagodaTile(params.seed));   // (its outline IS its eaves)
+            if (!tierNestedIn(at, outline(j))) {
+                MeshBuilder::emitPlanPrism(soffit, outline(j), {}, foot(j), foot(j) + 0.1, under, kFaceBottom);
+                appendToPart(out, PartId::Trim, soffit);
+            }
+        }
+        i = j;
+    }
+}
+
 BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
                               Real baseY, FacadeDetail detail) {
     BuildingMesh out;
@@ -6914,6 +6974,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
     // planes, parapet, steeple/spire/dome) are kept. Every `full &&` gate
     // below is this switch.
     const bool full = detail == FacadeDetail::Full;
+    const bool shape = detail == FacadeDetail::Shape;   // (the outline: emitShapeWalls, then the roof below)
     Poly2 plan = planIn;
     if (plan.size() < 3) return out;
     ensureCCW(plan);
@@ -6926,7 +6987,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
     const std::size_t entranceEdge = entranceEdgeFor(plan, params);
     if (params.parkingDecks) {   // A PARKING GARAGE YOU CAN DRIVE INTO: decks, ramps, stalls (buildGarage)
         const GarageLayout G = garageLayout(plan, params);
-        if (G.ok) {
+        if (G.ok && !shape) {
             buildGarage(G, params, baseY, full, &out, nullptr, nullptr, nullptr);
             return out;
         }
@@ -7037,7 +7098,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
     // Ground storey: one facade rect per plan edge; the door on the street edge.
     // retailStreetOnly (P3.c): storefronts only where the edge FACES the street
     // (normal within ~70 deg of faceDir); side/rear edges wear plain walls.
-    for (std::size_t i = 0; i < plan.size(); ++i) {
+    for (std::size_t i = 0; i < plan.size() && !shape; ++i) {
         // VEHICLE BAYS claim the street edge outright (fire station, depot).
         if (i == entranceEdge && params.groundBays > 0) {
             emitBayFront(out, Face::ofEdge(plan, i, y, gh), params, wallColor, full && params.openDoorway);
@@ -7195,7 +7256,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
             }
         }
     }
-    if (params.bigBox) emitBigBoxDress(out, plan, entranceEdge, y, gh, params, full);
+    if (params.bigBox && !shape) emitBigBoxDress(out, plan, entranceEdge, y, gh, params, full);
     // The covered timber PORCH (bungalow/craftsman) — brings its own platform
     // and steps, so it replaces the classical entrance elements.
     if (full && params.porch) {
@@ -7217,8 +7278,9 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
                               0.4, 1.4, PartId::Concrete, params.trimColor * 0.92, params.entranceDropBelow);
         }
     }
-    emitPlanSlab(out, plan, y + 0.05, 0.1, PartId::Ground,
-                 materialFor(PartId::Ground, wallColor).albedo);
+    if (!shape)
+        emitPlanSlab(out, plan, y + 0.05, 0.1, PartId::Ground,
+                     materialFor(PartId::Ground, wallColor).albedo);
     // Enterable ground storey (ADR-0080): close the room from above. A
     // ceiling underside at the storey head, with the stair well punched
     // through when one fits -- the hole comes from the same interiorLayout
@@ -7350,7 +7412,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
     Real tierY0 = y;
     bool ruledUp = false;   // the storey below drew its glass ruled up to this storey's outline
     const std::vector<Poly2> plates = skinPlates(plan, params);   // (the Wave's, or any form's with skin & 2)
-    for (int i = 0; i < params.floors; ++i) {
+    for (int i = 0; i < params.floors && !shape; ++i) {
         const StoreyPlan& sp = storeys[static_cast<std::size_t>(i) + 1];
         if (i > 0 && sp.tier != storeys[static_cast<std::size_t>(i)].tier && params.shape == BuildingShape::Pagoda) {
             // A PAGODA'S TIER: the one below capped and roofed by its flared eave, no parapet.
@@ -7492,10 +7554,15 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         y += fh;
     }
     if (full) cornerPosts(cur, tierY0, y - tierY0);
-    if (params.fireEscape) emitFireEscape(&out, nullptr, plan, params, baseY, full);
+    if (params.fireEscape && !shape) emitFireEscape(&out, nullptr, plan, params, baseY, full);
     // THE VEIL (envelope.h, skin & 1): the form as a second glass skin round the straight floors, from the base
     // storeys' roof to the top, ruled storey to storey; scenery, not a collider -- the floors' glass is the wall.
-    emitSkin(out, skinSlices(plan, params), storeys, baseY, params, detail);
+    const std::vector<Poly2> skin = skinSlices(plan, params);
+    if (!shape) emitSkin(out, skin, storeys, baseY, params, detail);
+    else if (!storeys.empty()) {
+        cur = storeys.back().plan;
+        y = baseY + storeys.back().y0 + storeys.back().h;
+    }
 
     // ROOF (P3.c): a Gable/Hip pitched roof over a rect-ish top plan — the
     // residential silhouette — else the flat deck + parapet + crown.
@@ -7508,19 +7575,28 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         !sawtooth && params.roofStyle != BuildingParams::RoofStyle::Flat &&
         params.roofStyle != BuildingParams::RoofStyle::Sawtooth && rectish && pitchedRoofFits(cur, params);
     Real roofRise = 0;
+    if (shape) {   // (a parapet is under a pixel deep where this is seen: the walls run up to its top, and the roof lies there)
+        const Real top = y + (sawtooth || pitched ? Real(0) : std::max(Real(0), params.parapet));
+        emitShapeWalls(out, storeys, skin, params, wallColor, baseY, top);
+        RenderMesh deck;
+        const Poly2& over = skin.size() == storeys.size() && skin.back().size() >= 3 ? skin.back() : cur;
+        if (over.size() >= 3) MeshBuilder::emitPlanPrism(deck, over, {}, top - 0.1, top, roofDeckColour(params), kFaceTop);
+        appendToPart(out, PartId::Roof, deck);
+    }
     if (sawtooth) {
         // The factory roof: a ceiling deck, then the north-light teeth.
         if (full && params.stringCourse && !params.curtainWall)
             sweptCornice(cur, y - 0.30, 0.7);
-        emitPlanSlab(out, cur, y + 0.02, 0.15, PartId::Roof,
-                     roofDeckColour(params));
+        if (!shape)
+            emitPlanSlab(out, cur, y + 0.02, 0.15, PartId::Roof,
+                         roofDeckColour(params));
         roofRise = emitSawtoothRoof(out, cur, y, params, wallColor);
     } else if (pitched) {
         // A modest eaves cornice band, then a thin ceiling deck under the roof.
-        const bool kitEaves = kit != nullptr && !kit->eaves.empty();
+        const bool kitEaves = kit != nullptr && !kit->eaves.empty() && !shape;
         if (full && params.stringCourse && !params.curtainWall && !kitEaves) sweptCornice(cur, y - 0.30, 0.7);
-        emitPlanSlab(out, cur, y + 0.03, 0.15, PartId::Roof, materialFor(PartId::Roof, wallColor).albedo);
-        const PitchedRoof pr = emitPitchedRoof(out, cur, y, params, wallColor);
+        if (!shape) emitPlanSlab(out, cur, y + 0.03, 0.15, PartId::Roof, materialFor(PartId::Roof, wallColor).albedo);
+        const PitchedRoof pr = emitPitchedRoof(out, cur, y, params, wallColor, !shape);
         if (kitEaves)   // the kit's rafter feet or cornice, wall by wall under the eaves
             for (std::size_t e = 0; e < pr.eave.size(); ++e) {
                 if (pr.eave[e] < 0.1) continue;
@@ -7547,7 +7623,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         roofRise = rise;
         // CHIMNEY: a masonry stack through the slope near the ridge, offset
         // along the ridge so it reads against the sky.
-        if (params.chimney) {
+        if (params.chimney && !shape) {
             const Real cu = rh * 0.55;
             Vec3 cc = C + r3 * cu;
             const Vec3 brick(0.42, 0.24, 0.18);
@@ -7590,13 +7666,13 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
             appendToPart(out, PartId::Interior, bk.drywall);
             appendToPart(out, kit != nullptr ? params.wallPart : PartId::Trim, bk.shell);
             appendToPart(out, PartId::Roof, bk.lid);
-        } else {
+        } else if (!shape) {
             // (behind the parapet: at the plan's own edge its rim showed through the wall as a ragged dark strip)
             const Poly2 deck = params.parapet > 0 ? offsetPlan(cur, 0.06) : cur;
             emitPlanSlab(out, deck.size() == cur.size() ? deck : cur, y + 0.05, 0.2, PartId::Roof,
                          roofDeckColour(params));
         }
-        if (params.parapet > 0) {
+        if (params.parapet > 0 && !shape) {
             // The lip continues the FACADE material (a brick building has a
             // brick parapet) with a trim coping; glass/solid facades keep the
             // whole lip in trim so the ring doesn't read as floating cladding.
@@ -7607,7 +7683,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
                             plainLip ? PartId::Trim : params.wallPart,
                             kit != nullptr ? params.trimColor * 0.85 : materialFor(PartId::Trim, wallColor).albedo * 0.9);
         }
-        if (kit != nullptr && !kit->crown.empty())   // the kit's cornice, edge by edge, mitred at the corners
+        if (kit != nullptr && !kit->crown.empty() && !shape)   // the kit's cornice, edge by edge, mitred at the corners
             for (std::size_t e = 0; e < cur.size(); ++e) {
                 const Face cf = Face::ofEdge(cur, e, y, 1.0);
                 Real left = 0, right = 0;
@@ -7628,7 +7704,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         //    over 61 m (flashing — PartId::Beacon), and a steady second ring at
         //    mid-height past 120 m;
         //  - a SIGNAGE BOX high on one face of a curtain-wall tower.
-        if (cur.size() >= 3 && params.floors >= 12) {
+        if (cur.size() >= 3 && params.floors >= 12 && !shape) {
             const Vec2 rc = centroid(cur);
             const uint32_t nh = positionHash(Vec3(rc.x, y, rc.y) + Vec3(0.71, 0.29, 0.13));
             const Real u = static_cast<Real>(nh & 0xffu) / 255.0;
@@ -7783,7 +7859,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
                                     std::min(topObb.half[0], topObb.half[1]) *
                                         0.55));
             emitRotunda(out, Vec3(topObb.center.x, 0, topObb.center.y), R,
-                        y + 0.05, r3, f3, wallColor, params.trimColor);
+                        y + 0.05, r3, f3, wallColor, params.trimColor, !shape);
             roofRise = R * 0.62 + std::max(Real(2.6), R * 0.85) + 1.7;
         } else {
             // THE TOP (buildings M2) -- both tiers: it is the skyline. The penthouse stays behind a screen and
