@@ -34488,5 +34488,8 @@ using imposters, low lod buildings and the full building". This is steps 3 and 4
 `RT_FAR_PICTURES=0` brings the plain outlines back. `RT_BUILDING_TIERS=first,second` (metres) moves the two changes of detail, to see
 each building from one spot: full `5000,5001`, flat `1,5000`, far `1,2`.
 
-**Not done.** The cards past 3 km, a crossfade at each change, and loading by distance, which an island needs. Roof tanks and plant
+The change at each distance fades by the 250 m square, as the near buildings' does (ADR-0226).
+
+**Not done.** The cards past 3 km (measured in `docs/far-buildings-plan.md`; Glenn to decide), and loading by distance, which an island
+needs. Roof tanks and plant
 are only on the full building. Vulkan's `uploadTextureSharp` has been neither compiled nor run: this Mac has no Vulkan.

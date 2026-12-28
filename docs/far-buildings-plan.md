@@ -1,6 +1,6 @@
 # Distant buildings: a plan for review
 
-Status: **the pictures are drawn in `ci_town` (2026-12-28, ADR-0800 and ADR-0801); the cards past 3 km and the crossfades are next.** For issue [#217](https://github.com/GlennSong/raytracer-clang/issues/217). Glenn, 2026-12-28:
+Status: **the pictures are drawn in `ci_town` (2026-12-28, ADR-0800 and ADR-0801); whether cards are wanted past 3 km is for Glenn (see "Cards, measured").** For issue [#217](https://github.com/GlennSong/raytracer-clang/issues/217). Glenn, 2026-12-28:
 imposters for individual buildings and blocks, "so we can draw distant cities better", with "normal maps and reflection
 maps etc so that they maintain a level of visual fidelity".
 
@@ -93,8 +93,30 @@ Each can be seen and judged by itself.
 3. **The pictures**, taken from the *flat* building (what is drawn just nearer, so the change matches).
    *Done for `ci_town`: made at load in about half a second, so they are not kept with the bake. 76 MB.*
 4. **Drawing**: Metal and Vulkan read the pictures; the crossfade; the windows at night. Then the cards past 3 km.
-   *Pictures and night windows done, unseen on Vulkan. The crossfade and the cards are not.*
+   *Pictures and night windows done, unseen on Vulkan. The crossfade was there already (ADR-0226). The cards are not made.*
 5. **Compare** at 750 m, 1.5 km and 3 km, by day, sunset and night, with the frame time and memory of before and after.
+
+## Cards, measured
+
+Before writing them, a card was tried on paper (2026-12-28): 146 buildings of every recipe, drawn flat-on from between two baked
+views, the two blended half and half as the trees' cards are, and set against the flat building from there.
+
+| Views round | Edges off by, mean / worst | In pixels at 3 km | Shading off at 3 km |
+|---|---|---|---|
+| 8 (the trees' blend) | 2.6 / 3.3 m | 0.8 / 1.0 | 22% |
+| 16 | 0.8 / 1.1 m | 0.25 / 0.35 | 10% |
+| 24 | 0.9 / 1.4 m | 0.27 / 0.44 | 7% |
+| 32 | 0.55 / 0.8 m | 0.17 / 0.24 | 7% |
+| *the 3D outline* | *0.12 m* | *0.04* | *not measured* |
+
+- **16 views round are enough** past 3 km. With three heights that is 48 pictures a building.
+- At the same sharpness those take **18 times the picture area of the outline's own walls and roofs**. The guess above, that cards need a
+  fifth of the memory, was wrong.
+- The outline is already only about 40 triangles a building in `ci_town`, so a card saves next to nothing in drawing.
+- What cards would add is the small roof things. What saves memory far off is **coarser pictures on the same outline**: 2 m a texel
+  takes a sixteenth of 0.5 m, about 5 MB for `ci_town`.
+
+Only level views were tried, and no correction for depth, which would lower a card's error and cost more to draw.
 
 ## Risks
 
