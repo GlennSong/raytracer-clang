@@ -28,7 +28,7 @@ struct CloudMarchParams {
     float layer[4];                 // x bottom, y top, z planetRadius, w domainMode
     float params[4];                // x coverage, y densityScale, z noiseScale, w wind
     float march[4];                 // x viewSteps, y lightSteps, z phaseG, w farDistance
-    float detail[4];                // x detailStrength, y 1: the old coherent march offset, z 1: reproject by cloud
+    float detail[4];                // x detailStrength, y unused, z 1: reproject by cloud
                                     // depth, w 1: no cloud types
     float prevViewProjection[16];   // the offset from this camera -> last frame's clip (the history's reprojection)
     float frame[4];                 // x dither offset in [0,1), y history weight (0: reset), z wisps, w cirrus cover
@@ -155,10 +155,6 @@ inline CloudMarchParams cloudMarchParams(const VolumetricCloudParams& cp, const 
     cu.shape[2] = cp.cirrusSweepZ;
 
     cu.detail[0] = cp.detailStrength;
-    // each pixel's own march offset, each sample at it within its own step (ADR-0332); RT_CLOUD_JITTER=coherent the old
-    // 2x2 pattern, step-start samples and straight sun line (the A/B)
-    static const bool kCoherentJitter = [] { const char* e = std::getenv("RT_CLOUD_JITTER"); return e && std::string(e) == "coherent"; }();
-    cu.detail[1] = kCoherentJitter ? 1.0f : 0.0f;
     // the history reprojects by each pixel's cloud depth (ADR-0334); RT_CLOUD_DEPTH=0 by the deck's middle height, as
     // before (the A/B: clouds slid flying near or over the deck)
     static const bool kCloudDepth = !envOff("RT_CLOUD_DEPTH");
@@ -169,10 +165,10 @@ inline CloudMarchParams cloudMarchParams(const VolumetricCloudParams& cp, const 
 
     // THE HISTORY'S INPUTS: last frame's camera, and how much of the history to keep -- none on the first frame after new
     // pictures or a jump (a teleport, a cut: over 50 m in a frame); RT_CLOUD_HISTORY=0 turns it off (the A/B), any
-    // other number sets the weight (0.9: about ten frames' memory)
+    // other number sets the weight (0.95: about twenty frames' memory)
     static const float kHistory = [] {
         const char* e = std::getenv("RT_CLOUD_HISTORY");
-        return e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 0.97f) : 0.9f;
+        return e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 0.97f) : 0.95f;
     }();
     const Vec3 moved = history.valid ? view.eye - history.eye : Vec3(0, 0, 0);
     const bool jumped = moved.length() > 50.0;

@@ -9,8 +9,9 @@
 // meet. As many as the weather's coverage asks for (a Poisson field: overlapping, an overcast closes into a deck), of
 // the types its range spreads over. RGBA8, row by row:
 //   R  the footprint, 0..1 (the march's coverage: 0 clear air, 1 a cloud's heart)
-//   G  the type there, its slot on the axis (0, 1/3, 2/3, 1)
-//   B  the cell's own top, as a fraction of its type's height (small cumulus are shallow)
+//   G  the type there, its slot on the axis (0, 1/3, 2/3, 1; between two where one passes into the other)
+//   B  the cloud's top HERE, as a fraction of its type's height: lower for a small cell, and falling to every cell's rim,
+//      so no cloud ends in a cliff (ADR-0796)
 //   A  the CIRRUS: the high ice veils' cover there, streaked along cloudCirrusSweep(seed) (clouds.frag reads it at
 //      the 9 km sheet)
 
@@ -53,6 +54,10 @@ struct CloudMapImage {
 void cloudCirrusSweep(uint32_t seed, float& x, float& z);
 // Each slot's share of the cells for a type range (sums to 1): the overlap of [lo, hi] with the slot's own third
 std::array<float, 4> cloudTypeWeights(float typeLo, float typeHi);
+// THE CLOUDS' BASE (m; ADR-0796), one for every type a weather holds: air cools to its dew point at one height, so the
+// clouds of one sky all start there and differ in how far they rise. The book's own base for the mildest type in the
+// range, so a sky with stratus in it hangs as low as stratus does.
+float cloudBaseFor(const CloudBook& book, float typeLo);
 // Bake the map, on the calling thread (a few hundred ms for 1024^2: CloudMapSystem runs it beside the frame)
 void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage& out);
 // The share of the map's texels at or over `footprint` -- what the coverage came to (tests, the lab)

@@ -19,6 +19,13 @@ double roll(int64_t i, int64_t j, uint32_t salt, uint32_t k) {
 // the gradient noise as a 0..1 field (procgen/noise.h)
 double field01(const Noise& n, double x, double z) { return 0.5 + 0.5 * n.noise2(x, z); }
 
+// One cloud of a square: where, how big, which way it lies and how tall
+struct Cell {
+    double x = 0.0, z = 0.0, radius = 0.0;
+    double ca = 1.0, sa = 0.0;   // its heading
+    double height = 1.0;         // its own top, a share of its type's height
+};
+
 // One type's grid: its spacing, and how many cells a square holds on average for the coverage asked of it
 struct Grid {
     double spacing = 1.0, perSquare = 0.0;
@@ -26,6 +33,8 @@ struct Grid {
     // bake, not per texel
     int64_t i0 = 0, j0 = 0, ni = 0, nj = 0;
     std::vector<double> mean;
+    std::vector<Cell> cells;          // every square's, one after another: rolled once a bake too
+    std::vector<std::size_t> first;   // ...where each square's begin (and the last's end)
     const CloudTypeSpec* type = nullptr;
     uint32_t salt = 0;
     float slot = 0.0f;
@@ -56,6 +65,18 @@ double cellRadius(const CloudTypeSpec& t, double rn, float skew) {
     return t.radiusMin + (t.radiusMax - t.radiusMin) * std::pow(rn, std::max(1.0, static_cast<double>(skew)));
 }
 
+// A CELL'S DOME (ADR-0796): how much of its height stands where its footprint is `f`, its square root -- all of it at the
+// heart, none at the rim, so the map's top falls away to every cell's edge as a half ball's does.
+// How thick a cell stands there (m), `height` its own top as a share of its type's:
+double standing(const CloudTypeSpec& t, double height, double f) {
+    return (t.top - t.base) * height * std::sqrt(std::clamp(f, 0.0, 1.0));
+}
+// ...and the least footprint at which the type's tallest cell stands thicker than `thick` (over 1: none does)
+double footprintToStand(const CloudTypeSpec& t, double thick) {
+    const double share = std::max(0.0, thick) / std::max(1.0, static_cast<double>(t.top - t.base));
+    return share * share;
+}
+
 }  // namespace
 
 void cloudCirrusSweep(uint32_t seed, float& x, float& z) {
@@ -79,6 +100,12 @@ std::array<float, 4> cloudTypeWeights(float typeLo, float typeHi) {
     }
     for (float& x : w) x /= sum;
     return w;
+}
+
+float cloudBaseFor(const CloudBook& book, float typeLo) {
+    const float axis = std::clamp(typeLo, 0.0f, 1.0f) * 3.0f;
+    const std::size_t i = std::min<std::size_t>(2, static_cast<std::size_t>(axis));
+    return book.types[i].base + (book.types[i + 1].base - book.types[i].base) * (axis - static_cast<float>(i));
 }
 
 void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage& out) {
@@ -202,7 +229,46 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
                 }
                 g.mean[static_cast<std::size_t>(b * g.ni + a)] = std::min(static_cast<double>(kMaxPerSquare), m);
             }
+        g.first.reserve(g.mean.size() + 1);
+        for (int64_t b = 0; b < g.nj; ++b)
+            for (int64_t a = 0; a < g.ni; ++a) {
+                g.first.push_back(g.cells.size());
+                // the whole part of the square's mean, and one more by the fraction's odds
+                const int64_t ci = g.i0 + a, cj = g.j0 + b;
+                const double mean = g.mean[static_cast<std::size_t>(b * g.ni + a)];
+                const int whole = static_cast<int>(mean);
+                const int count = whole + (roll(ci, cj, g.salt, 0) < mean - whole ? 1 : 0);
+                for (int m = 0; m < count; ++m) {
+                    const uint32_t o = 8u * static_cast<uint32_t>(m);
+                    const double rn = roll(ci, cj, g.salt, o + 1), ang = roll(ci, cj, g.salt, o + 4) * PI;
+                    Cell c;
+                    c.x = (ci + roll(ci, cj, g.salt, o + 2)) * g.spacing;
+                    c.z = (cj + roll(ci, cj, g.salt, o + 3)) * g.spacing;
+                    c.radius = cellRadius(t, rn, book.sizeSkew);
+                    c.ca = std::cos(ang);
+                    c.sa = std::sin(ang);
+                    c.height = std::clamp(t.low + (1.0 - t.low) * rn + 0.15 * (roll(ci, cj, g.salt, o + 5) - 0.5), 0.15, 1.0);
+                    g.cells.push_back(c);
+                }
+            }
+        g.first.push_back(g.cells.size());
     }
+
+    // A type's height where a mass passes into it from a lower one: `share` 0 it stands no thicker than the lower
+    // type's, 1 its own whole height (as a share of that)
+    auto riseFrom = [&](int lower, int kind, double share) {
+        const CloudTypeSpec& a = book.types[static_cast<std::size_t>(lower)];
+        const CloudTypeSpec& b = book.types[static_cast<std::size_t>(kind)];
+        const double from = std::min(1.0, (a.top - a.base) / std::max(1.0, static_cast<double>(b.top - b.base)));
+        return from + (1.0 - from) * smoothstep(0.0, 1.0, share);
+    };
+    // how convective a raining deck is where it begins to tower, and where it towers whole
+    constexpr double kTowersFrom = 0.6, kTowersFull = 0.95;
+    // a cloud less than this share of the thickest one's thickness does not count where they meet, and how steeply the
+    // thicker one rules
+    constexpr double kCounts = 0.7, kRules = 10.0;
+    // a mass's top rolls: this much of its height, over swells this long (m)
+    constexpr double kSwell = 0.45, kSwellLong = 6000.0, kSwellShort = 2300.0;
 
     auto rows = [&](int j0, int j1) {
         for (int j = j0; j < j1; ++j) {
@@ -214,6 +280,7 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
                 // a storm's deck every square holds the most cells, and the bake went from 0.6 s to 4+ s)
                 double massBest = 0.0;
                 float massSlot = 0.0f;
+                double massHeight = 1.0;   // its top, as a share of its type's height
                 double lastNeed = -1.0, lastFar = 0.0;   // (#385: the reach for the last need, kept)
                 if (in.field) {
                     const double wx = x - in.driftX, wz = z - in.driftZ;
@@ -224,7 +291,13 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
                     if (mass > massBest) {
                         massBest = mass;
                         const double t = in.typeLo + (in.typeHi - in.typeLo) * in.field->convectionAt(wx, wz);
-                        massSlot = static_cast<float>(std::lround(std::clamp(t, 0.0, 1.0) * 3.0)) / 3.0f;
+                        // (its type the nearest on the axis, but its height eased between the types': a deck that
+                        //  convects a little more stands a little taller. By the type alone its top jumped from 2.7 to
+                        //  9 km between one texel and the next, a cliff along every edge of a storm's core)
+                        const double axis = std::clamp(t, 0.0, 1.0) * 3.0;
+                        const int kind = static_cast<int>(std::lround(axis));
+                        massSlot = static_cast<float>(kind) / 3.0f;
+                        massHeight = kind > 0 ? riseFrom(kind - 1, kind, 2.0 * (axis - (kind - 0.5))) : 1.0;
                     }
                     // A RAINING STATE's THICK CLOUD IS A CLOSED BASE (ADR-0634, ADR-0637; Glenn: "gray skies and heavy
                     // with clouds"): rain falls from a solid deck, not from between puffs -- where a state that rains
@@ -236,23 +309,41 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
                                             smoothstep(static_cast<double>(in.thickFrom), static_cast<double>(in.thickFull), c);
                         if (base > massBest) {
                             massBest = base;
-                            massSlot = in.field->convectionAt(wx, wz) > 0.6f ? 1.0f : 0.0f;
+                            const double conv = in.field->convectionAt(wx, wz);
+                            const bool towers = conv > kTowersFrom;
+                            massSlot = towers ? 1.0f : 0.0f;
+                            massHeight = towers ? riseFrom(0, 3, (conv - kTowersFrom) / (kTowersFull - kTowersFrom)) : 1.0;
                         }
                     }
                 }
                 double best = 0.0;
-                float slot = 0.0f, height = 1.0f;
-                for (const Grid& g : grids) {
+                // the cloud that STANDS here: the thickest of the cells and the masses.
+                // (It was the one with the widest footprint: where a low deck's heart met a tower's side the deck won,
+                //  and the tower was cut off in a cliff.)
+                double stands = 0.0;
+                std::array<double, 4> thickOf{};   // ...the thickest of each type
+                if (massBest > 0.0) {
+                    const CloudTypeSpec& t = book.types[static_cast<std::size_t>(std::lround(massSlot * 3.0f))];
+                    const double swell = 0.6 * field01(rimNoise, x / kSwellLong, z / kSwellLong) +
+                                         0.4 * field01(rimNoise, x / kSwellShort + 5.7, z / kSwellShort);
+                    massHeight *= 1.0 - kSwell * smoothstep(0.3, 0.7, swell);
+                    stands = standing(t, massHeight, massBest);
+                    thickOf[static_cast<std::size_t>(std::lround(massSlot * 3.0f))] = stands;
+                }
+                // (the tallest type first: once a tower stands here most lower cells cannot count)
+                for (std::size_t kind = grids.size(); kind-- > 0;) {
+                    const Grid& g = grids[kind];
                     if (g.perSquare <= 0.0) continue;
                     const int64_t gi = static_cast<int64_t>(std::floor(x / g.spacing));
                     const int64_t gj = static_cast<int64_t>(std::floor(z / g.spacing));
-                    const double longest = g.type->radiusMax * std::max(1.0, static_cast<double>(g.type->aspect));
+                    const double longestAspect = std::max(1.0, static_cast<double>(g.type->aspect));
+                    const double longest = g.type->radiusMax * longestAspect;
                     for (int64_t dj = -1; dj <= 1; ++dj)
                         for (int64_t di = -1; di <= 1; ++di) {
                             const int64_t ci = gi + di, cj = gj + dj;
                             // (#385: no cell of this square, at its biggest, can reach the texel by enough to matter --
                             //  the cells so far or the masses decide it: the whole square skipped, rolls and all)
-                            const double need = std::max(best, massBest);
+                            const double need = std::min(std::max(best, massBest), footprintToStand(*g.type, kCounts * stands));
                             if (need != lastNeed) { lastNeed = need; lastFar = farthestThatCounts(need); }
                             const double reachMost = lastFar * longest;
                             if (reachMost <= 0.0) continue;
@@ -261,51 +352,58 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
                                 const double ez = std::max({cj * g.spacing - z, 0.0, z - (cj + 1) * g.spacing});
                                 if (ex * ex + ez * ez > reachMost * reachMost) continue;
                             }
-                            // this square's cells: the whole part of its mean (the air's field there), and one more by
-                            // the fraction's odds
-                            const double mean = g.mean[static_cast<std::size_t>((cj - g.j0) * g.ni + (ci - g.i0))];
-                            const int whole = static_cast<int>(mean);
-                            const int count = whole + (roll(ci, cj, g.salt, 0) < mean - whole ? 1 : 0);
-                            for (int m = 0; m < count; ++m) {
-                                const CloudTypeSpec& t = *g.type;
-                                const uint32_t o = 8u * static_cast<uint32_t>(m);
-                                const double cx = (ci + roll(ci, cj, g.salt, o + 2)) * g.spacing;
-                                const double cz = (cj + roll(ci, cj, g.salt, o + 3)) * g.spacing;
-                                const double dx = x - cx, dz = z - cz;
-                                if (dx * dx + dz * dz > reachMost * reachMost) continue;   // (#385: before its radius)
-                                const double rn = roll(ci, cj, g.salt, o + 1);
-                                const double r = cellRadius(t, rn, book.sizeSkew);
-                                const double reach = r * t.aspect * 1.5;
+                            const CloudTypeSpec& t = *g.type;
+                            double& mine = thickOf[kind];
+                            const std::size_t square = static_cast<std::size_t>((cj - g.j0) * g.ni + (ci - g.i0));
+                            for (std::size_t m = g.first[square]; m < g.first[square + 1]; ++m) {
+                                const Cell& cell = g.cells[m];
+                                const double dx = x - cell.x, dz = z - cell.z, r = cell.radius;
+                                // (as far as it can matter, in its own radii: farthestThatCounts, or the edge of its warped rim)
+                                const double reach = r * longestAspect * std::min(lastFar, 1.5);
                                 if (dx * dx + dz * dz > reach * reach) continue;
-                                // (the most this cell can give here: the rim's warp at its lowest, the ellipse at its
-                                //  longest -- if that cannot beat the cells so far, nor reach the masses, it changes
-                                //  nothing: skipped before its noise)
-                                if (massBest > 0.0 || best > 0.0) {
-                                    const double nearest = std::sqrt(dx * dx + dz * dz) / (r * std::max(1.0, static_cast<double>(t.aspect))) * kWarpLeast;
-                                    const double most = 1.0 - smoothstep(0.25, 1.0, nearest);
-                                    if (most <= best || most < massBest) continue;
-                                }
-                                const double ang = roll(ci, cj, g.salt, o + 4) * PI;
-                                const double ca = std::cos(ang), sa = std::sin(ang);
-                                const double u = (dx * ca + dz * sa) / (r * t.aspect), v = (-dx * sa + dz * ca) / r;
+                                // (whether the most this cell can give here, `near` its centre in its own radii with the
+                                //  rim's warp at its lowest, changes anything: a wider footprint than the clouds so far,
+                                //  or a thicker cloud than its own type's and than kCounts of the thickest. If not it is
+                                //  skipped before its noise)
+                                auto counts = [&](double near) {
+                                    const double most = 1.0 - smoothstep(0.25, 1.0, near * kWarpLeast);
+                                    return most > std::max(best, massBest) ||
+                                           standing(t, cell.height, most) > std::max(mine, kCounts * stands);
+                                };
+                                const double u = (dx * cell.ca + dz * cell.sa) / (r * t.aspect), v = (-dx * cell.sa + dz * cell.ca) / r;
+                                if (!counts(std::sqrt(u * u + v * v))) continue;
                                 // the rim warped by two octaves of noise at the cell's own scale: a cloud, not a disc
                                 const double warp = field01(rimNoise, x / (0.7 * r) + 11.0 * g.slot, z / (0.7 * r)) +
                                                     0.5 * field01(rimNoise, x / (0.3 * r) - 7.0 * g.slot, z / (0.3 * r) + 3.1) - 0.75;
                                 const double d = std::sqrt(u * u + v * v) * (1.0 + 0.45 * warp);
-                                const double f = 1.0 - smoothstep(0.25, 1.0, d);   // (a long soft edge: the march narrows it as the cell rises into a dome)
-                                if (f > best) {
-                                    best = f;
-                                    slot = g.slot;
-                                    height = static_cast<float>(std::clamp(
-                                        t.low + (1.0 - t.low) * rn + 0.15 * (roll(ci, cj, g.salt, o + 5) - 0.5), 0.15, 1.0));
-                                }
+                                const double f = 1.0 - smoothstep(0.25, 1.0, d);   // (a long soft edge, for the billows to cut into)
+                                best = std::max(best, f);
+                                const double thick = standing(t, cell.height, f);
+                                mine = std::max(mine, thick);
+                                stands = std::max(stands, thick);
                             }
                         }
                 }
-                if (massBest > best) {
-                    best = massBest;
-                    slot = massSlot;
-                    height = 1.0f;
+                best = std::max(best, massBest);
+                // WHERE TWO TYPES MEET they pass into each other: the slot and the thickness are the types' own, weighed
+                // by how thick each stands (steeply: the thicker one rules but where they are near equal), so a deck's
+                // look does not change along a line.
+                double slotSum = 0.0, thickSum = 0.0, weightSum = 0.0;
+                for (std::size_t k = 0; k < 4; ++k) {
+                    if (thickOf[k] <= kCounts * stands || stands <= 0.0) continue;
+                    const double w = std::pow(thickOf[k] / stands, kRules);
+                    weightSum += w;
+                    slotSum += w * static_cast<double>(k) / 3.0;
+                    thickSum += w * thickOf[k];
+                }
+                const double slot = weightSum > 0.0 ? slotSum / weightSum : 0.0;
+                double height = 0.0;   // that thickness as a share of the blended type's own height (as the march blends it)
+                if (weightSum > 0.0) {
+                    const double axis = slot * 3.0;
+                    const std::size_t i = std::min<std::size_t>(2, static_cast<std::size_t>(axis));
+                    const CloudTypeSpec &a = book.types[i], &b = book.types[i + 1];
+                    const double span = (a.top - a.base) + ((b.top - b.base) - (a.top - a.base)) * (axis - static_cast<double>(i));
+                    height = std::clamp(thickSum / weightSum / std::max(1.0, span), 0.0, 1.0);
                 }
                 double veil = 0.0;
                 if (cirrus > 0.0f) {
@@ -318,8 +416,8 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
                 }
                 uint8_t* p = &out.rgba[(static_cast<std::size_t>(j) * n + i) * 4];
                 p[0] = static_cast<uint8_t>(std::lround(std::clamp(best, 0.0, 1.0) * 255.0));
-                p[1] = static_cast<uint8_t>(std::lround(slot * 255.0f));
-                p[2] = static_cast<uint8_t>(std::lround(height * 255.0f));
+                p[1] = static_cast<uint8_t>(std::lround(slot * 255.0));
+                p[2] = static_cast<uint8_t>(std::lround(height * 255.0));
                 p[3] = static_cast<uint8_t>(std::lround(veil * 255.0));
             }
         }

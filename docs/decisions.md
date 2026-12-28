@@ -34323,3 +34323,48 @@ text: about 1 ms more, within the spread, with another program using the GPU. To
 **Not done.** The big shops' lots (`sculptParking`), the bus depot's yard and the parking garages keep their plain look; ci_town has no
 big shop's lot to look at. A street passing under a freeway still takes the freeway's edges for kerbs and darkens beside them:
 the kerb loops are one flat set.
+
+## ADR-0796 — Clouds as bodies: find the face, short steps inside, and tops that slope
+
+**Status:** Accepted for the look (2026-12-28); its cost is not settled (below). Glenn: "the cloud when they are really thick or
+really tall start to look weird and blocky and not like clouds at all ... there's also a lot of noise", then "Find the edge of
+the cloud with a ray and then take shorter steps inside of the cloud volume", "cloudy masses and properly (self) shadow".
+
+**Before.** Four causes, each seen in a small program that draws only the clouds:
+- *Steps far longer than the light goes.* A step was 40-120 m and grew to hundreds; light dies in 7 m of a storm cloud. The first
+  sample to land inside decided the pixel, at a depth the pixel's random offset picked: grain, and confetti at the edges.
+- *A shape pulled upward.* The footprint cut the noise the same way at every height, so a tall cloud was its outline stood up as
+  a wall, with streaks from every nick in the rim. Long steps also switched the fine erosion off.
+- *Cliffs in the map.* Where two clouds met, the widest footprint won outright: a tower beside a low deck dropped 8 km in one 78 m
+  texel. A storm's core jumped from one type's height to the next.
+- *Shade that looked 240 m far* (and once more at three times its reach), so a tower had no shaded side.
+
+**Now.**
+- *The march* (`clMarch`) searches in steps of 45-220 m, halves the last one five times to find the cloud's face, and then steps by
+  half an optical depth, 4 m at the least, until nothing shows through. The search has its own count of steps.
+- *The shape* (`clDensity`) is a body, 1 in its heart and 0 at its outline and top, that the billows cut into from every side.
+  A cell over 1.8 km tall billows at a tower's scale too, and a tower leans to one side and the other as it rises.
+- *The map* (`cloud_map.cpp`): a cell's top falls to its rim, the thickest cloud stands, and where two types meet they pass into
+  each other. A test holds it: `cloud_map_tops_slope_where_a_tower_meets_a_deck`.
+- *One base for a weather's clouds* (`cloudBaseFor`), its mildest type's: air reaches its dew point at one height. With a base for
+  each type (500, 900 and 1200 m) a storm's underside was torn into caves wherever two types met.
+- *The light* (`clLight`): the sun's march grows to some 1.6 km, its long steps reading the cloud smoothed (each a
+  yes or no, they lit the clouds in flat patches with hard edges), a short one looks straight up for the sky, and light that has
+  scattered many times falls as 1 / (1 + 0.3 x depth), the two-stream form (droplets alone give 0.11, which left the clouds without shade), in place of three octaves.
+- *clouds.lua*: longer rises at the base (no flat bottoms with square corners) and a long fall at a tower's top.
+
+- *Lumps to the cloud's size* (Glenn: "a lot of tiny clouds and there's no puffiness/breakup at the edges"): great billows
+  come in from 1500 m thick and are whole at 3.5 km. The rim is eaten by two sizes of lump with their contrast stretched,
+  and thins as a square, so an edge is ragged and can be seen into. A tower leans by a noise five times longer: the
+  shorter one had shredded its upper half into popcorn.
+- *The history* keeps 0.95 of itself (it was 0.9: some twenty frames' memory, not ten). How much
+  a pixel jumps from frame to frame, summed over sixteen skies: 9.5 before and 2.9 now standing still, 9.6 and 3.4 moving.
+
+`RT_CLOUD_JITTER=coherent` is gone with the march it compared. A tower's `anvil` is no longer drawn where the map places the clouds: the
+map holds one top for each place, which cannot overhang.
+
+**The cost.** On a Mac shared with other work the march took roughly the same in fair weather and about twice as long among towers
+and under a storm. The same shader varied by as much from run to run, so this is a warning and not a measurement.
+
+**Revisit** when it can be timed on a quiet machine, on both renderers. First things to try: fewer light samples far away, and a
+coarse volume of the sun's light instead of a march at each step.

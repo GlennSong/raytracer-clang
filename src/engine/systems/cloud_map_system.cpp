@@ -116,9 +116,12 @@ void CloudMapSystem::update(FrameContext& ctx) {
     vc.driftZ = driftZ_;
     if (!book.loaded) return;   // (no clouds.lua: the noise places the clouds, as before)
 
-    // THE TYPES, and the deck's span: the lowest base to the highest top of the types the weather spreads over
+    // THE TYPES, and the deck's span: from the weather's base to the highest top of the types it spreads over
     const std::array<float, 4> w = cloudTypeWeights(vc.typeLo, vc.typeHi);
-    float lo = 1e9f, hi = -1e9f;
+    // (each as thick as the book has it, all standing on the weather's one base: with a base each, a deck was torn into
+    // steps and caves hundreds of metres deep wherever two types met)
+    const float base = cloudBaseFor(book, vc.typeLo);
+    float top = base;
     for (std::size_t k = 0; k < 4; ++k) {
         const CloudTypeSpec& t = book.types[k];
         VolumetricCloudParams::CloudType& ct = vc.types[k];
@@ -126,11 +129,11 @@ void CloudMapSystem::update(FrameContext& ctx) {
         ct.density = t.density;
         ct.erosion = t.erosion;
         ct.anvil = t.anvil;
-        ct.base = t.base;
-        ct.top = t.top;
-        if (w[k] > 0.0f) { lo = std::min(lo, t.base); hi = std::max(hi, t.top); }
+        ct.base = base;
+        ct.top = base + (t.top - t.base);
+        if (w[k] > 0.0f) top = std::max(top, ct.top);
     }
-    if (hi > lo) { vc.bottom = lo; vc.top = hi; }
+    if (top > base) { vc.bottom = base; vc.top = top; }
     vc.shapeScale = book.shapeScale;
     vc.shadow = book.shadow;
     cloudCirrusSweep(static_cast<uint32_t>(ctx.settings.getDouble("weather.seed", 7.0)), vc.cirrusSweepX, vc.cirrusSweepZ);

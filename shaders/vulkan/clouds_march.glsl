@@ -12,14 +12,13 @@ float clRemap(float x, float a, float b, float c, float d) {
     return c + (x - a) / max(b - a, 1e-5) * (d - c);
 }
 
-// The march's start-offset dither, STRATIFIED FOR THE 2x2 UPSAMPLE: the four
-// half-res texels feeding one full-res pixel get four DISTINCT offsets
-// spanning [0,1) (Bayer 2x2), which the bilateral upsample cancels almost
-// exactly. White noise clumps; IGN is tuned for a wider footprint.
-float clDither(vec2 pixel) {
-    ivec2 c = ivec2(pixel) & 1;
-    const vec4 kOrder = vec4(0.0, 0.5, 0.75, 0.25);
-    return kOrder[c.y * 2 + c.x] + 0.125;
+// A pixel's own number in [0, 1), a hash with no pattern in it
+float clHash(uvec2 pixel, uint salt) {
+    uint h = pixel.x * 2654435761u ^ pixel.y * 2246822519u ^ salt;
+    h = (h ^ (h >> 16)) * 0x7feb352du;
+    h = (h ^ (h >> 15)) * 0x846ca68bu;
+    h ^= h >> 16;
+    return float(h & 0xFFFFFFu) / 16777216.0;
 }
 
 float clLayerHeight(vec3 p) {
@@ -62,14 +61,13 @@ vec4 clTypeShape(float type, float hf) {
     return vec4(prof, Q.x, Q.y, Q.z);
 }
 
-// The height y within a map cell: 0 its base, 1 its own top (outside 0..1, no cloud). The slot is the cell's own (the
-// map's G), between two types only where the bilinear read crosses cells; its top shrinks with the cell (the map's B).
-float clCellHeight(float slot, float topFrac, float y) {
+// A map cell's base and top (m). The slot is the cell's own (the map's G), between two types only where the bilinear
+// read crosses cells; its top is its own here (the map's B: lower for a small cell, and toward any cell's rim).
+vec2 clCellSpan(float slot, float topFrac) {
     const float a = clamp(slot, 0.0, 1.0) * 3.0;
     const int i = min(int(a), 2);
     const vec2 H = mix(u.typeHeights[i].xy, u.typeHeights[i + 1].xy, a - float(i));
-    const float top = H.x + (H.y - H.x) * clamp(topFrac, 0.05, 1.0);
-    return (y - H.x) / max(1.0, top - H.x);
+    return vec2(H.x, H.x + (H.y - H.x) * topFrac);
 }
 
 vec2 clWeather(vec2 xz) {
@@ -93,86 +91,117 @@ float clLocalCoverage(float weather) {
     return clamp(u.params.x * (0.30 + 1.4 * weather) * gate, 0.0, 1.0);
 }
 
-// `detailFade` scales the high-frequency erosion (1 = full, 0 = shape only) —
-// steps longer than the detail texture's cells sample it below Nyquist and
-// turn cauliflower into confetti, so far samples keep shape, not noise.
-// `coarse` (0..1): past where the fine erosion fades (the far banks), how much of the coarse one takes its place
-float clDensity(vec3 p, float detailFade, float coarse) {
+// THE FINE EROSION at the point `q` of the shape noise's space: how much of a thin edge the detail noise eats, 0..1.
+// WISPS (ADR-0384; Glenn, 2026-11-08: "the clouds are very solid looking and lack any of the wispiness of real
+// clouds"). As Schneider's Nubis (2015/2017): the detail's lookup SWIRLED by a low-frequency warp (a coarse read of the
+// same volume standing in for his curl texture), most at the base, where cumulus tears into strands, least at the
+// billowing top; WISPY at the base and BILLOWY above (the fBm, inverted over the lowest tenth).
+// `fine` (0..1): how much of it the picture can hold here; past that the warp's own coarse read takes over, so far
+// banks keep a ragged outline without cells finer than a pixel.
+// Two sizes of lump, their contrast stretched (kRagged: the noise keeps near its middle, and eaten evenly an edge only
+// moves back, as smooth as it was).
+const vec2 kRagged = vec2(0.2, 0.8);
+const float kCrumbScale = 5.0;       // the smaller lumps' lookup, and their part
+const float kCrumbShare = 0.3;
+float clErosion(vec3 q, float hf, float fine) {
+    const vec3 dq = q + clWind() * (0.08 * u.params.z) + vec3(0.0, 0.002 * u.skyAmbient.w * u.params.z, 0.0);
+    const vec3 wv = textureLod(detailNoise, dq * 0.5 + vec3(0.31, 0.17, 0.53), 0.0).rgb;
+    float erode = (wv.r * 0.625 + wv.g * 0.25 + wv.b * 0.125) * (1.0 - fine) * 0.8;
+    if (fine > 0.0) {
+        const vec3 warp = (wv - 0.5) * 2.0 * (0.15 * u.frame.z) * (1.0 - 0.6 * hf);
+        const vec3 det = textureLod(detailNoise, (dq + warp) * 2.0, 0.0).rgb;
+        const float fbm = det.r * 0.625 + det.g * 0.25 + det.b * 0.125;
+        const vec3 small = textureLod(detailNoise, (dq + warp) * kCrumbScale, 0.0).rgb;
+        const float crumbs = small.r * 0.625 + small.g * 0.25 + small.b * 0.125 - 0.5;
+        const float lump = smoothstep(kRagged.x, kRagged.y, fbm + crumbs * kCrumbShare * fine);
+        erode += mix(lump, 1.0 - lump, clamp(hf * 10.0, 0.0, 1.0)) * fine;
+    }
+    return erode;
+}
+
+// The billows at `q`: perlin-worley, shaped by the finer Worleys beside it. 0 the hollows .. 1 the lumps' hearts
+float clBillows(vec3 q) {
+    const vec4 n = textureLod(baseNoise, q * 0.25, 0.0);   // (one level: the march's derivatives are undefined)
+    return clamp(clRemap(n.r, n.g * 0.625 + n.b * 0.25 + n.a * 0.125 - 1.0, 1.0, 0.0, 1.0), 0.0, 1.0);
+}
+
+// How deep the billows cut into a cell's body (the share of it they may take), and how fast it is whole past its face
+const float kBillowDepth = 0.95;
+const float kBodyRise = 3.0;
+// ...and how deep the finest erosion does
+const float kErodeBody = 2.0;
+// A cell this tall (m) starts to billow at a tower's scale as well, wholly by the second: lumps a few hundred metres
+// across on a cloud 8 km high read as gravel stuck to a wall
+const float kTowerFrom = 1500.0;
+const float kTowerFull = 3500.0;
+const float kTowerShare = 0.75;      // how much of a full tower's shape the great billows are
+const float kTowerScale = 0.28;      // the tower's billows against the small ones (their tile near 7 km)
+// How far a tower leans (m, either way), from this height to that, and the noise it leans by: far longer
+// than its billows (at 0.1 it shredded every tower's upper half into popcorn)
+const float kLean = 900.0;
+const float kLeanFrom = 1500.0;
+const float kLeanFull = 5000.0;
+const float kLeanScale = 0.02;
+// The footprint at which a cell would be its whole body (over 1: none is quite, so the billows shape its heart too)
+const float kSideShare = 1.25;
+
+// The cloud's extinction at p, per metre. `fine` 0..1: how much of the finest erosion to cut (clErosion); below 0 the
+// shape alone, which is all the light's own marches need.
+// `blur` 0..1: the cloud as a long step sees it, its billows smoothed out and its face a slope. A sample that stands for
+// a kilometre must not say all or nothing: the light behind it came in flat patches with hard edges.
+//
+// WITH THE MAP (ADR-0386) A CLOUD IS A BODY WITH ITS SURFACE CUT BACK BY NOISE (ADR-0796). The body: 0 at the
+// cell's outline, 1 in its heart, from the footprint sideways and the type's profile between its base and ITS OWN TOP
+// HERE -- the map's top is already domed toward the cell's rim (cloud_map.cpp). The billows then eat in from the
+// surface, each at its own depth in all three directions. Before, the noise was cut by a footprint that was the same at
+// every height: a tall cell stood as that outline pulled upward, a wall with upright streaks.
+float clDensity(vec3 p, float fine, float blur) {
     float hf = clLayerHeight(p);
     if (hf <= 0.0 || hf >= 1.0) return 0.0;
-    // the weather here, and its cloud type's shape at this height (ADR-0336) -- with the map, the cell's own
-    // (ADR-0386): its footprint IS the coverage, its type and its height its own
+    const vec3 q = (p + clWind()) * (u.params.z * max(u.shape.x, 1e-3));
     vec4 shape;
-    float cov;
+    float d;
     if (clMapOn()) {
-        const vec3 m = clMap(p.xz);
+        // (a tower LEANS AND BULGES as it rises: high up, the map is read a little to one side, by a slow noise. Read
+        // straight down, every nick in the footprint's rim ran the whole height of the cloud as a ridge)
+        vec2 lean = vec2(0.0);
+        const float high = smoothstep(kLeanFrom, kLeanFull, p.y);
+        if (high > 0.0) lean = (textureLod(baseNoise, q * kLeanScale, 0.0).gb - 0.5) * (2.0 * kLean * high);
+        const vec3 m = clMap(p.xz + lean);
         if (m.x <= 0.004) return 0.0;
-        hf = clCellHeight(m.y, m.z, p.y);
+        const vec2 H = clCellSpan(m.y, m.z);
+        hf = (p.y - H.x) / max(1.0, H.y - H.x);
         if (hf <= 0.0 || hf >= 1.0) return 0.0;
-        shape = clTypeShape(m.y, hf);   // (the same blend of the types' profiles, at the cell's own height)
-        cov = m.x;
+        shape = clTypeShape(m.y, hf);
+        const float body = shape.x * min(m.x / kSideShare, 1.0);
+        if (body <= 0.0) return 0.0;
+        const float small = 1.0 - kTowerShare * smoothstep(kTowerFrom, kTowerFull, H.y - H.x);   // (the small billows' part)
+        // (a tower's shadow needs its great billows only: the small ones at their middle)
+        float billow = blur >= 1.0 || (fine < 0.0 && small <= 1.0 - kTowerShare) ? 0.5 * small : clBillows(q) * small;
+        if (blur >= 1.0) billow = 0.5;
+        else if (small < 1.0) billow += clBillows(q * kTowerScale + vec3(0.37, 0.11, 0.73)) * (1.0 - small);
+        billow = mix(billow, 0.5, blur);
+        const float cut = (1.0 - billow) * kBillowDepth;
+        d = (body - cut) / (1.0 - cut);
     } else {
         const vec2 wx = clWeather(p.xz);
         shape = clTypeShape(wx.y, hf);
-        cov = clLocalCoverage(wx.x);
+        if (shape.x <= 0.0) return 0.0;
+        // (the anvil: its coverage grows near the top)
+        const float cov = pow(clLocalCoverage(wx.x), clRemap(clamp(hf, 0.7, 0.8), 0.7, 0.8, 1.0, mix(1.0, 0.5, shape.w)));
+        d = clamp((clBillows(q) - (1.0 - cov)) / max(1e-3, cov), 0.0, 1.0) * shape.x;
     }
-    float profile = shape.x;
-    if (profile <= 0.0) return 0.0;
-    vec3 wind = clWind();
-    vec3 q = (p + wind) * (u.params.z * max(u.shape.x, 1e-3));
-    // Base shape: R = perlin-worley, GBA = worley fBm at rising frequency.
-    vec4 nse = textureLod(baseNoise, q * 0.25, 0.0);   // (explicit: one level, and the march's derivatives are undefined)
-    float lowFbm = nse.g * 0.625 + nse.b * 0.25 + nse.a * 0.125;
-    float base = clamp(clRemap(nse.r, lowFbm - 1.0, 1.0, 0.0, 1.0), 0.0, 1.0);
-    // THE HEIGHT PROFILE BEFORE THE COVERAGE (Nubis, with the map: ADR-0386): the noise thinned toward the cell's base
-    // and top, then cut by the footprint -- only the footprint's heart survives up there, so a cell rounds into a
-    // dome. Applied after, the cut was the same at every height: each cell stood as a cylinder, flat-sided.
-    if (clMapOn()) {
-        base *= profile;
-        profile = 1.0;
-        // ...and the footprint NARROWED as the cell rises (a cumulus is widest at its base and domes over, not a
-        // footprint stood up as a wall: Glenn, 2026-11-08, "the clouds still look boxy"): the soft footprint cut back
-        // by its height, so the sides lean in and the top is the heart's alone
-        const float narrow = 0.8 * smoothstep(0.0, 1.0, hf);
-        cov = clamp((cov - narrow) / max(1e-3, 1.0 - narrow), 0.0, 1.0);
+    if (d <= 0.0) return 0.0;
+    const float rise = clMapOn() ? mix(kBodyRise, 1.0, blur) : 1.0;
+    // the erosion as a remap, so a thin edge is eaten whole and the heart stays solid
+    if (fine >= 0.0) {
+        const float e = clamp(clErosion(q, hf, fine) * u.detail.x * shape.z * (clMapOn() ? kErodeBody : 1.8), 0.0, 0.95);
+        d = (d - e * (1.0 - clamp(d, 0.0, 1.0))) / (1.0 - e * (1.0 - clamp(d, 0.0, 1.0)));
     }
-    // the ANVIL (Nubis): near the top a cumulonimbus's coverage grows, so the tower spreads into a shelf
-    cov = pow(cov, clRemap(clamp(hf, 0.7, 0.8), 0.7, 0.8, 1.0, mix(1.0, 0.5, shape.w)));
-    float d = clamp((base - (1.0 - cov)) / max(1e-3, cov), 0.0, 1.0);
-    // Edge erosion: subtract high-frequency worley scaled by (1 - d), so
-    // interiors stay solid and edges wisp away.
-    vec3 dq = q + wind * (0.08 * u.params.z) + vec3(0.0, 0.002 * u.skyAmbient.w * u.params.z, 0.0);
-    if (u.frame.z <= 0.0) {
-        vec3 det = textureLod(detailNoise, dq * 2.0, 0.0).rgb;
-        float detailFbm = det.r * 0.625 + det.g * 0.25 + det.b * 0.125;
-        d = clamp(d - detailFbm * u.detail.x * shape.z * detailFade * (1.0 - d), 0.0, 1.0);
-        return d * profile * shape.y * u.params.y;
-    }
-    // WISPS (ADR-0384; Glenn, 2026-11-08: "the clouds are very solid looking and lack any of the wispiness of real
-    // clouds"). Worley erosion alone cuts cauliflower, never a torn edge. As Schneider's Nubis (2015/2017):
-    // - the detail's lookup SWIRLED by a low-frequency warp (a ~90 m-celled read of the same volume standing in for
-    //   his curl texture), most at the base, where cumulus tears into strands, least at the billowing top;
-    // - the erosion WISPY at the base and BILLOWY above (the fBm, inverted over the lowest tenth);
-    // - and as a remap, so a thin edge is eaten whole, not only thinned (a smoothstep over the result as well, to make
-    //   the fringe translucent, only blurred the clouds: tried and dropped);
-    // - the far banks, past the fine detail, eroded by the warp's own coarse read, so they keep a ragged outline.
-    float erode = 0.0;
-    if (detailFade > 0.0 || coarse > 0.0) {
-        vec3 wv = textureLod(detailNoise, dq * 0.5 + vec3(0.31, 0.17, 0.53), 0.0).rgb;
-        if (detailFade > 0.0) {
-            vec3 warp = (wv - 0.5) * 2.0 * (0.15 * u.frame.z) * (1.0 - 0.6 * hf);
-            vec3 det = textureLod(detailNoise, (dq + warp) * 2.0, 0.0).rgb;
-            float fbm = det.r * 0.625 + det.g * 0.25 + det.b * 0.125;
-            fbm = mix(fbm, 1.0 - fbm, clamp(hf * 10.0, 0.0, 1.0));
-            erode += fbm * detailFade;
-        }
-        erode += (wv.r * 0.625 + wv.g * 0.25 + wv.b * 0.125) * coarse * 0.8;
-    }
-    float e = clamp(erode * u.detail.x * shape.z * 1.8, 0.0, 0.95);
-    d = clamp((d - e) / (1.0 - e), 0.0, 1.0);
-    return d * profile * shape.y * u.params.y;
+    // (the skin thins as a square: a rim you can see into, not a shell)
+    const float whole = clamp(d * rise, 0.0, 1.0);
+    return whole * mix(whole, 1.0, whole) * shape.y * u.params.y;
 }
-
 
 // Henyey-Greenstein, normalised so isotropic (g = 0) returns 1 — the result
 // multiplies a directional sun term that carries no compensating 4pi.
@@ -273,205 +302,166 @@ CloudSample clSample(vec4 overlay, float depth) {
     return s;
 }
 
+// THE LIGHT AT A POINT IN A CLOUD (ADR-0796).
+// How much cloud (optical depth) lies from p along `dir`: `count` samples, each step longer than the last, so the first
+// feel the lump the point is in and the last the tower beside it. `first` the first step's length, `grow` each next one's
+// against it. The shape alone: light spreads, so the finest edges cast no shadow worth its price.
+// (past this depth the diffuse light left is under a twentieth: no need to look further)
+const float kDark = 200.0;
+// A step this long (m) sees the cloud wholly smoothed
+const float kBlurOver = 800.0;
+float clDepthAlong(vec3 p, vec3 dir, float first, float grow, int count, float metre, float jitter) {
+    float depth = 0.0, at = 0.0, len = first;
+    for (int j = 0; j < count && depth < kDark; ++j) {
+        depth += clDensity(p + dir * (at + len * jitter), -1.0, min(len / (kBlurOver * metre), 1.0)) * len;
+        at += len;
+        len *= grow;
+    }
+    return depth;
+}
+// Light that has scattered many times over still comes through a cloud: of what enters a slab of optical depth t,
+// 1 / (1 + t * 3/4 (1 - g)) leaves its far side when nothing is absorbed (the two-stream result; a droplet's g is 0.85,
+// so 0.11). It falls slowly and never to nothing, which is what makes a cloud's shaded side grey and its base dark
+// without a black core.
+// (0.3, not the droplets' 0.11: by that a fair-weather cloud, lit through on every side, showed no shade at all)
+const float kDiffuse = 0.3;
+float clDiffuse(float depth) { return 1.0 / (1.0 + kDiffuse * depth); }
+
+// The sun's march: from this first step (m), each this much longer, so six reach some 1.6 km
+const float kSunStep = 18.0;
+const float kSunGrow = 2.3;
+// The sky's: straight up, two samples
+const float kSkyStep = 90.0;
+const float kSkyGrow = 5.0;
+const int kSkySamples = 2;
+// How bright the many-times-scattered sunlight is against the light straight from the sun
+const float kScatteredSun = 0.4;
+
+vec3 clLight(vec3 p, vec3 sunDir, float mu, float metre, float jitter) {
+    const vec3 sun = u.sunColor.rgb * u.sunColor.w;
+    const float toSun = clDepthAlong(p, sunDir, kSunStep * metre, kSunGrow, int(u.march.y), metre, jitter);
+    const float toSky = clDepthAlong(p, vec3(0.0, 1.0, 0.0), kSkyStep * metre, kSkyGrow, kSkySamples, metre, jitter);
+    vec3 light = sun * (exp(-toSun) * clPhase(mu, u.march.z) + kScatteredSun * clDiffuse(toSun));
+    // the sky above through what cloud is over the point, and the sunlit ground's light from below
+    light += u.skyAmbient.rgb * (0.35 + 0.65 * clDiffuse(toSky));
+    light += sun * (0.06 * (1.0 - clLayerHeight(p)) * max(0.0, sunDir.y));
+    // A LIGHTNING FLASH (ADR-0635): the cloud round the channel lit from inside, falling off with the distance
+    // (the light scattered many times over: no shadow march, the falloff is its whole shape)
+    if (u.flash.w > 0.0) {
+        const vec3 df = p - u.flash.xyz;
+        light += vec3(0.82, 0.86, 1.0) * (u.flash.w / (dot(df, df) + 40000.0));
+    }
+    return light;
+}
+
+// THE MARCH'S STEPS (m, and shares of the distance t from the camera, since a far step covers fewer pixels)
+const float kSearchLeast = 45.0;      // looking for a cloud
+const float kSearchMost = 220.0;
+const float kSearchShare = 0.012;
+const int   kFaceHalvings = 5;        // finding its face: the last search step halved this often
+const float kInsideLeast = 4.0;       // inside it
+const float kInsideShare = 0.0012;
+const float kInsideDepth = 0.5;      // ...no more optical depth than this a step
+const float kInsideGrow = 1.7;
+const int   kOutside = 2;             // this many empty steps together, and the ray is out of it
+const float kFineFrom = 4500.0;       // the finest erosion's cells near a pixel's size: it hands over from here
+const float kFineGone = 16000.0;      // ...to here
+
 // The march of one ray: `pixel` its place on the half-size target, `dir` its direction (unit), `openSky` nothing of the
 // scene is in the way, else tScene metres along it.
+//
+// SEARCH, FIND THE FACE, THEN SHORT STEPS INSIDE (ADR-0796; Glenn, 2026-12-28: "Find the edge of the cloud with a ray
+// and then take shorter steps inside of the cloud volume"). Light dies within some 7 m of a storm cloud and 20 m of a fair one,
+// so what a pixel shows is the cloud's face, and a march that lands anywhere in a 100 m step shows a different depth in
+// each pixel: grain, and shelves where the steps line up.
 CloudSample clMarch(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScene) {
-    vec3 sunDir = normalize(u.sunDirection.xyz);
+    const vec3 sunDir = normalize(u.sunDirection.xyz);
     // the cirrus behind everything the deck holds, over the open sky only (ADR-0384)
     const vec4 cirrus = openSky ? clCirrus(camPos, dir, sunDir) : vec4(0.0);
-    const CloudSample CIRRUS_ONLY = clSample(vec4(cirrus.rgb, 1.0 - cirrus.a), -1.0);
     const vec2 span = clLayerInterval(camPos, dir);
     const float t0 = span.x;
     const float t1 = min(span.y, openSky ? u.march.w : tScene);
-    if (t1 <= t0) return CIRRUS_ONLY;
+    if (t1 <= t0) return clSample(vec4(cirrus.rgb, 1.0 - cirrus.a), -1.0);
 
-    // EMPTY-RAY EARLY-OUT: probe the weather field along the slab span before
-    // paying for the march — a fair sky is mostly gaps by design.
-    // (three probes -- start, middle, end -- let a cloud smaller than half the span fall between them: the
-    // ray was cleared for some pixels and marched for their neighbours, and clouds came out cut along hard
-    // lines -- the "break in the rendering" Glenn saw. Eight probes, each jittered along its eighth)
-    {
-        float cov = 0.0;
-        for (int k = 0; k < 8 && cov < 0.02; ++k) {
-            float f = (float(k) + fract(clDither(pixel) + u.frame.x)) / 8.0;
-            const vec2 wq = clWeather((camPos + dir * mix(t0, t1, f)).xz);
-            cov = max(cov, clMapOn() ? wq.x : clLocalCoverage(wq.x));
-        }
-        if (cov < 0.02) return CIRRUS_ONLY;
-    }
-
-    int viewSteps = int(u.march.x);
-    int lightSteps = int(u.march.y);
-    // TWO STEP SIZES: the budget step is what the march affords across the
-    // traversal; the FINE step (tied to the layer's own thickness) is what
-    // resolves a cloud — grazing rays otherwise sample billows a handful of
-    // times and the dither turns every mid-distance deck into weave.
-    float budgetStep = (t1 - t0) / float(max(2, viewSteps));
-    float slabThick = max(1.0, u.layer.y - u.layer.x);
-    // (with the map the deck spans every type the weather has, up to the towers' 9 km: a twelfth of that is no step
-    // to resolve a cloud by, so the fine step stays a cloud's, ~40-120 m)
-    float dsNear = min(budgetStep, clMapOn() ? clamp(slabThick / 12.0, 40.0, 120.0) : slabThick / 12.0);
-    float ds = dsNear;
-    float mu = dot(dir, sunDir);
-    float phase = clPhase(mu, u.march.z);
-
-    // Per-pixel start jitter breaks the shells of constant t; a decorrelated
-    // offset for the sun march stops shadow slices locking to view slices.
-    // ...and that pattern's four phases SHIFTED per 2x2 block by a hash: four offsets alone left every cloud edge
-    // stepping between the same four shells -- iso-lines along the clouds' outlines (Glenn: "lines cut contours
-    // through them"). The block keeps its own four stratified (what the 2x2 upsample cancels).
-    uvec2 hb = uvec2(pixel) >> 1u;
-    uint hj = hb.x * 7919u + hb.y * 104729u + 1013u;
-    hj = (hj ^ (hj >> 16)) * 0x7feb352du; hj = (hj ^ (hj >> 15)) * 0x846ca68bu; hj ^= hj >> 16;
-    // ...and the whole pattern rolls by a golden-ratio step every frame (u.frame.x), so the history (clouds_resolve.frag)
-    // averages the start offsets away instead of the pattern standing fixed on the screen -- where, as the camera moved,
-    // it crawled across the clouds (#187: the sky's frame-to-frame noise p99 3.5 still, 13.5 moving 2 m a frame)
-    float jitter = fract(clDither(pixel) + 0.25 * (float(hj & 0xFFFFu) / 65536.0) + u.frame.x);
-    // ...but now the history averages the march's noise away (ADR-0328), a coherent start offset is the wrong trade: whole
-    // rows of pixels sampled the deck at the same distances and the far banks showed the sample shells as horizontal
-    // shelves and stair-steps (ADR-0332; Glenn: "the clouds look blocky"). Each pixel takes its own offset, re-rolled
-    // every frame. (u.detail.y: 1 the old coherent pattern, the A/B: RT_CLOUD_JITTER=coherent)
-    if (u.detail.y < 0.5) {
-        uvec2 hq = uvec2(pixel);
-        uint hk = hq.x * 2654435761u ^ hq.y * 2246822519u ^ 374761393u;
-        hk = (hk ^ (hk >> 16)) * 0x7feb352du; hk = (hk ^ (hk >> 15)) * 0x846ca68bu; hk ^= hk >> 16;
-        jitter = fract(float(hk & 0xFFFFFFu) / 16777216.0 + u.frame.x);
-    }
-    // (a hash, not IGN: IGN's structure runs ~15 px along x and barely changes along y, and with no
-    // temporal accumulation to average it the sun march printed soft VERTICAL COLUMNS over every
-    // distant mountain seen through thin cloud)
-    uvec2 hp = uvec2(pixel);
-    uint hh = hp.x * 1973u + hp.y * 9277u + 26699u;
-    hh = (hh ^ (hh >> 16)) * 0x7feb352du; hh = (hh ^ (hh >> 15)) * 0x846ca68bu; hh ^= hh >> 16;
-    float lightJitter = fract(float(hh & 0xFFFFFFu) / 16777216.0 + u.frame.x);
-    // High-frequency erosion budget: full detail while the step resolves the
-    // detail cells, faded out past Nyquist.
-    float detailCell = 1.0 / max(1e-6, 16.0 * u.params.z);
-    float detailFade = 1.0 - smoothstep(0.35 * detailCell, 1.1 * detailCell, ds);
+    const int steps = int(u.march.x);
+    // (the lengths above are a sky's, in metres; a planet's shell has its own scale, a cloudscape's deck being ~1500 m)
+    const float metre = clMapOn() ? 1.0 : max(1e-6, (u.layer.y - u.layer.x) / 1500.0);
+    const float mu = dot(dir, sunDir);
+    // every pixel starts its steps at its own offset, re-rolled each frame, and the history averages what is left of the
+    // steps away (ADR-0332, ADR-0328)
+    const uvec2 px = uvec2(pixel);
+    const float jitter = fract(clHash(px, 374761393u) + u.frame.x);
+    // (the light's samples only round the middle of their steps: the last are a kilometre long, and one that may land
+    // anywhere in it lights a pixel and leaves its neighbour dark)
+    const float lightJitter = 0.25 + 0.5 * fract(clHash(px, 26699u) + u.frame.x);
 
     float transmittance = 1.0;
     vec3 scattered = vec3(0.0);
     float depthSum = 0.0, depthW = 0.0;
-    vec3 sunLight = u.sunColor.rgb * u.sunColor.w;
-
-    // ZERO-RUN STRETCH: consecutive empty samples grow the stride so gaps
-    // between banks are crossed cheaply; any hit resets to the honest step.
-    float t = t0 + ds * jitter;
-    int dryRun = 0;
-    for (int i = 0; i < viewSteps && t < t1; i++) {
-        // The stretch is capped at 6 steps (was 12): long strides re-entered
-        // banks in plates and left horizontal shelves along mid-distance decks.
-        bool stretched = dryRun >= 3;
-        float stepLen = stretched
-            ? min(ds * (1.0 + float(dryRun)), max(budgetStep, ds * 6.0))
-            : ds;
-        // THE RAY ALWAYS REACHES ITS END: what is left of it over the steps left is the least a step may be -- a ray
-        // that ran out of budget was CUT, mid-deck, at a distance that depended on how many rewinds and dry runs came
-        // before it, so far clouds ended along hard lines tracing the nearer ones'. Out of budget, steps coarsen.
-        float leastStep = (t1 - t) / float(max(1, viewSteps - i));
-        stepLen = max(stepLen, leastStep);
-        // (each sample at the ray's jitter WITHIN ITS OWN STEP, not only the first: out where the steps are hundreds of
-        // metres a start offset of part of the fine step left every pixel sampling the far deck at the same distances --
-        // the notched rows (ADR-0332). Re-rolled every frame, the history averages the coarse steps to the right answer.)
-        vec3 p = camPos + dir * (t + max(0.0, stepLen - ds) * (u.detail.y < 0.5 ? jitter : 0.0));
-        // Detail falls away with distance — erosion finer than the pixel
-        // footprint can only alias; far banks keep their SHAPE.
-        float farFade = 1.0 - smoothstep(3500.0, 14000.0, t);
-        float density = clDensity(p, detailFade * farFade, 1.0 - farFade);
-        if (density <= 0.001) {
-            dryRun += 1;
-            t += stepLen;
-        } else if (stretched && i < viewSteps - 8) {
-            // ENTRY REFINEMENT: a stretched step found cloud, so the bank's
-            // face lies somewhere in the stride behind — rewind to the last
-            // known-empty sample and re-enter at the honest step. The budget
-            // guard stops this eating the step budget in a field of wisps.
-            dryRun = 0;
-            t = max(t0, t - stepLen);
-        } else {
-            dryRun = 0;
-            // Never integrate a stretched stride's worth — a search step
-            // treated as a uniform slab paints a plate through the bank.
-            // ...and inside cloud, no more than ~half an optical depth a step: at the fixed slab/12 step (58 m on a
-            // 700 m layer) one step through a fair-weather cloud was ~2.8 optical depths, so the first sample inside
-            // took 95% and the march painted each cloud's face onto the sample shells. (Never less than the budget
-            // still left allows: see leastStep.)
-            float integrateLen = max(clamp(0.5 / max(density, 1e-4), ds * 0.25, min(stepLen, ds)), leastStep);
-            t += integrateLen;
-            stepLen = integrateLen;
-            // Sun march over a FIXED SHORT SPAN (240 m), not the whole slab —
-            // marching the full slab put lightOD ~64 and exp(-64) == 0, so
-            // cloud interiors were lit purely by ambient and never read white.
-            float slab = max(1.0, u.layer.y - u.layer.x);
-            float lightSpan = min(slab, 240.0);
-            float lds = lightSpan / float(max(1, lightSteps));
-            float lightOD = 0.0;
-            if (u.detail.y < 0.5) {   // (RT_CLOUD_JITTER=coherent: the old straight line too, for the A/B)
-                // THE SUN'S CONE (Schneider 2015/2017): samples at growing distances, each pushed off the line inside a cone
-                // that widens toward the sun, reading the base shape only (no detail: the light needs the cloud's bulk);
-                // then one long sample for the deep shadow. Six samples on one straight line through the full-detail
-                // noise streaked every low-sun cloud along the light (the "layers")
-                float d0 = 0.0;
-                for (int j = 0; j < lightSteps; j++) {
-                    float f1 = float(j + 1) / float(lightSteps);
-                    float d1 = lightSpan * f1 * f1 * 1.6;             // growing steps: ~10 m first, ~120 m last
-                    float dm = mix(d0, d1, lightJitter);
-                    uint hc = hh ^ (uint(j) * 0x9E3779B9u) ^ uint(u.frame.x * 65536.0);
-                    hc = (hc ^ (hc >> 16)) * 0x7feb352du; hc = (hc ^ (hc >> 15)) * 0x846ca68bu; hc ^= hc >> 16;
-                    vec3 rnd = vec3(float(hc & 1023u), float((hc >> 10) & 1023u), float((hc >> 20) & 1023u)) / 511.5 - 1.0;
-                    vec3 lp = p + sunDir * dm + rnd * (0.35 * dm);   // the cone: widening with distance
-                    lightOD += clDensity(lp, 0.0, 0.0) * (d1 - d0);
-                    d0 = d1;
-                }
-                lightOD += clDensity(p + sunDir * (d0 * 3.0), 0.0, 0.0) * d0;   // the long sample: what lies far up-sun
-            } else
-            for (int j = 0; j < lightSteps; j++) {
-                vec3 lp = p + sunDir * (lds * (float(j) + lightJitter));
-                lightOD += clDensity(lp, detailFade * farFade * 0.5, 0.0) * lds;
+    float t = t0;
+    float clear = t0;       // the last place along the ray known to hold no cloud
+    bool inside = false;
+    vec3 light = vec3(0.0);
+    int lit = 0;            // the steps taken in this cloud
+    int empty = 0;          // ...and how many of the last found nothing
+    float len = 0.0, density = 0.0;
+    // (the search and the steps inside each have their own `steps`: a thin cloud in front must not leave the ones behind
+    // it to be looked for in strides that miss them)
+    int looked = 0;
+    for (int i = 0; i < 2 * steps && looked < steps && t < t1; ++i) {
+        // THE RAY ALWAYS REACHES ITS END: what is left of it over the steps left is the least a search step may be
+        const float least = (t1 - t) / float(steps - looked);
+        const float search = max(clamp(kSearchShare * t, kSearchLeast * metre, kSearchMost * metre), least);
+        const float fine = 1.0 - smoothstep(kFineFrom * metre, kFineGone * metre, t);
+        if (!inside) {
+            ++looked;
+            const float at = min(t + search * jitter, t1);
+            if (clDensity(camPos + dir * at, fine, 0.0) <= 0.0) {
+                clear = at;
+                t += search;
+                continue;
             }
-            // MULTIPLE SCATTERING (Wrenninge's octaves): single scattering with
-            // Beer's law says a cloud base under 240 m of cloud gets no sun at
-            // all (exp(-64) is 0) and undersides went near-black. Real cloud
-            // light bounces many times; the octave sum — each order with the
-            // extinction, the sun's contribution and the phase anisotropy
-            // halved — is the standard cheap stand-in, and it is what gives a
-            // base its grey instead of its shadow.
-            float beer = 0.0;
-            {
-                float a = 1.0, b = 1.0, c = 1.0;
-                for (int k = 0; k < 3; k++) {
-                    beer += a * exp(-lightOD * b) * clPhaseHG(mu, u.march.z * c);
-                    a *= 0.45; b *= 0.5; c *= 0.5;
-                }
-                beer /= max(1e-4, clPhaseHG(mu, u.march.z));   // `phase` multiplies below
+            // THE FACE lies between the last clear place and here
+            float a = max(clear, at - search), b = at;
+            for (int k = 0; k < kFaceHalvings; ++k) {
+                const float m = 0.5 * (a + b);
+                if (clDensity(camPos + dir * m, fine, 0.0) > 0.0) b = m;
+                else a = m;
             }
-            float powder = 1.0 - exp(-2.0 * density * stepLen);
-            // Ambient grades with height: bases sit in their own shadow, tops
-            // face the open sky — a gentler ramp than before (0.5 at the base
-            // read as a hole in the sky), plus a bounce from the lit ground.
-            float hf = clLayerHeight(p);
-            vec3 ambient = u.skyAmbient.rgb * (0.70 + 0.30 * hf) +
-                           sunLight * 0.06 * (1.0 - hf) * max(0.0, sunDir.y);
-            // ANALYTIC in-scatter for the step: source * (1 - exp(-sigma*ds)).
-            // The rectangle rule (source * density * ds) overshoots by the
-            // per-step optical depth and stacked into the horizon white wall.
-            vec3 lum = sunLight * beer * phase * powder + ambient;
-            // A LIGHTNING FLASH (ADR-0635): the cloud round the channel lit from inside, falling off with the distance
-            // (the light scattered many times over: no shadow march, the falloff is its whole shape)
-            if (u.flash.w > 0.0) {
-                const vec3 df = p - u.flash.xyz;
-                lum += vec3(0.82, 0.86, 1.0) * (u.flash.w / (dot(df, df) + 40000.0));
-            }
-            float stepT = exp(-density * stepLen);
-            scattered += transmittance * lum * (1.0 - stepT);
-            const float wgt = transmittance * (1.0 - stepT);
-            depthSum += length(p - camPos) * wgt;
-            depthW += wgt;
-            transmittance *= stepT;
-            // (the march stops here: the cloud past this point is as good as opaque. The 1% left let the sun's disc --
-            //  up to 2000x the sky's light, sky_physical.glsl -- glow through a storm deck as a bright spot: ADR-0650)
-            if (transmittance < 0.01) { transmittance = 0.0; break; }
+            t = b;
+            inside = true;
+            lit = 0;
+            empty = 0;
         }
+        // INSIDE: a step of a little optical depth by the density just met, sampled at the pixel's own offset within it
+        // (growing no faster than kInsideGrow a step: the face is thin and the heart behind it is not)
+        const float shortest = max(kInsideLeast * metre, kInsideShare * t);
+        len = lit == 0 ? shortest : clamp(kInsideDepth / max(density, 1e-6), shortest, min(len * kInsideGrow, 0.5 * search));
+        const vec3 p = camPos + dir * (t + len * jitter);
+        density = clDensity(p, fine, 0.0);
+        t += len;
+        empty = density > 0.0 ? 0 : empty + 1;
+        if (density <= 0.0) {
+            if (empty >= kOutside) {   // out the other side
+                clear = t - len * (1.0 - jitter);
+                inside = false;
+            }
+            ++lit;
+            continue;
+        }
+        // (the step's own light over it, whole: source x (1 - exp(-depth)))
+        const float through = exp(-density * len);
+        const float share = transmittance * (1.0 - through);
+        // (the light at every other step: it is the dearest thing here, and over two short steps it hardly changes)
+        if (lit % 2 == 0 || depthW <= 0.0) light = clLight(p, sunDir, mu, metre, lightJitter);
+        ++lit;
+        scattered += share * light;
+        depthSum += length(p - camPos) * share;
+        depthW += share;
+        transmittance *= through;
+        // (the march stops here: the cloud past this point is as good as opaque. The 1% left let the sun's disc --
+        //  up to 2000x the sky's light, sky_physical.glsl -- glow through a storm deck as a bright spot: ADR-0650)
+        if (transmittance < 0.01) { transmittance = 0.0; break; }
     }
 
     // Distant clouds sit behind kilometres of atmosphere: contrast washes

@@ -6,12 +6,14 @@
 --
 -- types: the four along the weather's type axis (0, 1/3, 2/3, 1; WeatherCycle typeLo..typeHi spreads a day's clouds
 -- over them), mild to severe. Each:
---   base, top    metres above the sea: where the type's clouds stand (a cell's own top shrinks with its size: `low`)
+--   base, top    metres above the sea: where the type's clouds stand (a cell's own top shrinks with its size: `low`).
+--                All of one weather's clouds share a base, its mildest type's (ADR-0796); top - base is how thick it is
 --   profile      the density by height, as fractions of base..top: rising from [1] to full at [2], full to [3], gone
---                by [4]
+--                by [4]. The billows cut deepest where it is thin (ADR-0796): a short rise [1]..[2] gives a flat base
+--                with square corners, a long fall [3]..[4] a top of deep lumps
 --   density      its extinction scale (x the level's density)
 --   erosion      how much the detail noise eats its edges
---   anvil        1: the top spreads into a shelf (cumulonimbus)
+--   anvil        1: the cover grows near the top (only where the noise places the clouds: a planet, no weather map)
 --   radius       { min, max } metres: a cell's footprint, half across
 --   aspect       how much longer than wide along its own heading (stratiform sheets stretch)
 --   low          the smallest cell's top as a fraction of the type's height (the biggest reaches `top`)
@@ -105,13 +107,13 @@ return {
   types = {
     { name = "stratus", base = 500, top = 1100, profile = { 0.00, 0.20, 0.55, 1.00 }, density = 0.70, erosion = 0.40,
       anvil = 0.0, radius = { 4000, 12000 }, aspect = 2.2, low = 0.7 },
-    { name = "stratocumulus", base = 900, top = 1700, profile = { 0.00, 0.15, 0.50, 0.95 }, density = 0.85,
+    { name = "stratocumulus", base = 900, top = 1700, profile = { 0.00, 0.25, 0.50, 0.95 }, density = 0.85,
       erosion = 0.70, anvil = 0.0, radius = { 800, 2000 }, aspect = 1.7, low = 0.6 },
     -- fair-weather cumulus: flat bases at ~1.2 km, the small ones shallow (humilis), the big ones a kilometre deep;
     -- full only low down, thinning over most of its height, so it domes (with the footprint narrowing as it rises)
-    { name = "cumulus", base = 1200, top = 2700, profile = { 0.00, 0.06, 0.30, 1.00 }, density = 1.00, erosion = 1.00,
+    { name = "cumulus", base = 1200, top = 2700, profile = { 0.00, 0.22, 0.30, 1.00 }, density = 1.00, erosion = 1.00,
       anvil = 0.0, radius = { 250, 1300 }, aspect = 1.25, low = 0.3 },
-    { name = "cumulonimbus", base = 900, top = 9000, profile = { 0.00, 0.04, 0.85, 1.00 }, density = 1.60,
-      erosion = 0.60, anvil = 1.0, radius = { 2500, 6000 }, aspect = 1.1, low = 0.6 },
+    { name = "cumulonimbus", base = 900, top = 9000, profile = { 0.00, 0.10, 0.30, 1.00 }, density = 1.60,
+      erosion = 0.45, anvil = 1.0, radius = { 2500, 6000 }, aspect = 1.1, low = 0.6 },
   },
 }

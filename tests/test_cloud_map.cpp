@@ -7,6 +7,7 @@
 #include "../src/engine/sky/cloud_map.h"
 #include "../src/engine/sky/lightning.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -97,6 +98,37 @@ TEST_CASE(cloud_map_overcast_closes_into_a_deck) {
     const CloudBook b = labBook();
     const float got = coverOf(b, 0.85f, 0.0f, 0.40f, 7);   // stratus to stratocumulus
     CHECK(got > 0.75f);
+}
+
+// NO CLOUD ENDS IN A CLIFF (ADR-0796; Glenn: "the cloud when they are really thick or really tall start to look weird and
+// blocky"): under a sky of every type at once, how thick the cloud stands changes from one texel to the next by a slope,
+// not by a whole tower. (Before, the widest footprint won outright: a low deck cut a 9 km tower off in one texel.)
+TEST_CASE(cloud_map_tops_slope_where_a_tower_meets_a_deck) {
+    const CloudBook b = labBook();
+    CloudMapInputs in;
+    in.coverage = 0.92f;
+    in.typeLo = 0.0f;
+    in.typeHi = 1.0f;
+    CloudMapImage m;
+    bakeCloudMap(b, in, m);
+    auto thick = [&](int i, int j) {   // metres, as the march reads it (clouds_march.glsl clCellSpan)
+        const uint8_t* p = &m.rgba[(static_cast<std::size_t>(j) * m.size + i) * 4];
+        const float a = p[1] / 255.0f * 3.0f;
+        const std::size_t k = std::min<std::size_t>(2, static_cast<std::size_t>(a));
+        const float h0 = b.types[k].top - b.types[k].base, h1 = b.types[k + 1].top - b.types[k + 1].base;
+        return (h0 + (h1 - h0) * (a - static_cast<float>(k))) * (p[2] / 255.0f);
+    };
+    const float cliff = 2000.0f;   // over one 78 m texel
+    int cliffs = 0;
+    float tallest = 0.0f;
+    for (int j = 0; j < m.size; ++j)
+        for (int i = 0; i + 1 < m.size; ++i) {
+            tallest = std::max(tallest, thick(i, j));
+            if (std::fabs(thick(i + 1, j) - thick(i, j)) > cliff) ++cliffs;
+        }
+    CHECK(tallest > 5000.0f);   // (there are towers to look at)
+    if (cliffs > m.size * m.size / 10000) std::printf("cloud map: %d cliffs\n", cliffs);
+    CHECK(cliffs <= m.size * m.size / 10000);
 }
 
 TEST_CASE(cloud_map_bakes_agree_where_they_meet) {
