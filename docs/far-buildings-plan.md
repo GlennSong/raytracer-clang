@@ -1,6 +1,6 @@
 # Distant buildings: a plan for review
 
-Status: **steps 1 and 2 done for `ci_town` (2026-12-28, ADR-0800); the rest waits for Glenn.** For issue [#217](https://github.com/GlennSong/raytracer-clang/issues/217). Glenn, 2026-12-28:
+Status: **the pictures are drawn in `ci_town` (2026-12-28, ADR-0800 and ADR-0801); the cards past 3 km and the crossfades are next.** For issue [#217](https://github.com/GlennSong/raytracer-clang/issues/217). Glenn, 2026-12-28:
 imposters for individual buildings and blocks, "so we can draw distant cities better", with "normal maps and reflection
 maps etc so that they maintain a level of visual fidelity".
 
@@ -24,7 +24,7 @@ Past 950 m each building is **a simple 3D shape wearing pictures of itself**:
 
 - **The shape** has the building's own steps, setbacks, roof and crown, in tens of triangles, not thousands. It is real 3D, so
   it is right from every side, from a hill or from the air, and it casts a right shadow.
-- **The pictures** are taken once, when the city is baked, square on to each wall and roof of the shape.
+- **The pictures** are taken once, when the city loads, square on to each wall and roof of the shape.
 
 Trees use flat cards with pictures from 24 directions (ADR-0193), since a crown has no walls. A building has large flat
 walls, and a card would slide and blur along a straight edge as the camera moves. So: the tree's method for taking and
@@ -90,18 +90,20 @@ Each can be seen and judged by itself.
 2. **The shape.** An outline from the same floor plans and heights the building grows from, so the two cannot disagree.
    Shown with today's plain colours; this alone fixes the skyline's outline.
    *Done: 7,939 triangles for `ci_town`, where the boxes had 1,990.*
-3. **The pictures**, taken from the *flat* building (what is drawn just nearer, so the change matches), kept with the bake.
+3. **The pictures**, taken from the *flat* building (what is drawn just nearer, so the change matches).
+   *Done for `ci_town`: made at load in about half a second, so they are not kept with the bake. 76 MB.*
 4. **Drawing**: Metal and Vulkan read the pictures; the crossfade; the windows at night. Then the cards past 3 km.
+   *Pictures and night windows done, unseen on Vulkan. The crossfade and the cards are not.*
 5. **Compare** at 750 m, 1.5 km and 3 km, by day, sunset and night, with the frame time and memory of before and after.
 
 ## Risks
 
-- **The bake grows** in time and size, and this Mac's disk is small. `ci_town` first; no island is baked here.
-- **Every city has to be baked again once** (a new lots tag), which needs Glenn's word.
+- **Memory** on an island: its pictures have to come and go by distance first, so only `ci_town` has them.
+- **Every city has to be baked again once** (a new lots tag; Glenn agreed on 2026-12-28). `ci_town` has been.
 - **Small roof things** (tanks, masts, signs) are in neither the shape nor square-on pictures. Tall masts and spires go into
   the shape; the rest is lost past 950 m.
 - **Vulkan** cannot be checked away from the Linux machine.
 
-## For Glenn to decide
+## Decided
 
-May the lots tag be raised, so every city is baked again? Steps 1 and 2 do not need it.
+Glenn, 2026-12-28: raise the lots tag, rebuild `ci_town` and try it.

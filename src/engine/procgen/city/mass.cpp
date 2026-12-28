@@ -29,8 +29,8 @@ void loftSlices(RenderMesh& out, const std::vector<Poly2>& outlines, const std::
         for (std::size_t i = 0; i < m; ++i) {
             const Vec2 &a = lo[i], &b = lo[(i + 1) % m], &c = hi[(i + 1) % m], &d = hi[i];
             const Vec3 A(a.x, y0, a.y), B(b.x, y0, b.y), C(c.x, y1, c.y), D(d.x, y1, d.y);
-            Vec3 nrm = cross(B - A, D - A);
-            if (nrm.lengthSquared() < 1e-12) nrm = cross(C - A, D - A);
+            Vec3 nrm = cross(D - A, B - A);   // out of a counter-clockwise outline (x, z)
+            if (nrm.lengthSquared() < 1e-12) nrm = cross(D - A, C - A);
             if (nrm.lengthSquared() < 1e-12) continue;
             nrm = normalize(nrm);
             MeshBuilder::emitQuad(out, A, B, C, D, nrm, colour);

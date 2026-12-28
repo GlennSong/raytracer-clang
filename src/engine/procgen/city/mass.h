@@ -43,7 +43,8 @@ struct Mass {
 std::vector<StoreyPlan> sliceStoreys(const Mass& mass, const BuildingParams& params);
 
 // The loft of a run of outlines at heights: side quads between consecutive outlines with the same corner count
-// (ruled faces), a prism's walls where the outline holds; the last outline's cap when `cap`.
+// (ruled faces), a prism's walls where the outline holds, facing out of a counter-clockwise outline; the last outline's
+// cap when `cap`.
 void loftSlices(RenderMesh& out, const std::vector<Poly2>& outlines, const std::vector<Real>& heights, const Vec3& colour, bool cap);
 
 }  // namespace engine

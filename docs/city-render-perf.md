@@ -76,7 +76,7 @@ Three tiers instead of two, so the detail radius can drop:
 |---|---|---|
 | LOD0 full grammar | 0–`detailDistance` (300 m) | today's facades |
 | **LOD1 flat facade** | `detailDistance`–`facadeDistance` (900 m) | one wall quad per facade rect, openings as flat glass/door panes 2 cm proud of the wall, curtain walls as spandrel+vision banding only. No reveals, frames, muntins, sills, trim, balconies, porches, cornices, quoins. Silhouette elements — roofs, spires, domes, parapets, setbacks — are kept |
-| LOD2 outline | `facadeDistance`+ | each building's own outline in plain colours, `appendLotShape` (ADR-0800); `appendLotMassBox` only for a lot with no grown building |
+| LOD2 outline | `facadeDistance`+ | each building's own outline, `appendLotShape` (ADR-0800), wearing pictures of the flat building where the level has `farPictures` (ADR-0801); `appendLotMassBox` only for a lot with no grown building |
 
 The mechanism is `FacadeDetail::{Full,Flat}` threaded through the grammar
 (`shape_grammar.h`). Both emitters consume the SAME `facadeLayout` — the

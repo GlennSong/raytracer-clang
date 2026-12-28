@@ -6,6 +6,7 @@
 #include "test_framework.h"
 #include "../src/engine/procgen/city/city_lots.h"
 #include "../src/engine/procgen/city/shape_grammar.h"
+#include "../src/engine/procgen/city/far_pictures.h"
 #include "../src/engine/procgen/city/architect.h"   // the every-recipe census
 #include "../src/engine/mesh_audit.h"                // facade cracks
 
@@ -272,6 +273,16 @@ TEST_CASE(shape_detail_keeps_the_silhouette_every_recipe) {
                             tris(flat), hi.y, fhi.y, lo.x, hi.x, flo.x, fhi.x);
             CHECK(t > 0);
             CHECK(close);
+            // its walls face OUT: what they enclose, by the way they face, comes to a volume and not to its negative
+            double enclosed = 0;
+            for (const RenderMesh& p : far.parts)
+                for (std::size_t k = 0; k + 2 < p.indices.size(); k += 3) {
+                    const Vertex &a = p.vertices[p.indices[k]], &b = p.vertices[p.indices[k + 1]], &c = p.vertices[p.indices[k + 2]];
+                    const Vec3 n = cross(b.position - a.position, c.position - a.position);
+                    if (std::fabs(a.normal.y) < 0.3) enclosed += 0.5 * n.length() * (a.position.x * a.normal.x + a.position.z * a.normal.z);
+                }
+            if (enclosed <= 0) std::printf("    [shape] %s seed %u faces inward (%.0f)\n", architectRecipeName(i), seed, enclosed);
+            CHECK(enclosed > 0);
             sum += t; ++count;
             if (std::getenv("RT_SHAPE_LIST") && t > 150) {
                 std::printf("    [shape] %5zu %s:", t, architectRecipeName(i));
@@ -282,6 +293,80 @@ TEST_CASE(shape_detail_keeps_the_silhouette_every_recipe) {
         }
     std::printf("    [shape] %zu buildings, %.0f triangles each, most %zu (%s)\n", count, static_cast<double>(sum) / count, most, mostName.c_str());
     CHECK(sum / count < 150);
+}
+
+// THE FAR CITY'S PICTURES (ADR-0801): windows and walls where the flat building has them, the light they give back kept, and
+// at night the same panes lit
+TEST_CASE(far_pictures_show_the_flat_building) {
+    BuildingParams p = midriseParams();
+    p.floors = 9;
+    LotBuilding lot;
+    BuildingUnit u;
+    u.plan = {{0, 0}, {30, 0}, {30, 20}, {0, 20}};
+    u.params = p;
+    u.baseY = 2.0;
+    lot.units.push_back(u);
+    RoomLights rooms;
+    rooms.fill(Vec3(0.5, 0.5, 0.5));
+    const std::vector<FarPictures> got = takeFarPictures({{FarLot{&lot, 1.0}}}, 0.5, rooms);
+    CHECK(got.size() == 1 && !got[0].empty());
+    const FarPictures& f = got[0];
+    const std::size_t n = static_cast<std::size_t>(f.width) * f.height;
+    CHECK(f.colour.size() == n * 4 && f.finish.size() == n * 4 && f.glow.size() == n * 4);
+    double low = 1e9;
+    for (const Vertex& v : f.mesh.vertices) {
+        CHECK(v.u >= 0 && v.u <= 1 && v.v >= 0 && v.v <= 1);
+        low = std::min(low, static_cast<double>(v.position.y));
+    }
+    CHECK(std::fabs(low - 1.0) < 1e-6);   // its walls reach the ground they were given
+    // the flat building's own walls, by area: how much is glass, and how much of the glass is lit
+    const BuildingMesh flat = growPlanBuilding(u.plan, u.params, u.baseY, FacadeDetail::Flat);
+    const auto upright = [&](PartId id) {
+        double area = 0;
+        if (const RenderMesh* m = part(flat, id))
+            for (std::size_t i = 0; i + 2 < m->indices.size(); i += 3) {
+                const Vertex &a = m->vertices[m->indices[i]], &b = m->vertices[m->indices[i + 1]], &c = m->vertices[m->indices[i + 2]];
+                if (std::fabs(a.normal.y) < 0.3) area += 0.5 * cross(b.position - a.position, c.position - a.position).length();
+            }
+        return area;
+    };
+    const double lit = upright(PartId::GlassLit), glass = upright(PartId::Glass) + lit;
+    double metal = 0, glowing = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (f.glow[i * 4 + 3] == 0) continue;   // (between the pictures)
+        metal += f.finish[i * 4 + 2] > 25 ? 1 : 0;
+        glowing += f.glow[i * 4] > 0 ? 1 : 0;
+    }
+    std::printf("    [far] %d x %d, %zu charts; texels with glass %.0f (its area in texels %.0f), aglow %.0f (%.0f)\n", f.width, f.height, f.charts,
+                metal, glass * 4, glowing, lit * 4);
+    CHECK(glass > 0 && metal > glass * 4 * 0.8);          // every pane is there (a texel it only touches counts, so more is no fault)
+    CHECK(lit > 0 && std::fabs(glowing / (lit * 4) - 1.0) < 0.25);   // and as much of it lit, no more (each picture's repeated edge counts here)
+    CHECK(glowing < metal);
+}
+
+// A TOWER'S MAST stands at every distance or at none: a roof the stairs reach keeps its deck open and carries the mast on
+// the stair head, and the flat building and the far shape say the same
+TEST_CASE(a_mast_stands_in_every_detail) {
+    const Poly2 plan{{-17, -15}, {17, -15}, {17, 15}, {-17, 15}};
+    BuildingParams p = midriseParams();
+    p.floors = 40;
+    p.curtainWall = true;
+    p.top = 8;
+    for (const bool open : {false, true}) {
+        p.openDoorway = open;
+        double top[3];
+        const FacadeDetail level[3] = {FacadeDetail::Full, FacadeDetail::Flat, FacadeDetail::Shape};
+        for (int k = 0; k < 3; ++k) {
+            top[k] = -1e9;
+            for (const RenderMesh& m : growPlanBuilding(plan, p, 0.0, level[k]).parts)
+                if (m.materialIndex == static_cast<int>(PartId::Detail))
+                    for (const Vertex& v : m.vertices) top[k] = std::max(top[k], static_cast<double>(v.position.y));
+        }
+        const double roof = p.groundHeight + p.floors * p.floorHeight;
+        std::printf("    [mast] doorway %d: %.1f / %.1f / %.1f over a roof at %.1f\n", open ? 1 : 0, top[0], top[1], top[2], roof);
+        CHECK(top[0] > roof + 20);
+        CHECK(std::fabs(top[0] - top[1]) < 0.01 && std::fabs(top[0] - top[2]) < 0.01);
+    }
 }
 
 TEST_CASE(building_facades_have_no_cracks_every_recipe) {

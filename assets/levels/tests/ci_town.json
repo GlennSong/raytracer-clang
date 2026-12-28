@@ -15,6 +15,7 @@
     "dormancy": true,
     "downtownRadius": 200.0,
     "facadeDistance": 950,
+    "farPictures": 0.5,
     "hailChance": 0.25,
     "hailMinMetres": 350.0,
     "hubRadius": 160,

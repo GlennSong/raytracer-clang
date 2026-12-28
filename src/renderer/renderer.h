@@ -1011,6 +1011,13 @@ public:
     // read the same .rg from RGBA)
     virtual TextureHandle uploadTexture(int width, int height, int channels,
                                         const uint8_t* data) = 0;
+    // An RGBA8 texture WITHOUT SMALLER COPIES: far off, a pixel reads one texel of it, and the frame's anti-aliasing
+    // averages what it is shown, as it does with geometry. For light brighter than the screen's white (the far city's
+    // windows, ADR-0801), where a copy averaged beforehand spreads one window's white over the whole pixel. A backend
+    // that cannot keeps its ordinary upload.
+    virtual TextureHandle uploadTextureSharp(int width, int height, const uint8_t* rgba) {
+        return uploadTexture(width, height, 4, rgba);
+    }
     // Float (HDR) texture upload — e.g. equirectangular environment maps decoded
     // from Radiance .hdr. `data` is linear RGB(A), `channels` 3 or 4. Stored as a
     // half-float texture. Default no-op so non-HDR-capable backends stay valid.

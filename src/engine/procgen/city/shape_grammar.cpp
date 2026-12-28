@@ -796,16 +796,49 @@ void emitCurtainWallRect(BuildingMesh& out, const Face& fr,
                  litBay ? litPaneColour(glassCol, bayAnchor, true) : glassCol);
         roomUV(vision, pv0, fr);
     }
-    // FLAT (LOD1): the spandrel band + vision pane carry the curtain-wall read
-    // at distance; the solid mullion lattice is the expensive half — skip it.
-    if (detail == FacadeDetail::Flat) {
-        appendGlassParts(out, glass, glassLit, clearPanes);
-        return;
-    }
-
     const Real proud = 0.06;                     // grid stands proud of the wall
     Vec3 outv = fr.n * proud;
     const Real mw = 0.09;
+    // FINS: a deep vertical blade every `fins` bays (111 W 57th's ribs, a modern glass tower's shading fins),
+    // standing well proud of the grid -- they catch the light and break a glass face into strips.
+    if (cs.fins > 0) {
+        const Real finOut = 0.42, finW = 0.12;
+        const Vec3 fo = fr.n * finOut;
+        for (int b = 0; b <= bays; b += cs.fins) {
+            const Real x = std::min(std::max(b * W / bays, finW * 0.5), W - finW * 0.5);
+            const Real a0 = x - finW * 0.5, a1 = x + finW * 0.5;
+            MeshBuilder::emitQuad(mull, fr.at(a0, 0) + fo, fr.at(a1, 0) + fo, fr.at(a1, fh) + fo, fr.at(a0, fh) + fo, fr.n, mullCol);
+            MeshBuilder::emitQuad(mull, fr.at(a0, 0) + outv, fr.at(a0, 0) + fo, fr.at(a0, fh) + fo, fr.at(a0, fh) + outv, fr.h * -1, mullCol);
+            MeshBuilder::emitQuad(mull, fr.at(a1, 0) + outv, fr.at(a1, 0) + fo, fr.at(a1, fh) + fo, fr.at(a1, fh) + outv, fr.h, mullCol);
+        }
+    }
+    const int cells = cs.diagrid > 0 ? std::max(1, static_cast<int>(std::lround(static_cast<Real>(bays) / cs.diagrid))) : 0;
+    // FLAT (LOD1): the grid's bars are under a pixel wide and most of the triangles. The storey's two transoms are gathered
+    // into one band along the spandrel line, which keeps the face's tone (measured beside the full face, 2026-12-28: the
+    // uprights gathered in as well came out twice too bright); a diagrid, wide enough to read, keeps its members, flat.
+    if (detail == FacadeDetail::Flat) {
+        // a bar's depth shows at its side: by the mean of tan(angle) over a face seen up to 60 degrees off square
+        constexpr Real kSideSeen = 0.66;
+        const Vec3 on = fr.n * 0.02;
+        const Real band = std::min(2 * mw, fh * 0.5);
+        if (cells > 0) {
+            const Real half = (mw * 1.8 + (proud + glassIn) * kSideSeen) * 0.5;
+            const auto member = [&](Real x0, Real x1) {
+                const Real run = std::hypot(x1 - x0, fh), dx = half * run / fh;   // (its width, along the storey line)
+                const auto in = [&](Real x) { return std::clamp(x, Real(0), W); };
+                MeshBuilder::emitQuad(mull, fr.at(in(x0 - dx), 0) + on, fr.at(in(x0 + dx), 0) + on, fr.at(in(x1 + dx), fh) + on, fr.at(in(x1 - dx), fh) + on, fr.n, mullCol);
+            };
+            for (int k = 0; k < cells; ++k) {
+                member(W * k / cells, W * (k + 1) / cells);
+                member(W * (k + 1) / cells, W * k / cells);
+            }
+        }
+        const Real y0 = std::clamp(spandrelH - band * 0.5, Real(0), fh - band);
+        MeshBuilder::emitQuad(mull, fr.at(0, y0) + on, fr.at(W, y0) + on, fr.at(W, y0 + band) + on, fr.at(0, y0 + band) + on, fr.n, mullCol);
+        appendGlassParts(out, glass, glassLit, clearPanes);
+        appendToPart(out, PartId::Detail, mull);
+        return;
+    }
     // A solid BAR on the facade: front face + both side returns down to the
     // glass plane (vertical bars get left/right cheeks, horizontal get top/
     // bottom), so the lattice has real depth from any angle.
@@ -827,7 +860,6 @@ void emitCurtainWallRect(BuildingMesh& out, const Face& fr,
     if (cs.diagrid > 0) {
         // THE DIAGRID: diagonal members crossing every `diagrid` bays, the face's full height, in place of the
         // verticals -- each a bar along its own line standing proud of the glass, with its two returns
-        const int cells = std::max(1, static_cast<int>(std::lround(static_cast<Real>(bays) / cs.diagrid)));
         const Real dw = mw * 1.8;
         auto diag = [&](Real x0, Real y0, Real x1, Real y1) {
             const Vec3 a = fr.at(x0, y0), b = fr.at(x1, y1);
@@ -854,19 +886,6 @@ void emitCurtainWallRect(BuildingMesh& out, const Face& fr,
     for (Real ty : {spandrelH, fh - 0.04}) {     // transoms (spandrel line + head)
         Real t0 = std::max(Real(0), ty - mw * 0.5), t1 = std::min(fh, ty + mw * 0.5);
         bar(0, t0, W, t1, false);
-    }
-    // FINS: a deep vertical blade every `fins` bays (111 W 57th's ribs, a modern glass tower's shading fins),
-    // standing well proud of the grid -- they catch the light and break a glass face into strips.
-    if (cs.fins > 0) {
-        const Real finOut = 0.42, finW = 0.12;
-        const Vec3 fo = fr.n * finOut;
-        for (int b = 0; b <= bays; b += cs.fins) {
-            const Real x = std::min(std::max(b * W / bays, finW * 0.5), W - finW * 0.5);
-            const Real a0 = x - finW * 0.5, a1 = x + finW * 0.5;
-            MeshBuilder::emitQuad(mull, fr.at(a0, 0) + fo, fr.at(a1, 0) + fo, fr.at(a1, fh) + fo, fr.at(a0, fh) + fo, fr.n, mullCol);
-            MeshBuilder::emitQuad(mull, fr.at(a0, 0) + outv, fr.at(a0, 0) + fo, fr.at(a0, fh) + fo, fr.at(a0, fh) + outv, fr.h * -1, mullCol);
-            MeshBuilder::emitQuad(mull, fr.at(a1, 0) + outv, fr.at(a1, 0) + fo, fr.at(a1, fh) + fo, fr.at(a1, fh) + outv, fr.h, mullCol);
-        }
     }
     appendGlassParts(out, glass, glassLit, clearPanes);
     appendToPart(out, PartId::Detail, mull);     // mullions read as metal detail
@@ -2966,7 +2985,7 @@ static void emitParkingDeckRect(BuildingMesh& out, const Face& fr,
 // rect-ish top. A top that cannot stand on this plan returns 0 and the caller keeps the penthouse. Returns the rise
 // above roofY. `bodyH` is the building's height to the roof (the masts scale with it).
 static Real emitTowerTop(BuildingMesh& out, const Poly2& topIn, Real roofY, Real bodyH, const BuildingParams& p,
-                         const Vec3& /*wallColor*/, bool full, bool rectish) {
+                         const Vec3& /*wallColor*/, bool full, bool rectish, const Vec2* mastAt) {
     if (topIn.size() < 3 || p.top < 2 || p.top > 8) return 0;   // (9: a bare deck)
     Poly2 top = topIn;
     ensureCCW(top);
@@ -3032,6 +3051,8 @@ static Real emitTowerTop(BuildingMesh& out, const Poly2& topIn, Real roofY, Real
         beacon(Vec3(at.x, y, at.y));
         return y - y0;
     };
+    const Real mastHeight = std::clamp(bodyH * 0.25, Real(25), Real(120));   // the MAST top's
+    const Vec3 mastCol(0.78, 0.79, 0.80);
     // The glass screen around a plan, `H` tall: glass outside, a dark back inside, a mullion every bay, a cap.
     auto screen = [&](const Poly2& pl, Real y0, Real H) {
         record(RoofItem::Kind::Screen, pl, y0, H);
@@ -3059,6 +3080,10 @@ static Real emitTowerTop(BuildingMesh& out, const Poly2& topIn, Real roofY, Real
             const Real H = std::clamp(fh * 1.6, Real(5.0), Real(9.0));
             screen(top, roofY, H);
             rise = H;
+            if (mastAt != nullptr) {   // the mast of a roof the stairs reach: on the stair head's lid, the deck open round it
+                const Real foot = kBulkheadH + 0.15;
+                rise = std::max(rise, foot + mast(*mastAt, roofY + foot, mastHeight, 2.2, mastCol));
+            }
             break;
         }
         case 3: {   // SLOPED
@@ -3172,8 +3197,7 @@ static Real emitTowerTop(BuildingMesh& out, const Poly2& topIn, Real roofY, Real
             if (!convex) return 0;
             const Poly2 plinth = offsetPlan(top, shortW * 0.3);
             if (plinth.size() >= 3) screen(plinth, roofY, fh);
-            const Real Hm = std::clamp(bodyH * 0.25, Real(25), Real(120));
-            rise = fh + mast(c2, roofY + fh, Hm, 2.2, Vec3(0.78, 0.79, 0.80));
+            rise = fh + mast(c2, roofY + fh, mastHeight, 2.2, mastCol);
             break;
         }
         default: return 0;
@@ -7868,10 +7892,15 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
             // faceted, lantern) or rings it shut (the mast's plinth) gives way to the screen, which leaves the
             // deck open behind its glass -- a bulkhead under a glass slope was no exit.
             BuildingParams topParams = params;
-            if (roofExit && (params.top == 3 || params.top == 4 || params.top == 5 || params.top == 8)) topParams.top = 2;
+            // Every detail level says so, or a mast stands on the far tower that the near one has not.
+            const CorePlan tcore = full || !params.openDoorway || !wantsCore(params) || !coreReachesRoof(params) ? ecore : coreFor(plan, params, entranceEdge);
+            const std::vector<Poly2> heads = tcore.valid && coreReachesRoof(params) ? coreBulkheads(tcore, 0) : std::vector<Poly2>{};
+            const bool mastOnHead = params.top == 8 && !heads.empty();
+            const Vec2 mastAt = mastOnHead ? centroid(heads.front()) : Vec2(0, 0);
+            if (tcore.valid && coreReachesRoof(params) && (params.top == 3 || params.top == 4 || params.top == 5 || params.top == 8)) topParams.top = 2;
             const Cap::Kind capKind = capKindOf(params.top);
             const Real topRise = capKind != Cap::Kind::Parapet ? emitGlassCap(out, cur, y + 0.05, params, capKind)
-                                                               : emitTowerTop(out, cur, y + 0.05, y - baseY, topParams, wallColor, full, rectish);
+                                                               : emitTowerTop(out, cur, y + 0.05, y - baseY, topParams, wallColor, full, rectish, mastOnHead ? &mastAt : nullptr);
             roofRise = std::max(roofRise, topRise);
             // Flat (LOD1) keeps spire/dome/steeple — they are the skyline —
             // but skips the penthouse + roof-furniture pack.

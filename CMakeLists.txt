@@ -227,6 +227,7 @@ add_library(engine_core STATIC
     src/engine/procgen/city/facade_kit.cpp
     src/engine/procgen/city/building_collider.cpp
     src/engine/procgen/city/city_lots.cpp
+    src/engine/procgen/city/far_pictures.cpp
     src/engine/procgen/city/structure_set.cpp
     src/engine/procgen/city/block_grade.cpp
     src/engine/asset_root.cpp

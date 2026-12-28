@@ -34457,3 +34457,36 @@ building's height and width and the mean to under 150 triangles: `shape_detail_k
 
 **Not done.** No windows by day, no shine in the glass, and at night still one shared window grid, so lit windows change at 950 m.
 The pictures (steps 3 and 4) are for that.
+
+---
+
+## ADR-0801 — The far city wears pictures of the flat building
+
+**Context.** ADR-0800 gave the far city its outlines in plain colours. Glenn: the buildings are to "look the same at all distances
+using imposters, low lod buildings and the full building". This is steps 3 and 4 of `docs/far-buildings-plan.md`, up to the cards.
+
+**Decision.**
+
+- *Pictures square on to each wall and roof of the outline*, taken of the flat building (`takeFarPictures`,
+  `procgen/city/far_pictures.h`): colour, finish (occlusion, roughness, metal) and glow. They sit in the ordinary material's
+  map slots, so the far building is lit by the same shader as the near one.
+- *Made at load, not baked*: about half a second for `ci_town` on this Mac. `farPictures` in a level's `citysim` is metres a
+  texel (0.5 in `ci_town`); without it a level keeps the plain outlines.
+- *Averaged by the light given back.* Half pale wall and half dark glass is averaged as light, then turned back into a material.
+  Averaging the materials themselves made the blocks about a quarter too dark.
+- *The glow picture has no smaller copies* (`Renderer::uploadTextureSharp`, Metal and Vulkan). A lit window is far over the screen's
+  white, so a copy averaged beforehand is white all over: at 2.9 km and a fixed exposure the far towers were three times as
+  bright as the flat ones. With one texel read a pixel, the frame's anti-aliasing averages what is shown, as it does for real
+  windows. For the same reason a texel is lit only when more than half of it is.
+- *The same rooms are lit*, by the shader's own hashes of where a pane stands (`roomGlow`). A change to one must change the other.
+- *The three buildings agree*: a mast stands in all of them or in none, and the flat curtain wall keeps its fins, its
+  diagonal members and one band a storey. This changes what is baked, so the lots tag went up and **every city bakes again once**.
+- *The outline's walls faced inward* (`loftSlices`, ADR-0800). Fixed there, with a test.
+
+**Cost.** `ci_town`: 7,915 triangles, 2,580 pictures in 16 squares, 76 MB with the smaller copies.
+
+`RT_FAR_PICTURES=0` brings the plain outlines back. `RT_BUILDING_TIERS=first,second` (metres) moves the two changes of detail, to see
+each building from one spot: full `5000,5001`, flat `1,5000`, far `1,2`.
+
+**Not done.** The cards past 3 km, a crossfade at each change, and loading by distance, which an island needs. Roof tanks and plant
+are only on the full building. Vulkan's `uploadTextureSharp` has been neither compiled nor run: this Mac has no Vulkan.

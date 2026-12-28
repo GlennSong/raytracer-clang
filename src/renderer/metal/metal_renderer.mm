@@ -2843,10 +2843,23 @@ id<MTLTexture> MetalRenderer::Impl::mippedRgba8(const uint8_t* rgba, int width, 
     return texture;
 }
 
+// Past the device's limit Metal aborts the process; an invalid handle draws the material without this map.
+constexpr int kMaxTextureSide = 16384;
+
+TextureHandle MetalRenderer::uploadTextureSharp(int width, int height, const uint8_t* rgba) {
+    if (!rgba || width <= 0 || height <= 0 || width > kMaxTextureSide || height > kMaxTextureSide) return TextureHandle{};
+    MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                    width:width height:height mipmapped:NO];
+    desc.usage = MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> texture = [impl->device newTextureWithDescriptor:desc];
+    [texture replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:rgba bytesPerRow:width * 4];
+    impl->textureUploadsTotal++;
+    return impl->textures.insert(texture);
+}
+
 TextureHandle MetalRenderer::uploadTexture(int width, int height, int channels,
                                             const uint8_t* data) {
-    // Past the device's limit Metal aborts the process; an invalid handle draws the material without this map.
-    constexpr int kMaxTextureSide = 16384;
     if (width <= 0 || height <= 0 || width > kMaxTextureSide || height > kMaxTextureSide) {
         NSLog(@"uploadTexture: %d x %d refused (this GPU takes 1 to %d a side)", width, height, kMaxTextureSide);
         return TextureHandle{};

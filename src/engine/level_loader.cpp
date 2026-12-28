@@ -51,7 +51,8 @@
 #include "residency.h"               // streamed building cells (ADR-0095)
 #include "../job_system.h"   // lodSurfaceHeight: the drawn ground
 #include "drawn_road.h"               // DrawnRoad: the road as built, for planting
-#include "procgen/city/city_lots.h"  // grow buildings on the road net's blocks (ADR-0066)
+#include "procgen/city/city_lots.h"
+#include "procgen/city/far_pictures.h"  // grow buildings on the road net's blocks (ADR-0066)
 #include "procgen/city/trades.h"     // one place per shop unit, of its trade (storefronts stage 1)
 #include "procgen/city/shop_signs.h"  // ...its name on its fascia (stage 2)
 #include "procgen/city/shape_grammar.h"   // shopFrontsOf
@@ -490,8 +491,17 @@ static Entity spawnDocumentEntity(const json& ent, const std::string& shape,
 // treating a district-wide merged mesh as one always-visible draw (plan
 // metropolis-scale P1.1/P1.3). Vertices are duplicated per chunk (cheap: a
 // vertex is shared by few triangles); materialIndex carries over.
+// Where a building's tiers change over: the full facade to `first`, the flat one to `second`, the far city past that.
+// RT_BUILDING_TIERS=first,second (metres) moves them for one run, so each tier can be seen from the same spot.
+static std::pair<double, double> buildingTiers(const json& cs) {
+    std::pair<double, double> t{cs.value("detailDistance", 700.0), cs.value("facadeDistance", 0.0)};
+    if (const char* e = std::getenv("RT_BUILDING_TIERS")) std::sscanf(e, "%lf,%lf", &t.first, &t.second);
+    return t;
+}
 // Aviation-beacon chunks are cut this fine so a roof's lamps flash on their own phase (skyscrapers v2 M4).
 static constexpr double kBeaconChunk = 24.0;
+static constexpr double kPaneEmission = 0.22;   // a lit pane's at full, before the physical sky's nits (the note where it is set)
+static constexpr int kRoomAtlasSide = 1024;   // pixels: 4 x 4 rooms
 // The ROOM ATLAS for interior-mapped panes (skyscrapers v2, the faked tier): four
 // rooms in a 2x2 grid of 256 px tiles, each tile a 2x2 of 128 px faces — back
 // wall (0,0), ceiling (128,0), floor (0,128), side wall (128,128) — in the
@@ -499,7 +509,9 @@ static constexpr double kBeaconChunk = 24.0;
 // a bright ceiling fixture, dimmer walls, a dark floor, a desk or shelf band
 // on the back wall, everything falling off with depth so the room reads deep.
 // Values are LIGHT, not albedo: they multiply the pane's night emission.
-static TextureHandle bakeRoomAtlas(Renderer& renderer) {
+static const std::vector<unsigned char>& roomAtlasPixels() {
+    static std::vector<unsigned char> img;
+    if (!img.empty()) return img;
     // 16 rooms in a 4x4 grid of 256 px tiles (offices in rows 0-1, flats in
     // rows 2-3), each tile a 2x2 of 128 px faces: back wall (0,0), ceiling
     // (128,0), floor (0,128), side wall (128,128) — the order mesh.frag's
@@ -507,8 +519,8 @@ static TextureHandle bakeRoomAtlas(Renderer& renderer) {
     // glow, shelves, a sofa, a rug, ceiling strips or a pendant, a door on the
     // side wall — everything falling off with depth. Values are LIGHT (they
     // multiply the pane's night emission), not albedo.
-    const int n = 1024, tile = 256, face = 128;
-    std::vector<unsigned char> img(static_cast<std::size_t>(n) * n * 4, 255);
+    const int n = kRoomAtlasSide, tile = 256, face = 128;
+    img.assign(static_cast<std::size_t>(n) * n * 4, 255);
     auto put = [&](int x, int y, const Vec3& c) {
         const std::size_t o = (static_cast<std::size_t>(y) * n + x) * 4;
         img[o] = static_cast<unsigned char>(std::min(1.0, std::max(0.0, c.x)) * 255);
@@ -596,9 +608,47 @@ static TextureHandle bakeRoomAtlas(Renderer& renderer) {
                 }
             }
     }
-    return renderer.uploadTexture(n, n, 4, img.data());
+    return img;
 }
-
+static TextureHandle bakeRoomAtlas(Renderer& renderer) {
+    return renderer.uploadTexture(kRoomAtlasSide, kRoomAtlasSide, 4, roomAtlasPixels().data());
+}
+// EACH ROOM'S LIGHT THROUGH ITS PANE, for the far city's pictures: the shader's own room box (3 m wide, 4 m deep, a storey
+// high) looked into over the pane and over the directions a far pane is seen from, averaged.
+static engine::RoomLights roomLights() {
+    const std::vector<unsigned char>& img = roomAtlasPixels();
+    const int tile = kRoomAtlasSide / 4, face = tile / 2;
+    constexpr double kWide = 3.0, kHigh = 3.5, kDeep = 4.0;
+    constexpr int kAcross = 6, kTurns = 7, kTilts = 3;
+    constexpr double kMostTurn = 60.0, kMostTilt = 15.0;   // degrees off square
+    engine::RoomLights out;
+    for (int r = 0; r < 16; ++r) {
+        Vec3 sum(0, 0, 0);
+        int n = 0;
+        for (int a = 0; a < kTurns; ++a)
+            for (int e = 0; e < kTilts; ++e)
+                for (int py = 0; py < kAcross; ++py)
+                    for (int px = 0; px < kAcross; ++px) {
+                        const double turn = kMostTurn * (2.0 * a / (kTurns - 1) - 1) * M_PI / 180, tilt = kMostTilt * (2.0 * e / (kTilts - 1) - 1) * M_PI / 180;
+                        const double ox = (px + 0.5) / kAcross, oy = (py + 0.5) / kAcross;   // (u across, v up, as fractions; depth in metres)
+                        const double dx = std::tan(turn) / kWide, dy = std::tan(tilt) / std::cos(turn) / kHigh;
+                        const double tx = dx > 0 ? (1 - ox) / dx : dx < 0 ? -ox / dx : 1e9, ty = dy > 0 ? (1 - oy) / dy : dy < 0 ? -oy / dy : 1e9;
+                        const double t = std::min({tx, ty, kDeep});
+                        const double x = ox + dx * t, y = oy + dy * t, z = t / kDeep;
+                        double u, v;
+                        int fx = 0, fy = 0;
+                        if (t == kDeep) { u = x; v = 1 - y; }
+                        else if (t == ty) { u = x; v = z; (dy > 0 ? fx : fy) = face; }
+                        else { u = z; v = 1 - y; fx = fy = face; }
+                        const auto at = [&](double f) { return std::clamp(static_cast<int>(f * face), 0, face - 1); };
+                        const std::size_t o = (static_cast<std::size_t>(r / 4 * tile + fy + at(v)) * kRoomAtlasSide + (r % 4 * tile + fx + at(u))) * 4;
+                        sum += Vec3(img[o], img[o + 1], img[o + 2]);
+                        ++n;
+                    }
+        out[static_cast<std::size_t>(r)] = sum * (1.0 / (255.0 * n));
+    }
+    return out;
+}
 // The distant tier's lit-window map (skyscrapers v2 M4): `cells` x `cells` window
 // cells, each an 8 px cell with a 5 x 5 px pane; a third of the panes lit, in the
 // lit-glass tint palette (cool office whites, some fluorescent blue-white, warm
@@ -7918,13 +7968,12 @@ bool LevelLoader::load(const std::string& path,
                 // HLOD (P1.2): full-detail chunks draw to detailDistance; past
                 // it each cell's MASS-BOX proxy takes over (baked below from
                 // the lots' oriented boxes). 0 disables the swap.
-                const double detailDistance = cs.value("detailDistance", 700.0);
+                const auto [detailDistance, facadeDistance] = buildingTiers(cs);
                 // R2 (city-render-perf): the optional MIDDLE tier. When
                 // facadeDistance > detailDistance, full facades stop at
                 // detailDistance, the FLAT LOD1 facades carry the ring out to
                 // facadeDistance, and the mass boxes take over past that.
                 // Absent (0), everything behaves exactly as before.
-                const double facadeDistance = cs.value("facadeDistance", 0.0);
                 const bool haveFlat = !grown.flatParts.empty() ||
                     std::any_of(grown.cellParts.begin(), grown.cellParts.end(), [](const engine::lotcache::LotCellPart& c) { return c.flat; });
                 const bool threeTier =
@@ -8054,7 +8103,7 @@ bool LevelLoader::load(const std::string& path,
                         // 0.5, not 1.3: the room atlas carries the contrast now (a fixture at 1, walls
                         // at ~0.6, floor ~0.25) and the night exposure lifts it, so the fixture clips
                         // to white and the walls keep their tint instead of the whole pane clipping.
-                        world.add<engine::NightGlow>(e, engine::NightGlow{Vec3(1.0, 1.0, 1.0) * 0.22, 1.0f, Vec3(1.0, 1.0, 1.0), -1.0f,
+                        world.add<engine::NightGlow>(e, engine::NightGlow{Vec3(1.0, 1.0, 1.0) * kPaneEmission, 1.0f, Vec3(1.0, 1.0, 1.0), -1.0f,
                                                                           engine::lightGlowNits("window_pane")});
                     const bool beaconFamily = static_cast<PartId>(pi) == PartId::Beacon ||
                                               static_cast<PartId>(pi) == PartId::BeaconGlow ||
@@ -8239,8 +8288,8 @@ bool LevelLoader::load(const std::string& path,
             // for a fraction of the triangles. Drawn only PAST detailDistance.
             if (cs.value("detailDistance", 700.0) > 0) {
                 const double cell = cs.value("renderCell", 250.0);
-                const double fd = cs.value("facadeDistance", 0.0);
-                const double dd = std::max(cs.value("detailDistance", 700.0), fd);
+                const auto [detail, facade] = buildingTiers(cs);
+                const double dd = std::max(detail, facade);
                 // Two proxy meshes per cell: MASONRY (matte, the wall colour) and GLASS
                 // (a curtain-wall tower's proxy is metallic like its facade — a matte box in
                 // the wall colour its facade never shows read as a pale slab by day and
@@ -8255,6 +8304,11 @@ bool LevelLoader::load(const std::string& path,
                              << " (boxes " << c.boxTriangles << "), most " << c.mostTriangles << " in " << c.mostRecipe << " | texels at "
                              << kTexel << " m: " << c.texels / 1e6 << " M, distinct " << c.distinctTexels / 1e6 << " M";
                 }
+                // PICTURES OF THE NEAR BUILDINGS on those outlines (ADR-0801), where the level asks for them: `farPictures`
+                // metres a texel. RT_FAR_PICTURES=0: the plain colours, the A/B.
+                const char* picturesEnv = std::getenv("RT_FAR_PICTURES");
+                const double farTexel = plainBoxes || (picturesEnv && picturesEnv[0] == '0') ? 0.0 : cs.value("farPictures", 0.0);
+                std::map<std::pair<int, int>, std::vector<engine::FarLot>> pictured;
                 for (const engine::LotBuilding& lb : grown.lots) {
                     if (lb.height < 1.5 || lb.pad.size() >= 3) continue;   // parks/greens: skip
                     const bool curtain = !lb.units.empty() && lb.units.front().params.curtainWall;
@@ -8285,6 +8339,7 @@ bool LevelLoader::load(const std::string& path,
                     const Vec3 sideCol = curtain ? Vec3(0.10, 0.14, 0.18) : lb.color * 0.74;
                     // by its real outline (ADR-0800); the plain box only for a lot with no grown building in it
                     const int cx = (int)std::floor(lb.site.x / cell), cz = (int)std::floor(lb.site.y / cell);
+                    if (farTexel > 0 && !lb.units.empty()) { pictured[{cx, cz}].push_back({&lb, boxBottom}); continue; }
                     if (plainBoxes || !engine::appendLotShape(proxies[{cx, cz, 0}], proxies[{cx, cz, 1}], lb, boxBottom))
                         engine::appendLotMassBox(proxies[{cx, cz, curtain ? 1 : 0}], lb, sideCol, Vec3(0.20, 0.20, 0.22), boxBottom);
                 }
@@ -8296,35 +8351,40 @@ bool LevelLoader::load(const std::string& path,
                 // Mipmapping averages the grid to a soft glow at a kilometre, which is what
                 // the real chunk collapses to as well.
                 const TextureHandle litWindows = bakeLitWindowMap(renderer, engine::kMassBoxTile * 8, 4242u);
-                for (auto& [key, pmesh] : proxies) {
-                    if (pmesh.vertices.empty()) continue;
-                    const bool glass = std::get<2>(key) == 1;
+                // One square's stand-in: past the facade ring -- or anywhere, while the cell's tiers are still streaming (CellCover)
+                const auto spawnFar = [&](const std::pair<int, int>& ck, const RenderMesh& mesh, const RenderMaterial& material, engine::NightGlow glow) {
+                    const bool streamed = grown.bundle && !grown.cellParts.empty() && !(std::getenv("RT_STREAM_BUILDINGS") && std::getenv("RT_STREAM_BUILDINGS")[0] == '0');
                     Renderable r;
                     r.renderLayer = engine::LayerBuildings;
                     // structure: they stand still, so the draw index files them in its cells (ADR-0626; unclassed, all
                     // 458 at the tower view were on its short list, visited every frame wherever they stood)
                     r.drawClass = engine::DrawClass::Structure;
-                    r.material.albedo = Vec3(1, 1, 1);   // colour rides the verts
-                    // Glass proxies are MATTE and dark, not metallic: a metallic box mirrors
-                    // the sky — pale by day, and pale at night under the six-fold exposure,
-                    // whatever its albedo — where the real tower's panes break the sky up
-                    // and read dark. (Measured: a red-painted metallic proxy still drew white.)
-                    r.material.roughness = glass ? 0.8f : 0.9f;
-                    r.material.metallic = 0.0f;
-                    r.material.emissiveMap = litWindows;
-                    // past the facade ring -- or anywhere, while the cell's tiers are still streaming (CellCover)
-                    const std::pair<int, int> ck{std::get<0>(key), std::get<1>(key)};
-                    const bool streamed = grown.bundle && !grown.cellParts.empty() && !(std::getenv("RT_STREAM_BUILDINGS") && std::getenv("RT_STREAM_BUILDINGS")[0] == '0');
+                    r.material = material;
                     cellCover->farFrom = dd;
                     r.minDistance = !streamed || noStandIn || cellCover->resident[ck] > 0 ? dd : 0.0;
                     r.lodCell = cell;   // swaps with the cell's facades (render_system lockstep)
-                    r.mesh = assets.acquireMesh(pmesh, "");
+                    r.mesh = assets.acquireMesh(mesh, "");
+                    glow.dayAlbedo = material.albedo;
                     Entity e = world.create();
                     Transform t;
                     world.add<Transform>(e, t);
                     world.add<PrevTransform>(e, PrevTransform{t});
                     world.add<Renderable>(e, r);
+                    world.add<engine::NightGlow>(e, glow);
                     if (streamed) cellCover->proxies[ck].push_back(e);
+                };
+                for (auto& [key, pmesh] : proxies) {
+                    if (pmesh.vertices.empty()) continue;
+                    const bool glass = std::get<2>(key) == 1;
+                    RenderMaterial m;
+                    m.albedo = Vec3(1, 1, 1);   // colour rides the verts
+                    // Glass proxies are MATTE and dark, not metallic: a metallic box mirrors
+                    // the sky — pale by day, and pale at night under the six-fold exposure,
+                    // whatever its albedo — where the real tower's panes break the sky up
+                    // and read dark. (Measured: a red-painted metallic proxy still drew white.)
+                    m.roughness = glass ? 0.8f : 0.9f;
+                    m.metallic = 0.0f;
+                    m.emissiveMap = litWindows;
                     // 0.4, not the panes' 1.3: mipmapping has already averaged the grid to a
                     // third, and at the night exposure a box glowing evenly at 1.3 read as a
                     // pale slab — the far city should be a soft, tinted glow, not lit boxes.
@@ -8333,9 +8393,42 @@ bool LevelLoader::load(const std::string& path,
                     // Glenn: "LOD buildings are just white". Warm, and a sixth of that)
                     ng.fullEmission = Vec3(1.0, 0.82, 0.58) * 0.16;
                     ng.nightAlbedo = 0.08f;   // the body goes dark with dusk; the window glow carries it
-                    ng.dayAlbedo = r.material.albedo;
                     ng.nits = engine::lightGlowNits("far_city");
-                    world.add<engine::NightGlow>(e, ng);
+                    spawnFar({std::get<0>(key), std::get<1>(key)}, pmesh, m, ng);
+                }
+                if (!pictured.empty()) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    std::vector<std::vector<engine::FarLot>> squares;
+                    std::vector<std::pair<int, int>> keys;
+                    for (auto& [key, lots] : pictured) { keys.push_back(key); squares.push_back(std::move(lots)); }
+                    const std::vector<engine::FarPictures> taken = engine::takeFarPictures(squares, farTexel, roomLights());
+                    std::size_t bytes = 0, held = 0, triangles = 0, charts = 0;
+                    double used = 0;
+                    for (std::size_t i = 0; i < taken.size(); ++i) {
+                        const engine::FarPictures& f = taken[i];
+                        if (f.empty()) continue;
+                        const auto up = [&](const std::vector<uint8_t>& px) { return renderer.uploadTexture(f.width, f.height, 4, px.data()); };
+                        RenderMaterial m;   // the near parts' own light: everything about it is in the pictures
+                        m.albedo = Vec3(1, 1, 1);
+                        m.roughness = 1.0f;
+                        m.metallic = 1.0f;
+                        m.albedoMap = up(f.colour);
+                        m.metallicRoughnessMap = m.aoMap = up(f.finish);
+                        m.emissiveMap = renderer.uploadTextureSharp(f.width, f.height, f.glow.data());
+                        engine::NightGlow ng;   // as the near panes glow, in the picture's scale
+                        ng.fullEmission = Vec3(1.0, 1.0, 1.0) * (kPaneEmission * engine::kFarGlowRange);
+                        ng.nits = static_cast<float>(engine::lightGlowNits("window_pane") * engine::kFarGlowRange);
+                        spawnFar(keys[i], f.mesh, m, ng);
+                        const std::size_t texels = static_cast<std::size_t>(f.width) * f.height;
+                        bytes += (f.colour.size() + f.finish.size()) * 4 / 3 + f.glow.size();   // (two with their smaller copies)
+                        held += texels;
+                        used += f.used * static_cast<double>(texels);
+                        triangles += f.mesh.indices.size() / 3;
+                        charts += f.charts;
+                    }
+                    LOG_INFO << "[lots] far pictures: " << taken.size() << " squares, " << charts << " walls and roofs, " << triangles << " triangles, "
+                             << bytes / 1e6 << " MB (" << (held > 0 ? 100.0 * used / static_cast<double>(held) : 0.0) << "% used), taken in "
+                             << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s";
                 }
             }
             {

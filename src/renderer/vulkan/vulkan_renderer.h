@@ -31,6 +31,7 @@ public:
     BoundingSphere getMeshBounds(MeshHandle handle) const override;
     TextureHandle uploadTexture(int width, int height, int channels,
                                 const uint8_t* data) override;
+    TextureHandle uploadTextureSharp(int width, int height, const uint8_t* rgba) override;
     TextureHandle uploadTextureHDR(int width, int height, int channels,
                                    const float* data) override;
     void setEnvironmentMap(TextureHandle equirect) override;
