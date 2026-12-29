@@ -34540,9 +34540,12 @@ test them", and "a mountain too. Not a big one."
 - *One mountain*, 133 m, in the empty west (`rangeSpine`, `mountainAlongRange`): nothing 430 m from its spine is touched. The
   river rises at its foot.
 - *The big island's heath, tall grass, reeds and three flower layers*, as they are there.
+- *The forest system as small as it goes* (Glenn: "tiny as possible"): 70 trees, 84 bushes and 9 rocks in one patch at the
+  mountain's foot, in place of 36 oaks and no pine. Whole trees near, the impostor cards from 150 m; the change
+  between them does not show by day. Late in the day, against the sun, the cards are darker than the trees.
 
 **Tests.** The island stands on its level's sea; the road file's ground and the level's are one ground (a slip while making this left
 the mountain out near the town); the river keeps its course.
 
-**Not done.** The island is mostly open grass: `ci_town`'s wood is kept small for its load time. The load time with the added layers
+**Not done.** The island is mostly open grass, for the level's load time. The load time with the added layers
 has not been measured on a CI runner.

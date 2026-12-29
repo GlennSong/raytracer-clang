@@ -975,19 +975,31 @@
     "forest": {
       "recipes": true,
       "cell": 256,
-      "coverage": 0.42,
+      "coverage": 0.6,
       "far": 2500,
       "maxSlopeDeg": 40,
       "near": 150,
       "nearFade": 40,
       "rocks": [
         {
-          "density": 0.9,
-          "draw": 700,
+          "density": 0.45,
+          "draw": 600,
           "family": "boulder",
-          "ground": "scree",
-          "size": 2.2,
-          "spacing": 7,
+          "ground": "forest",
+          "moss": 0.85,
+          "size": 3.8,
+          "spacing": 16,
+          "stone": "mossy",
+          "variants": 1
+        },
+        {
+          "density": 0.35,
+          "draw": 900,
+          "family": "boulder",
+          "ground": "field",
+          "moss": 0.25,
+          "size": 3.2,
+          "spacing": 16,
           "stone": "granite",
           "variants": 1
         },
@@ -1018,7 +1030,7 @@
           "altLo": -20,
           "kind": "pine",
           "variants": 1,
-          "weight": 0.5
+          "weight": 1.0
         },
         {
           "altHi": 600,
@@ -1029,19 +1041,19 @@
           "weight": 1.0
         }
       ],
-      "standScale": 60,
+      "standScale": 40,
       "treeline": 640,
       "understoryDensity": 0.3,
       "understorySpacing": 5.0,
       "within": {
         "at": [
-          -700,
-          -500
+          -800,
+          -430
         ],
-        "radius": 70,
-        "edge": 30
+        "radius": 50,
+        "edge": 25
       },
-      "_comment": "ci_town's wood (ADR-0670): the forest system on a small scale -- one broadleaf, one conifer and the understory, one variant each, every altitude band opened, stands 60 m across so all three grow in a wood of ~200 trees. Every species is the tree fixture's (a variant costs ~0.27 s a load even cached; this level loads ~20 times a run)"
+      "_comment": "ci_town's wood (ADR-0670, ADR-0803): the forest system as small as it goes, at the mountain's foot -- one broadleaf, one conifer and the understory, one variant each, every altitude band opened, stands 40 m across so all three grow; rocks under the trees, in the open and on the slope. Whole trees within 150 m, the impostor cards past it. Every species is the tree fixture's (a variant costs ~0.27 s a load even cached; this level loads ~20 times a run)"
     }
   },
   "water": {
