@@ -1,0 +1,99 @@
+# Catherine in the engine: the first rigged, textured character
+
+Branch `claude/character-sandbox`, cut on 2026-12-29 from `claude/charming-volta-yi8nq5` (the Mac renderer work, which is
+not in `main` yet).
+
+**The goal of this first piece:** open a scene with a floor, the physical sky, a camera you can fly freely, and Catherine,
+textured and lit, dancing Gabriela. Nothing else: no room, chair or menu (Glenn, 2026-12-29: "really minimal").
+
+Words used here:
+
+- **Rig / bones:** the skeleton inside a character. Moving a bone moves the skin attached to it.
+- **Skinning:** working out where every point of the skin goes for the current pose of the bones.
+- **UV map:** which spot of a flat picture belongs on which spot of the model. Without it a model has no textures.
+- **Normal map:** a picture that makes a smooth surface catch light as if it had fine relief.
+- **glTF (`.glb`):** the 3D file format the engine reads.
+
+## What was measured (2026-12-29)
+
+A trial export of the Gabriela dance, read by the engine's own importer (`loadSkinnedModel`):
+
+| | |
+|---|---|
+| Size | 66,978 triangles, 49,591 points, 15 materials, 208 bones |
+| Dance | 60.5 s, every bone read |
+| Rest pose | exact; every point is attached to bones |
+| Posing her on the processor | about 3 ms a frame on one thread, on a very busy machine |
+| Pictures | 3 files shared by all 15 materials: colour, normal, and roughness with metal |
+| Height in the file | 1.0, so the scene has to scale her. The phone app makes her 6'0", plus 4.5% for her cap |
+| Facing | the engine's forward, +Z |
+
+Catherine's Blender master had no UV map or pictures. `~/Blender/Catherine/master/catherine-master-v9.blend` now has both.
+
+## What the engine lacks
+
+1. **The importer drops her UV map and pictures.** It keeps one flat colour per material (`src/engine/anim/skin_import.cpp`).
+2. **Nothing draws one animated character.** Animated people exist only as the city crowd, limited to 24 bones on the
+   graphics card, and the crowd stores the bone numbers where a UV map would go, so a crowd person cannot have pictures.
+3. **Its materials are colour, roughness and metal only.** Light inside skin, a coat of lacquer and the stretched highlight
+   of hair do not exist in the Metal shaders (`shaders/metal/lighting_surface.metal`). See "Her materials" below.
+
+## The steps
+
+Each is checked on its own before the next. **Steps 1 to 3 are built (2026-12-29):** she stands in the scene, whole and
+textured, in the editor. Next is step 4.
+
+To see her: `./build-viewer/editor_app assets/levels/labs/character_lab.json`. The physical sky runs in Play only; while
+editing, the editor shows its own still sky. In Play, `F` frees the camera. If the view spins by itself in Play, macOS is
+not letting the editor re-centre the mouse: allow the app you started it from under Privacy & Security > Accessibility.
+
+1. **Export script** (`tools/`): from Blender to `.glb`. The character and each dance are separate files, so a dance can be
+   used by another character with the same bones, and the slow part (60 s for the dance) runs only when a dance changes.
+2. **Importer:** read the UV map, work out the tangents normal maps need, and read materials through the engine's existing
+   `CpuMaterial`, not a second material type. Test: a small made-up textured character, no private files.
+3. **The scene**, `assets/levels/labs/character_lab.json`: a solid floor, the physical sky at a fixed clear morning, a player
+   start, and Catherine standing still. The first time she can be looked at, in `editor_app`.
+4. **Her materials** (below), judged while she stands still under the sky.
+5. **Moving her.** A compute pass on the graphics card poses all her points once a frame into an ordinary mesh. Shadows,
+   reflections and the main picture then draw that mesh like any other, so none of them need to know about bones. All 208
+   bones, no 24- or 32-bone limit. Needs an ADR, because it adds to the renderer's interface. The crowd's path stays as it is.
+6. **The dance**, looping, and then the song.
+
+## Her materials
+
+Glenn, 2026-12-29: new Metal shaders may be needed for skin, hair, leather, plastic, gold and eyes. Three new effects cover
+them, written once in the shared lighting code, with each material choosing its amounts:
+
+| Effect | What it does | Used by |
+|---|---|---|
+| **Clear coat** | a second, sharper reflection on top of the colour, as lacquer has | leather (half strength), the visor's plastic (full), eyes (full, very smooth) |
+| **Stretched highlight** (anisotropy) | the shine runs as a band across the strands instead of a round spot | hair |
+| **Light inside the skin** (subsurface scattering) | light enters, spreads and comes out redder, so the edge of a shadow is soft and warm | skin, hands, eyelids |
+
+- **Gold needs no new shader.** It is a plain metal, which the engine has. It needs something to mirror: the sky and the floor.
+- **Eyes** start with the coat. Depth behind the clear front of the eye comes later, if they look flat close up.
+- **Stockings** were not on Glenn's list, but the phone app has a small shader for them (more thread seen toward the edges).
+- **Starting amounts** are the phone app's, which Glenn has seen: `Finish.swift` and `docs/rendering-notes.md` in `virtual-set`.
+- **Skin: go gently.** Those notes say more than a little light inside the skin "turned her thin face green", and it is off by
+  default there. Blender's formula look showed the same tint round her mouth on 2026-12-29. Likely cause: she is 1.0 tall in
+  the file, so a distance meant for a life-size face is nearly twice as deep. In the engine it is set in real millimetres.
+- **One shader, not six** (Glenn, 2026-12-29: "We should not dupe shaders if we can help it"). The three effects are terms added
+  to the one lit surface function (`shaders/metal/lighting_surface.metal`), each skipped when its amount is zero. There is no
+  skin shader, hair shader or leather shader, and no second copy of the lighting for characters.
+- **Ray-traced reflections on the metal and the plastic** (Glenn, 2026-12-29) come from the engine's own reflection rays
+  (`shaders/metal/ray_reflect.metal`). They already start from every surface smoother than 0.3 within 150 m
+  (`raytrace` in `assets/scripts/lights.lua`). Measured from her pictures: gold 0.24 and black patent 0.15 qualify as they are,
+  eyes are right at 0.30, and leather (0.40) does not. A clear coat is smoother than what it covers, so the rays must be
+  sent by the coat's roughness, which is part of the clear coat's work.
+- **The amounts are data**, by material, in the character's own file; no shader or C++ names "skin" or "Catherine". The
+  material flags are full (all 32 used), so the amounts travel with the per-draw settings (`DrawUniforms`).
+- **Metal first**, written by hand as decided on 2026-12-22. Vulkan and the web draw the plain material until they are ported.
+- One effect at a time, each with a before and after picture of the same view. `ci_town` must look and run the same.
+
+Afterwards, not part of this: driving her (walk, run, sit), and the animation studio (posing with IK and
+FK, look-at for head and eyes, recording in layers).
+
+## Assumed unless Glenn says otherwise
+
+- **Her model and the song stay out of git.** The script writes them to a git-ignored folder. Without them the scene still
+  opens, with a log line saying what is missing.

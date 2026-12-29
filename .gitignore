@@ -53,3 +53,6 @@ imgui.ini
 
 # the DLSS SDK (ADR-0665): fetched by tools/fetch_dlss.sh, never committed (its licence)
 third_party/dlss/
+
+# Catherine's model and dances: Glenn's own files, written here by tools/export_character.py
+assets/characters/catherine/*.glb

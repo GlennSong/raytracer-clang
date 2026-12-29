@@ -299,7 +299,7 @@ struct Reader {
             const json extras = extrasOf(cm.extrasJson);
             auto image = [](const CpuImage& in, TextureData& out) {
                 if (!in.valid()) return;
-                out.width = in.width; out.height = in.height; out.channels = in.channels; out.pixels = in.pixels;
+                out.width = in.width; out.height = in.height; out.channels = in.channels; out.pixels = *in.pixels;
             };
             image(cm.baseColorTex, pm->albedo);
             image(cm.normalTex, pm->normal);

@@ -92,10 +92,11 @@ int main(int argc, char** argv) {
                 anim::skinningMatrices(body.model.skeleton, anim::worldJointMatrices(body.model.skeleton, pose));
             for (const anim::SkinnedMesh& m : w.meshes) {
                 char key[64];
-                std::snprintf(key, sizeof key, "%.4f %.4f %.4f", m.baseColor.x, m.baseColor.y, m.baseColor.z);
+                std::snprintf(key, sizeof key, "%.4f %.4f %.4f", m.material.baseColor.x, m.material.baseColor.y,
+                              m.material.baseColor.z);
                 std::map<std::string, int>::iterator it = mats.find(key);
                 if (it == mats.end())
-                    it = mats.emplace(key, scene.addMaterial(Material::diffuse(m.baseColor))).first;
+                    it = mats.emplace(key, scene.addMaterial(Material::diffuse(m.material.baseColor))).first;
                 addMesh(scene, anim::skinMesh(m, skin), Mat4::translate(w.at.x, w.at.y, w.at.z), it->second);
             }
         }

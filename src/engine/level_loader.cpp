@@ -45,6 +45,7 @@
 #include "procgen/hydrology.h"   // rivers and lakes (ADR-0099)   // stone textures (the rock material)   // "kind":"stylized_rock" (the rock library)   // terrain layer textures (TerrainLayers surface)   // the cover decides grass density and tree biomes   // "kind":"stylized" species (the flora plan)            // the grass field's clumps (GrassSystem)          // the earthwork displacement field
 #include "mesh_builder.h"
 #include "asset_manager.h"
+#include "character_spawn.h"
 #include "procgen/terrain.h"
 #include "procgen/terrain_lod.h"
 #include "procgen/height_pyramid.h"   // baked ground (ADR-0095)
@@ -1544,6 +1545,22 @@ static void loadEntities(const json& entities, const json& root, World& world,
         // Hero parametric tree: a collidable, textured object (not scatter).
         if (ent.value("shape", std::string()) == "tree") {
             loadTreeEntity(ent, world, renderer, assets, treeIndex++);
+            continue;
+        }
+        // One character held in a pose: { "shape": "character", "character": { "kit", "body"?, "clip"?, "time"?, "solid"? } }.
+        if (ent.value("shape", std::string()) == "character") {
+            const json who = ent.value("character", json::object());
+            // the document entity stands whether or not the kit is here, so saving the level never drops the character
+            const Entity doc = spawnDocumentEntity(ent, "character", who.dump(), world);
+            CharacterSpec spec;
+            spec.kit = who.value("kit", spec.kit);
+            spec.body = who.value("body", spec.body);
+            spec.clip = who.value("clip", spec.clip);
+            spec.time = who.value("time", spec.time);
+            spec.solid = who.value("solid", spec.solid);
+            std::string why;
+            if (!spawnCharacter(world, renderer, assets, spec, *world.get<Transform>(doc), why))
+                LOG_WARN << "character entity '" << ent.value("name", std::string()) << "' not drawn: " << why;
             continue;
         }
         // A city's roads (shape:"road", a lanes builder block): built by the road builder from the level's bundle.

@@ -2,6 +2,7 @@
 #define RAYTRACER_MODEL_IMPORTER_H
 
 #include "../renderer/renderer.h"
+#include <memory>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -23,8 +24,9 @@ struct ImportedModel {
 // renderer (ADR-0039).
 struct CpuImage {
     int width = 0, height = 0, channels = 0;
-    std::vector<uint8_t> pixels;   // row-major, `channels` bytes per texel
-    bool valid() const { return width > 0 && height > 0 && !pixels.empty(); }
+    // row-major, `channels` bytes per texel; held once however many materials show the picture
+    std::shared_ptr<const std::vector<uint8_t>> pixels;
+    bool valid() const { return width > 0 && height > 0 && pixels != nullptr && !pixels->empty(); }
 };
 struct CpuMaterial {
     Vec3 baseColor{1, 1, 1};
@@ -65,9 +67,15 @@ struct CpuTree {
     std::string sceneExtrasJson;
 };
 
+// The pictures already on the graphics card, by their pixels: a picture several materials share goes up once.
+using UploadedImages = std::unordered_map<std::shared_ptr<const std::vector<uint8_t>>, TextureHandle>;
+
 class ModelImporter {
 public:
     static ImportedModel load(const std::string& path, Renderer& renderer);
+
+    // A file's material as the renderer draws it, its pictures uploaded (those not in `uploaded` yet).
+    static RenderMaterial uploadMaterial(const CpuMaterial& from, Renderer& renderer, UploadedImages& uploaded);
 
     // Parse to CPU geometry + decoded images (no GPU). The offline tracer uses
     // this directly; load() uploads it. Empty model on failure.

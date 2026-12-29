@@ -236,6 +236,7 @@ add_library(engine_core STATIC
     src/engine/level_loader.cpp
     src/engine/model_spawn.cpp      # a model into the world: materials and collision shapes (#191)
     src/engine/prefab_stamp.cpp     # a prefab stamped as one entity (#191)
+    src/engine/character_spawn.cpp  # one character of a kit, held in a pose, its own pictures on it
     src/engine/model_rooms.cpp      # a model's own rooms: probes, lamps kept to them (ADR-0652)
     src/engine/prefab_batch.cpp     # copies of a prefab drawn in shared groups, no entity each (#315)
     src/engine/spot_book.cpp        # who is using which spot a body takes: the city's people and the player (ADR-0576)

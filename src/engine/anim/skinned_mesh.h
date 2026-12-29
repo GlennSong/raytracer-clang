@@ -2,6 +2,7 @@
 #define RAYTRACER_ENGINE_ANIM_SKINNED_MESH_H
 
 #include "skeleton.h"
+#include "../model_importer.h"
 #include "../../renderer/renderer.h"
 
 #include <cstdint>
@@ -26,9 +27,8 @@ struct VertexWeights {
 struct SkinnedMesh {
     RenderMesh bind;
     std::vector<VertexWeights> influences;   // one per bind vertex
-    Vec3 baseColor{1, 1, 1};                 // glTF baseColorFactor (P2 scope)
     std::string name;                        // the glTF mesh's name ("body", "hair_bob": a character kit's piece)
-    std::string material;                    // its material's name ("region.torso_hi", "slot.hair")
+    CpuMaterial material;                    // the file's: its name ("region.torso_hi", "slot.hair"), colour and pictures
 };
 
 // CPU linear-blend skinning: deform the bind mesh by the pose's skinning

@@ -6,8 +6,13 @@
 #include "../src/engine/anim/clip.h"
 #include "../src/engine/anim/rig_roles.h"
 #include "../src/engine/anim/skinned_mesh.h"
+#include "../src/engine/asset_manager.h"
+#include "../src/engine/character_spawn.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -33,6 +38,21 @@ Real topOf(const anim::CharacterKit& kit, const anim::KitPerson& person, const a
     }
     return top;
 }
+
+// Uploads nothing; keeps the highest point it was given.
+struct MeasuringUploader : MeshUploader {
+    Real top = -1e9;
+    uint32_t next = 1;
+    MeshHandle uploadMesh(const RenderMesh& mesh) override {
+        for (const Vertex& v : mesh.vertices) top = std::max(top, v.position.y);
+        MeshHandle h;
+        h.index = next++;
+        h.generation = 1;
+        return h;
+    }
+    void removeMesh(MeshHandle) override {}
+    BoundingSphere getMeshBounds(MeshHandle) const override { return BoundingSphere{}; }
+};
 
 }  // namespace
 
@@ -142,7 +162,7 @@ TEST_CASE(lowpoly_deal_is_repeatable_and_outfits_follow_the_manifest) {
     std::vector<anim::SkinnedMesh> trousered = anim::kitPersonMeshes(kit, p);
     auto count = [](const std::vector<anim::SkinnedMesh>& v, const std::string& name, const std::string& mat) {
         return std::count_if(v.begin(), v.end(), [&](const anim::SkinnedMesh& m) {
-            return m.name == name && (mat.empty() || m.material == mat);
+            return m.name == name && (mat.empty() || m.material.name == mat);
         });
     };
     CHECK(count(skirted, "skirt", "") == 1);
@@ -153,4 +173,65 @@ TEST_CASE(lowpoly_deal_is_repeatable_and_outfits_follow_the_manifest) {
     // exactly one hair and one shoe piece
     CHECK(count(trousered, a.hair, "") == 1);
     CHECK(count(trousered, "head", "") == 1);
+}
+
+// One particular person (`as_made`): the same file read as a kit of its own is drawn whole, in its own materials, and
+// stands in the world at the height its manifest gives, on its feet, with a capsule round it.
+TEST_CASE(a_kit_drawn_as_made_stands_whole_at_its_own_height) {
+    CHECK(lowpoly().valid());
+    if (!lowpoly().valid()) return;
+    const std::string dir = "test_as_made_kit";
+    std::filesystem::create_directories(dir);
+    std::filesystem::copy_file(lowpoly().dir + "/adult.glb", dir + "/one.glb", std::filesystem::copy_options::overwrite_existing);
+    std::ofstream(dir + "/character.lua")
+        << "character = { rig = 'ours', bodies = { adult = 'one.glb' }, as_made = true, height = 2.5 }";
+    const anim::CharacterKit kit = anim::loadCharacterKitFrom(dir);
+    CHECK(kit.valid());
+    CHECK(kit.asMade);
+    if (!kit.valid()) return;
+    const std::vector<anim::SkinnedMesh>& made = kit.bodies.at("adult").model.meshes;
+    const std::vector<anim::SkinnedMesh> drawn = anim::kitPersonMeshes(kit, anim::dealKitPerson(kit, "adult", 0));
+    CHECK(drawn.size() == made.size());
+    for (size_t i = 0; i < drawn.size() && i < made.size(); i++) CHECK(drawn[i].material.name == made[i].material.name);
+
+    const std::unique_ptr<Renderer> renderer = Renderer::create();
+    MeasuringUploader meshes;
+    AssetManager assets(meshes);
+    World world;
+    CharacterSpec spec;
+    spec.kit = std::filesystem::absolute(dir).string();
+    Transform at;
+    at.position = Vec3(3, 1, -2);
+    std::string why;
+    // placed by another entity's own component, as the level loader does: the store moves while the parts are added
+    const Entity doc = world.create();
+    world.add<Transform>(doc, at);
+    CHECK(spawnCharacter(world, *renderer, assets, spec, *world.get<Transform>(doc), why));
+    CHECK(why.empty());
+    CHECK_APPROX(meshes.top, 2.5, 1e-4);
+    size_t parts = 0, bodies = 0;
+    world.each<Transform, Renderable>([&](Entity, Transform& t, Renderable&) {
+        ++parts;
+        CHECK_APPROX((t.position - at.position).length(), 0.0, 1e-9);
+        CHECK_APPROX((t.scale - Vec3(1, 1, 1)).length(), 0.0, 1e-9);
+    });
+    world.each<Transform, Collider>([&](Entity, Transform& t, Collider& c) {
+        ++bodies;
+        CHECK_APPROX(t.position.y - c.halfHeight - c.radius, 1.0, 1e-4);   // its foot, on the ground it was put on
+        CHECK_APPROX(t.position.y + c.halfHeight + c.radius, 3.5, 1e-4);
+    });
+    CHECK(parts == made.size());
+    CHECK(bodies == 1);
+
+    // what is not there says so, and leaves nothing behind
+    World empty;
+    spec.clip = "no_such_clip";
+    CHECK(!spawnCharacter(empty, *renderer, assets, spec, at, why));
+    CHECK(why.find("no_such_clip") != std::string::npos);
+    size_t left = 0;
+    empty.each<Transform>([&](Entity, Transform&) { ++left; });
+    CHECK(left == 0);
+    std::filesystem::remove(dir + "/one.glb");
+    std::filesystem::remove(dir + "/character.lua");
+    std::filesystem::remove(dir);
 }

@@ -37,7 +37,8 @@ struct SkinnedModel {
 // logged. Animations come in as clips (ADR-0684: LINEAR and STEP keys as
 // keyed, CUBICSPLINE by its key values). P2 scope, documented in ADR-0073: node transforms above the
 // skeleton's root joint and on the mesh node are ignored (exporters bake
-// these for character rigs); materials contribute baseColorFactor only.
+// these for character rigs); a mesh's geometry and
+// material are read as any model's are (gltf_read.h), pictures included.
 SkinnedModel loadSkinnedModel(const std::string& path);
 
 

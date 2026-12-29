@@ -329,7 +329,7 @@ int addCpuImage(Scene& scene, const CpuImage& img) {
     if (!img.valid()) return -1;
     Texture t;
     t.width = img.width; t.height = img.height; t.channels = img.channels;
-    t.pixels = img.pixels;
+    t.pixels = *img.pixels;
     return scene.addTexture(std::move(t));
 }
 

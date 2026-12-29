@@ -58,6 +58,8 @@ struct TempSkinGltf {
                                   0, 0, 1, 0, 0, -1, 0, 1};
         for (float f : identity) putF(f);
         for (float f : invTip) putF(f);
+        // uvs @416 (48 B): u across, v down, so the picture's own +u runs along +X
+        for (int i = 0; i < 6; i++) { putF(px[i] + 0.5f); putF(1.0f - py[i] / 2.0f); }
 
         std::ofstream(binPath, std::ios::binary)
             .write(reinterpret_cast<const char*>(bin.data()), bin.size());
@@ -73,17 +75,23 @@ struct TempSkinGltf {
   ],
   "skins": [{"joints": [0, 1], "inverseBindMatrices": 5}],
   "meshes": [{"primitives": [{
-    "attributes": {"POSITION": 0, "NORMAL": 1, "JOINTS_0": 2, "WEIGHTS_0": 3},
-    "indices": 4
+    "attributes": {"POSITION": 0, "NORMAL": 1, "JOINTS_0": 2, "WEIGHTS_0": 3, "TEXCOORD_0": 6},
+    "indices": 4, "material": 0
   }]}],
-  "buffers": [{"uri": "test_skin_model.bin", "byteLength": 416}],
+  "materials": [{"name": "patent", "doubleSided": true, "normalTexture": {"index": 1},
+    "pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.25, 1, 1], "metallicFactor": 0.75, "roughnessFactor": 0.125,
+                             "baseColorTexture": {"index": 0}}}],
+  "textures": [{"source": 0}, {"source": 0}],
+  "images": [{"uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR42mP4z8DAAMIM/4EAAB/uBfvxq7p3AAAAAElFTkSuQmCC"}],
+  "buffers": [{"uri": "test_skin_model.bin", "byteLength": 464}],
   "bufferViews": [
     {"buffer": 0, "byteOffset": 0, "byteLength": 72},
     {"buffer": 0, "byteOffset": 72, "byteLength": 72},
     {"buffer": 0, "byteOffset": 144, "byteLength": 24},
     {"buffer": 0, "byteOffset": 168, "byteLength": 96},
     {"buffer": 0, "byteOffset": 264, "byteLength": 24},
-    {"buffer": 0, "byteOffset": 288, "byteLength": 128}
+    {"buffer": 0, "byteOffset": 288, "byteLength": 128},
+    {"buffer": 0, "byteOffset": 416, "byteLength": 48}
   ],
   "accessors": [
     {"bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3",
@@ -92,7 +100,8 @@ struct TempSkinGltf {
     {"bufferView": 2, "componentType": 5121, "count": 6, "type": "VEC4"},
     {"bufferView": 3, "componentType": 5126, "count": 6, "type": "VEC4"},
     {"bufferView": 4, "componentType": 5123, "count": 12, "type": "SCALAR"},
-    {"bufferView": 5, "componentType": 5126, "count": 2, "type": "MAT4"}
+    {"bufferView": 5, "componentType": 5126, "count": 2, "type": "MAT4"},
+    {"bufferView": 6, "componentType": 5126, "count": 6, "type": "VEC2"}
   ]
 })";
     }
@@ -171,6 +180,39 @@ TEST_CASE(skin_import_bent_joint_blends_vertices) {
     // and rotating to (0, 0.5, 0) -> (-0.25, 0.75, 0).
     CHECK_APPROX((posed.vertices[2].position - Vec3(-0.25, 0.75, 0)).length(),
                  0.0, 1e-6);
+}
+
+// A rigged model's pictures come in as any model's do: the uv map, the material, each picture held once, and the tangent
+// a normal map needs, which turns with the bone like the normal does.
+TEST_CASE(skin_import_keeps_the_uv_map_the_material_and_its_pictures) {
+    TempSkinGltf file;
+    const anim::SkinnedModel model = anim::loadSkinnedModel(file.gltfPath);
+    CHECK(model.valid());
+    if (!model.valid()) return;
+    const anim::SkinnedMesh& mesh = model.meshes[0];
+    CHECK_APPROX(mesh.bind.vertices[1].u, 1.0, 1e-6);
+    CHECK_APPROX(mesh.bind.vertices[1].v, 1.0, 1e-6);
+    CHECK_APPROX(mesh.bind.vertices[4].u, 0.0, 1e-6);
+    CHECK_APPROX(mesh.bind.vertices[4].v, 0.0, 1e-6);
+    CHECK(mesh.material.name == "patent");
+    CHECK(mesh.material.doubleSided);
+    CHECK_APPROX(mesh.material.baseColor.y, 0.25, 1e-6);
+    CHECK_APPROX(mesh.material.metallic, 0.75, 1e-6);
+    CHECK_APPROX(mesh.material.roughness, 0.125, 1e-6);
+    // the colour is the material's alone: painted on the points too, the renderer would multiply it in twice
+    CHECK_APPROX(mesh.bind.vertices[0].color.y, 1.0, 1e-6);
+    CHECK(mesh.material.baseColorTex.valid());
+    CHECK(mesh.material.baseColorTex.width == 2);
+    CHECK(mesh.material.normalTex.pixels == mesh.material.baseColorTex.pixels);
+    CHECK(!mesh.material.aoTex.valid());
+
+    CHECK_APPROX((mesh.bind.vertices[4].tangent - Vec3(1, 0, 0)).length(), 0.0, 1e-6);
+    anim::Pose pose = anim::Pose::bind(model.skeleton);
+    pose.locals[model.skeleton.find("tip")].orientation = Quat::fromAxisAngle(Vec3(0, 0, 1), M_PI / 2.0);
+    const RenderMesh posed = anim::skinMesh(
+        mesh, anim::skinningMatrices(model.skeleton, anim::worldJointMatrices(model.skeleton, pose)));
+    CHECK_APPROX((posed.vertices[4].tangent - Vec3(0, 1, 0)).length(), 0.0, 1e-6);
+    CHECK_APPROX(posed.vertices[4].v, 0.0, 1e-6);
 }
 
 TEST_CASE(skin_import_rejects_missing_or_unskinned_files) {

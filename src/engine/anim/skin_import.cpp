@@ -1,13 +1,7 @@
 #include "skin_import.h"
 
 #include "../../log.h"
-#include "../mesh_builder.h"   // paint
-
-// tinygltf's implementation TU lives in model_importer.cpp; this file only
-// consumes the header (same NO_INCLUDE_JSON arrangement).
-#include <nlohmann/json.hpp>
-#define TINYGLTF_NO_INCLUDE_JSON
-#include <tinygltf/tiny_gltf.h>
+#include "../gltf_read.h"
 
 #include <algorithm>
 #include <cstring>
@@ -18,29 +12,6 @@ namespace engine {
 namespace anim {
 
 namespace {
-
-const uint8_t* accessorData(const tinygltf::Model& model,
-                            const tinygltf::Accessor& accessor) {
-    const auto& bv = model.bufferViews[accessor.bufferView];
-    return model.buffers[bv.buffer].data.data() + bv.byteOffset +
-           accessor.byteOffset;
-}
-
-size_t accessorStride(const tinygltf::Model& model,
-                      const tinygltf::Accessor& accessor) {
-    const auto& bv = model.bufferViews[accessor.bufferView];
-    if (bv.byteStride > 0) return bv.byteStride;
-    int componentSize = tinygltf::GetComponentSizeInBytes(
-        static_cast<uint32_t>(accessor.componentType));
-    int numComponents = tinygltf::GetNumComponentsInType(
-        static_cast<uint32_t>(accessor.type));
-    return static_cast<size_t>(componentSize * numComponents);
-}
-
-Vec3 readVec3(const uint8_t* ptr) {
-    const float* f = reinterpret_cast<const float*>(ptr);
-    return Vec3(f[0], f[1], f[2]);
-}
 
 // A glTF node's local transform as the engine Transform (TRS; an explicit
 // matrix decomposes through transformFromMatrix).
@@ -168,38 +139,23 @@ SkinnedModel loadSkinnedModel(const std::string& path) {
     }
 
     // Every skinned primitive (JOINTS_0 + WEIGHTS_0) becomes a SkinnedMesh.
+    GltfImages images;
     for (const auto& mesh : model.meshes) {
         for (const auto& prim : mesh.primitives) {
             const std::string meshName = mesh.name;
             if (prim.mode != -1 && prim.mode != TINYGLTF_MODE_TRIANGLES)
                 continue;
-            auto posIt = prim.attributes.find("POSITION");
             auto jointsIt = prim.attributes.find("JOINTS_0");
             auto weightsIt = prim.attributes.find("WEIGHTS_0");
-            if (posIt == prim.attributes.end() ||
-                jointsIt == prim.attributes.end() ||
+            if (jointsIt == prim.attributes.end() ||
                 weightsIt == prim.attributes.end())
                 continue;
 
+            // Its geometry, material and pictures as any model's; what is read here is what ties it to the bones.
             SkinnedMesh out;
-            const auto& posAcc = model.accessors[posIt->second];
-            size_t vertexCount = posAcc.count;
-            out.bind.vertices.resize(vertexCount);
+            if (!readGltfPrimitive(model, prim, out.bind, out.material, false, images)) continue;
+            const size_t vertexCount = out.bind.vertices.size();
             out.influences.resize(vertexCount);
-
-            const uint8_t* posData = accessorData(model, posAcc);
-            size_t posStride = accessorStride(model, posAcc);
-            for (size_t i = 0; i < vertexCount; i++)
-                out.bind.vertices[i].position = readVec3(posData + i * posStride);
-
-            auto normIt = prim.attributes.find("NORMAL");
-            if (normIt != prim.attributes.end()) {
-                const auto& acc = model.accessors[normIt->second];
-                const uint8_t* data = accessorData(model, acc);
-                size_t stride = accessorStride(model, acc);
-                for (size_t i = 0; i < vertexCount; i++)
-                    out.bind.vertices[i].normal = readVec3(data + i * stride);
-            }
 
             // JOINTS_0: ubyte or ushort vec4, values index skin.joints —
             // remapped here to skeleton indices, so downstream never sees
@@ -258,43 +214,7 @@ SkinnedModel loadSkinnedModel(const std::string& path) {
                 }
             }
 
-            // Indices, reversed to the engine's CW front-face winding (glTF
-            // is CCW) — same rule as ModelImporter.
-            if (prim.indices >= 0) {
-                const auto& acc = model.accessors[prim.indices];
-                const uint8_t* data = accessorData(model, acc);
-                size_t stride = accessorStride(model, acc);
-                out.bind.indices.resize(acc.count);
-                for (size_t i = 0; i < acc.count; i++) {
-                    const uint8_t* p = data + i * stride;
-                    if (acc.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT)
-                        out.bind.indices[i] = *reinterpret_cast<const uint32_t*>(p);
-                    else if (acc.componentType ==
-                             TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT)
-                        out.bind.indices[i] = *reinterpret_cast<const uint16_t*>(p);
-                    else
-                        out.bind.indices[i] = *p;
-                }
-            } else {
-                out.bind.indices.resize(vertexCount);
-                for (size_t i = 0; i < vertexCount; i++)
-                    out.bind.indices[i] = static_cast<uint32_t>(i);
-            }
-            for (size_t i = 0; i + 2 < out.bind.indices.size(); i += 3)
-                std::swap(out.bind.indices[i + 1], out.bind.indices[i + 2]);
-
-            if (prim.material >= 0 &&
-                prim.material < static_cast<int>(model.materials.size())) {
-                const auto& pbr =
-                    model.materials[prim.material].pbrMetallicRoughness;
-                out.baseColor = Vec3(pbr.baseColorFactor[0],
-                                     pbr.baseColorFactor[1],
-                                     pbr.baseColorFactor[2]);
-                out.material = model.materials[prim.material].name;
-            }
             out.name = meshName;
-            MeshBuilder::paint(out.bind, out.baseColor);
-
             result.meshes.push_back(std::move(out));
         }
     }

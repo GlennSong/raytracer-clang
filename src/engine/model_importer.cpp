@@ -1,9 +1,9 @@
-#include <nlohmann/json.hpp>
-#define TINYGLTF_NO_INCLUDE_JSON
+// tinygltf's and stb's own code is compiled here, by the include of tinygltf inside gltf_read.h. Only that one include:
+// a second in this file would define it all again.
 #define TINYGLTF_IMPLEMENTATION
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#include <tinygltf/tiny_gltf.h>
+#include "gltf_read.h"
 
 #include "model_importer.h"
 #include <cstring>
@@ -16,14 +16,14 @@ namespace engine {
 
 std::unordered_map<std::string, ImportedModel> ModelImporter::cache;
 
-static const uint8_t* accessorData(const tinygltf::Model& model,
-                                   const tinygltf::Accessor& accessor) {
+const uint8_t* accessorData(const tinygltf::Model& model,
+                            const tinygltf::Accessor& accessor) {
     const auto& bv = model.bufferViews[accessor.bufferView];
     return model.buffers[bv.buffer].data.data() + bv.byteOffset + accessor.byteOffset;
 }
 
-static size_t accessorStride(const tinygltf::Model& model,
-                             const tinygltf::Accessor& accessor) {
+size_t accessorStride(const tinygltf::Model& model,
+                      const tinygltf::Accessor& accessor) {
     const auto& bv = model.bufferViews[accessor.bufferView];
     if (bv.byteStride > 0) return bv.byteStride;
     int componentSize = tinygltf::GetComponentSizeInBytes(
@@ -33,7 +33,7 @@ static size_t accessorStride(const tinygltf::Model& model,
     return static_cast<size_t>(componentSize * numComponents);
 }
 
-static Vec3 readVec3(const uint8_t* ptr) {
+Vec3 readVec3(const uint8_t* ptr) {
     const float* f = reinterpret_cast<const float*>(ptr);
     return Vec3(f[0], f[1], f[2]);
 }
@@ -66,19 +66,22 @@ static Mat4 nodeMatrix(const tinygltf::Node& node) {
     return Mat4::trs(t, q, s);
 }
 
-// Decode a glTF texture index to a CPU image (tinygltf already decoded it).
-static CpuImage extractGltfImage(const tinygltf::Model& model, int textureIndex) {
+// A glTF texture index as a CPU image (tinygltf already decoded it), shared by every material that uses it.
+static CpuImage extractGltfImage(const tinygltf::Model& model, int textureIndex, GltfImages& images) {
     CpuImage out;
     if (textureIndex < 0) return out;
     const auto& tex = model.textures[textureIndex];
     if (tex.source < 0 || tex.source >= static_cast<int>(model.images.size()))
         return out;
+    const GltfImages::const_iterator known = images.find(tex.source);
+    if (known != images.end()) return known->second;
     const auto& img = model.images[tex.source];
     if (img.image.empty() || img.width <= 0 || img.height <= 0) return out;
     out.width = img.width;
     out.height = img.height;
     out.channels = img.component;
-    out.pixels = img.image;
+    out.pixels = std::make_shared<const std::vector<uint8_t>>(img.image);
+    images[tex.source] = out;
     return out;
 }
 
@@ -129,11 +132,8 @@ bool ModelImporter::validate(const std::string& path, std::string& error) {
     return ok;
 }
 
-// One glTF primitive as engine geometry and its material: indices turned to the engine's clockwise winding,
-// positions, normals, tangents (made when the file has none) and uvs, in the mesh's own space. `colours`: also the
-// vertex colours (COLOR_0). False when the primitive has no positions.
-static bool readGltfPrimitive(const tinygltf::Model& model, const tinygltf::Primitive& prim, RenderMesh& renderMesh,
-                              CpuMaterial& mat, bool colours) {
+bool readGltfPrimitive(const tinygltf::Model& model, const tinygltf::Primitive& prim, RenderMesh& renderMesh,
+                       CpuMaterial& mat, bool colours, GltfImages& images) {
 
             // Indices
             if (prim.indices >= 0) {
@@ -247,12 +247,12 @@ static bool readGltfPrimitive(const tinygltf::Model& model, const tinygltf::Prim
                                         gmat.emissiveFactor[2]);
                 }
 
-                mat.baseColorTex = extractGltfImage(model, pbr.baseColorTexture.index);
+                mat.baseColorTex = extractGltfImage(model, pbr.baseColorTexture.index, images);
                 mat.metallicRoughnessTex =
-                    extractGltfImage(model, pbr.metallicRoughnessTexture.index);
-                mat.normalTex = extractGltfImage(model, gmat.normalTexture.index);
-                mat.emissiveTex = extractGltfImage(model, gmat.emissiveTexture.index);
-                mat.aoTex = extractGltfImage(model, gmat.occlusionTexture.index);
+                    extractGltfImage(model, pbr.metallicRoughnessTexture.index, images);
+                mat.normalTex = extractGltfImage(model, gmat.normalTexture.index, images);
+                mat.emissiveTex = extractGltfImage(model, gmat.emissiveTexture.index, images);
+                mat.aoTex = extractGltfImage(model, gmat.occlusionTexture.index, images);
                 mat.name = gmat.name;
                 mat.doubleSided = gmat.doubleSided;
                 mat.extrasJson = gmat.extras_json_string;
@@ -302,6 +302,7 @@ CpuModel ModelImporter::loadCpu(const std::string& path) {
             for (int root : model.scenes[sceneIdx].nodes) walk(root, Mat4::identity());
     }
 
+    GltfImages images;
     for (size_t meshIdx = 0; meshIdx < model.meshes.size(); ++meshIdx) {
         const auto& mesh = model.meshes[meshIdx];
         for (const auto& prim : mesh.primitives) {
@@ -310,7 +311,7 @@ CpuModel ModelImporter::loadCpu(const std::string& path) {
 
             RenderMesh renderMesh;
             CpuMaterial mat;
-            if (!readGltfPrimitive(model, prim, renderMesh, mat, false)) continue;
+            if (!readGltfPrimitive(model, prim, renderMesh, mat, false, images)) continue;
 
             // Bake the node's world transform into the geometry (positions as
             // points, normals/tangents as directions), so every backend gets the
@@ -346,11 +347,12 @@ CpuTree ModelImporter::loadCpuTree(const std::string& path) {
         return out;
     }
     out.meshes.resize(model.meshes.size());
+    GltfImages images;
     for (size_t mi = 0; mi < model.meshes.size(); ++mi)
         for (const auto& prim : model.meshes[mi].primitives) {
             if (prim.mode != -1 && prim.mode != TINYGLTF_MODE_TRIANGLES) continue;
             CpuMesh m;
-            if (readGltfPrimitive(model, prim, m.geometry, m.material, true)) out.meshes[mi].push_back(std::move(m));
+            if (readGltfPrimitive(model, prim, m.geometry, m.material, true, images)) out.meshes[mi].push_back(std::move(m));
         }
     out.nodes.resize(model.nodes.size());
     for (size_t ni = 0; ni < model.nodes.size(); ++ni) {
@@ -372,38 +374,40 @@ CpuTree ModelImporter::loadCpuTree(const std::string& path) {
     return out;
 }
 
+RenderMaterial ModelImporter::uploadMaterial(const CpuMaterial& from, Renderer& renderer, UploadedImages& uploaded) {
+    const auto upload = [&](const CpuImage& img) -> TextureHandle {
+        if (!img.valid()) return TextureHandle{};
+        const UploadedImages::const_iterator it = uploaded.find(img.pixels);
+        if (it != uploaded.end()) return it->second;
+        const TextureHandle h = renderer.uploadTexture(img.width, img.height, img.channels, img.pixels->data());
+        uploaded[img.pixels] = h;
+        return h;
+    };
+    RenderMaterial mat;
+    mat.albedo = from.baseColor;
+    mat.opacity = from.opacity;
+    mat.metallic = from.metallic;
+    mat.roughness = from.roughness;
+    mat.emission = from.emission;
+    mat.albedoMap = upload(from.baseColorTex);
+    mat.metallicRoughnessMap = upload(from.metallicRoughnessTex);
+    mat.normalMap = upload(from.normalTex);
+    mat.emissiveMap = upload(from.emissiveTex);
+    mat.aoMap = upload(from.aoTex);
+    if (from.doubleSided) mat.flags |= RenderMaterial::FLAG_TWO_SIDED;
+    return mat;
+}
+
 ImportedModel ModelImporter::load(const std::string& path, Renderer& renderer) {
     auto cached = cache.find(path);
     if (cached != cache.end()) return cached->second;
 
     CpuModel cpu = loadCpu(path);
-    std::unordered_map<const std::vector<uint8_t>*, TextureHandle> texCache;
-    auto upload = [&](const CpuImage& img) -> TextureHandle {
-        if (!img.valid()) return TextureHandle{};
-        // Dedup by the underlying pixel buffer (shared glTF images upload once).
-        auto it = texCache.find(&img.pixels);
-        if (it != texCache.end()) return it->second;
-        TextureHandle h = renderer.uploadTexture(img.width, img.height,
-                                                 img.channels, img.pixels.data());
-        texCache[&img.pixels] = h;
-        return h;
-    };
-
+    UploadedImages uploaded;
     ImportedModel result;
     for (auto& cm : cpu.meshes) {
-        RenderMaterial mat;
-        mat.albedo = cm.material.baseColor;
-        mat.opacity = cm.material.opacity;
-        mat.metallic = cm.material.metallic;
-        mat.roughness = cm.material.roughness;
-        mat.emission = cm.material.emission;
-        mat.albedoMap = upload(cm.material.baseColorTex);
-        mat.metallicRoughnessMap = upload(cm.material.metallicRoughnessTex);
-        mat.normalMap = upload(cm.material.normalTex);
-        mat.emissiveMap = upload(cm.material.emissiveTex);
-        mat.aoMap = upload(cm.material.aoTex);
         MeshHandle mh = renderer.uploadMesh(cm.geometry);
-        result.meshes.push_back({mh, mat});
+        result.meshes.push_back({mh, uploadMaterial(cm.material, renderer, uploaded)});
     }
 
     cache[path] = result;

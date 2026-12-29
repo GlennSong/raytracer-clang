@@ -36,6 +36,10 @@ struct CharacterKit {
     };
 
     std::string dir, rig, forward;
+    // ONE PARTICULAR PERSON (`as_made = true` in the manifest), not a set of parts to deal people from: every mesh of
+    // the body is drawn, in the file's own materials and pictures, and the outfits and palettes below are empty.
+    bool asMade = false;
+    Real height = 0;                               // how tall it stands in the world (m); 0: the file's own size
     std::map<std::string, Body> bodies;            // "adult" -> its rig, meshes, clips
     std::map<std::string, std::string> clipNames;  // engine clip -> the file's animation
     // LOOPS ON THE SPOT by what the person is doing ("wait": stood still a while, alone): each the same length,
@@ -69,7 +73,8 @@ Real standingHeight(const CharacterKit& kit, const std::string& body);
 KitPerson dealKitPerson(const CharacterKit& kit, const std::string& body, uint64_t seed);
 
 // The person's meshes on the body's skeleton, painted (linear colour): the body's regions coloured by the outfit
-// (hidden regions left out) and the pieces (everyone's, the bottom's, the hair, the shoe) coloured by slot.
+// (hidden regions left out) and the pieces (everyone's, the bottom's, the hair, the shoe) coloured by slot. An
+// `as_made` kit's meshes come as the file has them.
 std::vector<SkinnedMesh> kitPersonMeshes(const CharacterKit& kit, const KitPerson& person);
 
 }  // namespace anim

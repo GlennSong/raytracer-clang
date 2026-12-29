@@ -100,6 +100,12 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
     };
     kit.rig = str("rig", "ours");
     kit.forward = str("forward", "+z");
+    lua_getfield(L, -1, "as_made");
+    kit.asMade = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "height");
+    kit.height = lua_isnumber(L, -1) ? static_cast<Real>(lua_tonumber(L, -1)) : Real(0);
+    lua_pop(L, 1);
     lua_getfield(L, -1, "bodies");
     files = stringMap(L, -1);
     lua_pop(L, 1);
@@ -325,6 +331,7 @@ std::vector<SkinnedMesh> kitPersonMeshes(const CharacterKit& kit, const KitPerso
     std::vector<SkinnedMesh> out;
     std::map<std::string, CharacterKit::Body>::const_iterator b = kit.bodies.find(person.body);
     if (b == kit.bodies.end()) return out;
+    if (kit.asMade) return b->second.model.meshes;
     const CharacterKit::Outfit none;
     auto outfit = [](const std::map<std::string, CharacterKit::Outfit>& m, const std::string& k,
                      const CharacterKit::Outfit& fallback) -> const CharacterKit::Outfit& {
@@ -349,17 +356,17 @@ std::vector<SkinnedMesh> kitPersonMeshes(const CharacterKit& kit, const KitPerso
     for (const SkinnedMesh& m : b->second.model.meshes) {
         std::string slot;
         if (m.name == "body") {
-            if (m.material.rfind(regionTag, 0) != 0) continue;
-            const std::string region = m.material.substr(regionTag.size());
+            if (m.material.name.rfind(regionTag, 0) != 0) continue;
+            const std::string region = m.material.name.substr(regionTag.size());
             if (has(top.hides, region) || has(bottom.hides, region)) continue;
             slot = has(top.colours, region) ? "top" : has(bottom.colours, region) ? "bottom" : "skin";
         } else {
             if (!pieces.count(m.name)) continue;
-            slot = m.material.rfind(slotTag, 0) == 0 ? m.material.substr(slotTag.size()) : "skin";
+            slot = m.material.name.rfind(slotTag, 0) == 0 ? m.material.name.substr(slotTag.size()) : "skin";
         }
         SkinnedMesh copy = m;
-        copy.baseColor = colourOf(slot);
-        MeshBuilder::paint(copy.bind, copy.baseColor);
+        copy.material.baseColor = colourOf(slot);
+        MeshBuilder::paint(copy.bind, copy.material.baseColor);
         out.push_back(std::move(copy));
     }
     return out;
