@@ -20,7 +20,7 @@
 
 namespace engine {
 
-constexpr uint32_t kTreeCacheVersion = 5;   // 5: a further level's leaves held to a limit (#451); bump when the growers change between commits; 2: ProcRng (ADR-0265); 4: leaf tufts (ADR-0780)
+constexpr uint32_t kTreeCacheVersion = 6;   // 5: a further level's leaves held to a limit (#451); bump when the growers change between commits; 2: ProcRng (ADR-0265); 4: leaf tufts (ADR-0780)
 
 // The key: the recipe file (its path, hashed by content), what the loader asks for. 0: no cache (RT_TREE_CACHE=0, or
 // the file unreadable).

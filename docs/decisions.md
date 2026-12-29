@@ -34676,7 +34676,47 @@ from about 50,000 triangles to 10,600 past 130 m. No frame time could be measure
 
 **Not done.** Vulkan packs its meshes in the same order now and has the groups, but still draws each mesh whole; none of it has
 been compiled or run there. The widest shadow map still draws 3.8 M triangles: the buildings' simple far shapes could cast there for
-the near ones, as the trees' do (ADR-0584), and cars and young conifers cast at full detail. The far oak's leaves stand a little apart from
+the near ones, as the trees' do (ADR-0584), and cars and palms cast at full detail (done in ADR-0808). The far oak's leaves stand a little apart from
 its limbs, whose thinnest are left out.
+
+---
+
+## ADR-0808 — In the widest shadow map, buildings and cars cast by their simple forms; palms get lighter with distance
+
+**Context.** Of the 6.2 M triangles the shadow maps still drew at the start of `ci_town`, 3.8 M were in the widest one, which
+reaches about 220 m at 22 cm a texel: buildings 1.8 M, trees 1.0 M, cars 0.6 M. Forest and park trees already cast there by a
+simple far form (ADR-0584, ADR-0586). Buildings and cars did not, and most of the trees' share was 40 palms: a palm had no
+lighter form at all, 19,360 triangles of leaflets at any distance, on screen as well.
+
+**Decision.** The same near and far pair for all of them, in the flags the renderers already read.
+- **Buildings.** A square's buildings cast by their outlines (ADR-0800), one mesh a square. The outline is grown for it as
+  `FacadeDetail::Shadow`: its roof lies at the real deck, inside a real parapet. The far city's own outline closes across the
+  parapet's top, and casting with that put every roof in shade.
+- **What has no outline** goes on casting for itself. Fences, lamp poles and a depot's shed share their parts with the buildings,
+  so it is settled by place: triangles more than 1.5 m outside every building's plan (`outsidePlans`) are kept as a caster of their own.
+- **Cars.** The far stand-in (ADR-0570, about 800 triangles) casts for the near and middle bodies.
+- **Palms.** Past 50 m half the leaflets, past 110 m a quarter, each wider by as much, on the same fronds
+  (`addFrondCrown`'s `coarse`). Every leaflet is still drawn from the random stream, so it is the same palm at every distance.
+
+`RT_FAR_SHADOWS=0` has the buildings cast in full: the A/B.
+
+**Tried and dropped.** Street trees casting by the park trees' crossed cards: with the sun high the palms lost their shadows and
+round trees part of theirs.
+
+**Measured** in `ci_town` on the M3, at the start of play:
+
+| triangles | before | after |
+|---|---|---|
+| the widest shadow map | 3.8 M | 1.65 M |
+| a palm past 110 m | 22,000 | 4,700 |
+
+The buildings' share alone, twice each way in turn with `RT_FAR_SHADOWS=0`: that map takes 2.2 to 2.8 ms where it took 4.5. The
+whole frame, 38 to 45 ms against 44 to 45, is within what a busy Mac moves it by. The palms' and cars' saving was counted in
+triangles and not timed. At seven fixed cameras in full sun the pictures match but for what is listed below.
+
+**What differs.** Within the widest map the glass is solid, so the sun no longer falls on a lobby's floor more than about 70 m
+away, and a lattice tower's bracing does not shade the wall behind it.
+
+**Not done.** Vulkan reads the same flags and gets all of this, but none of it has been run there.
 
 ---

@@ -729,12 +729,18 @@ void appendLotMassBox(RenderMesh& out, const LotBuilding& lot,
                       const Vec3& sideColor, const Vec3& roofColor,
                       Real bottomY = std::numeric_limits<Real>::quiet_NaN());
 
+// What of `mesh` no outline stands for (ADR-0808): its triangles whose middle is over none of `plans`, nor within `margin`
+// metres of one -- a yard's fence, a car park's lamp poles, a depot's shed, that share their parts with the buildings.
+RenderMesh outsidePlans(const RenderMesh& mesh, const std::vector<Poly2>& plans, Real margin);
+// The plans of the buildings appendLotShape draws for `lot`; its own plan where it has none grown (the box).
+void appendLotPlans(std::vector<Poly2>& plans, const LotBuilding& lot);
+
 // THE SAME LOT BY ITS REAL OUTLINE (ADR-0800): each of its buildings grown again as FacadeDetail::Shape from the plan and
 // parameters it was grown from, so its steps, roof and spire are the near building's own. Glass goes to `glass`, the rest
 // to `masonry`, in the colours the near parts wear; walls carry the window grid above, everything else its dark cell.
 // `bottomY` as above. False, and nothing appended, for a lot with no grown building: it keeps the box.
 bool appendLotShape(RenderMesh& masonry, RenderMesh& glass, const LotBuilding& lot,
-                    Real bottomY = std::numeric_limits<Real>::quiet_NaN());
+                    Real bottomY = std::numeric_limits<Real>::quiet_NaN(), FacadeDetail detail = FacadeDetail::Shape);
 
 // WHAT PICTURES OF THE FAR CITY WOULD COST (docs/far-buildings-plan.md, step 1): the shapes' triangles, and the texels
 // of each one's walls and roofs at `texel` metres -- all of them, and once for each building that is its own (two of the

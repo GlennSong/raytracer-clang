@@ -295,6 +295,61 @@ TEST_CASE(shape_detail_keeps_the_silhouette_every_recipe) {
     CHECK(sum / count < 150);
 }
 
+// What casts for a near building must not shade it: its roof no higher than the real deck, its parapet standing round that
+TEST_CASE(an_outline_that_casts_leaves_the_roof_in_the_sun) {
+    const Poly2 plan = {{-15, -12}, {15, -12}, {15, 12}, {-15, 12}};
+    const auto overhead = [](const BuildingMesh& b) {   // the highest surface over the middle of the roof
+        double top = -1e9;
+        for (const RenderMesh& p : b.parts)
+            for (std::size_t k = 0; k + 2 < p.indices.size(); k += 3) {
+                const Vec3 &a = p.vertices[p.indices[k]].position, &q = p.vertices[p.indices[k + 1]].position, &r = p.vertices[p.indices[k + 2]].position;
+                const double x = 5.3, z = 3.1;   // (off the middle, clear of a lift's housing)
+                const double d = (q.z - r.z) * (a.x - r.x) + (r.x - q.x) * (a.z - r.z);
+                if (std::fabs(d) < 1e-9) continue;
+                const double u = ((q.z - r.z) * (x - r.x) + (r.x - q.x) * (z - r.z)) / d, v = ((r.z - a.z) * (x - r.x) + (a.x - r.x) * (z - r.z)) / d;
+                if (u < 0 || v < 0 || u + v > 1) continue;
+                top = std::max(top, static_cast<double>(u * a.y + v * q.y + (1 - u - v) * r.y));
+            }
+        return top;
+    };
+    const auto highest = [](const BuildingMesh& b) {
+        double y = -1e9;
+        for (const RenderMesh& p : b.parts) for (const Vertex& v : p.vertices) y = std::max(y, static_cast<double>(v.position.y));
+        return y;
+    };
+    BuildingParams p;
+    p.floors = 4;
+    p.parapet = 1.1;
+    const BuildingMesh flat = growPlanBuilding(plan, p, 0.0, FacadeDetail::Flat);
+    const BuildingMesh shape = growPlanBuilding(plan, p, 0.0, FacadeDetail::Shape);
+    const BuildingMesh caster = growPlanBuilding(plan, p, 0.0, FacadeDetail::Shadow);
+    CHECK(overhead(shape) > overhead(flat) + 0.5);   // (the outline's own roof lies across the parapet's top)
+    CHECK(overhead(caster) <= overhead(flat) + 0.01);
+    CHECK(overhead(caster) > overhead(flat) - 0.2);
+    CHECK(std::fabs(highest(caster) - highest(flat)) < 0.2);   // ...and it reaches as high
+    CHECK(tris(caster) < 100);
+}
+
+// THE BUILDINGS' SHADOW PAIR (ADR-0808): an outline casts for its building; a fence beside it, in the same part, casts for itself
+TEST_CASE(what_stands_off_every_building_keeps_its_own_shadow) {
+    const std::vector<Poly2> plans = {{{0, 0}, {20, 0}, {20, 6}, {6, 6}, {6, 20}, {0, 20}},   // an L: its corner yard is open
+                                      {{500, 500}, {510, 500}, {510, 510}, {500, 510}}};
+    RenderMesh mesh;
+    const auto post = [&](Real x, Real z) {
+        MeshBuilder::emitQuad(mesh, Vec3(x - 0.1, 0, z), Vec3(x + 0.1, 0, z), Vec3(x + 0.1, 3, z), Vec3(x - 0.1, 3, z), Vec3(0, 0, 1), Vec3(1, 1, 1));
+    };
+    post(3, 3);     // in the building
+    post(10, 7);    // a sill's reach from its wall
+    post(14, 14);   // in the yard
+    post(60, 0);    // across the road
+    const RenderMesh rest = outsidePlans(mesh, plans, 1.5);
+    CHECK(rest.indices.size() == 12);
+    CHECK(rest.vertices.size() == 8);
+    for (const Vertex& v : rest.vertices) CHECK(v.position.x > 13);
+    CHECK(outsidePlans(mesh, {}, 1.5).indices.size() == mesh.indices.size());
+    CHECK(outsidePlans(RenderMesh{}, plans, 1.5).indices.empty());
+}
+
 // THE FAR CITY'S PICTURES (ADR-0801): windows and walls where the flat building has them, the light they give back kept, and
 // at night the same panes lit
 TEST_CASE(far_pictures_show_the_flat_building) {

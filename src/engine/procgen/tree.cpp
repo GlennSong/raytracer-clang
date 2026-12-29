@@ -2523,7 +2523,8 @@ TreeMesh skinTree(const ModuleString& s, const TreeParams& params, uint32_t seed
         for (const SkeletonNode& n : nodes) {
             if (!n.isTip) continue;
             const Vec3 up = n.parent >= 0 ? normalize(n.pos - nodes[n.parent].pos) : n.heading;
-            addFrondCrown(params.fronds, n.pos, up, n.radius, seed ^ static_cast<uint32_t>(&n - nodes.data()), out.leaves, out.branches);
+            addFrondCrown(params.fronds, n.pos, up, n.radius, seed ^ static_cast<uint32_t>(&n - nodes.data()), out.leaves, out.branches,
+                          params.leafLod);
         }
     } else if (params.leaves) {
         ProcUniform<float> tilt(-0.5f, 0.5f);

@@ -1378,16 +1378,26 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             // has no distance of its own: it draws to the level's simBody distance (DrawPolicy).
             const bool hasMid = assets && !midMesh.vertices.empty() && midFrom > 0;
             const bool hasFar = assets && !farMesh.vertices.empty() && farFrom > 0 && (!hasMid || farFrom > midFrom);
+            // A SHADOW PAIR (ADR-0584, ADR-0808): in the widest shadow map, 22 cm a texel, the far stand-in casts for the car
+            // at any distance, and nothing nearer casts there.
+            const uint32_t nearHalf = hasFar ? engine::RenderMaterial::FLAG_SHADOW_NEAR_HALF : 0u;
             Entity me{}, fe{};
             if (hasMid || hasFar) {
                 const Real nearTo = hasMid ? midFrom : farFrom;
                 g.drawDistance = nearTo;
+                g.material.flags |= nearHalf;
                 for (Entity ne : {carGlassGroups_.back(), carGlassOpaqueGroups_.back(), carInteriorGroups_.back()})
-                    if (InstanceGroup* ng = ne.valid() ? world.get<InstanceGroup>(ne) : nullptr) ng->drawDistance = nearTo;
+                    if (InstanceGroup* ng = ne.valid() ? world.get<InstanceGroup>(ne) : nullptr) {
+                        ng->drawDistance = nearTo;
+                        ng->material.flags |= nearHalf;
+                    }
                 if (!carDoorLeaves_.empty() && carDoorLeaves_.size() == carGroups_.size() + 1)
                     for (const DoorLeafGroups& lg : carDoorLeaves_.back())
                         for (Entity ne : {lg.paint, lg.glass})
-                            if (InstanceGroup* ng = ne.valid() ? world.get<InstanceGroup>(ne) : nullptr) ng->drawDistance = nearTo;
+                            if (InstanceGroup* ng = ne.valid() ? world.get<InstanceGroup>(ne) : nullptr) {
+                                ng->drawDistance = nearTo;
+                                ng->material.flags |= nearHalf;
+                            }
             }
             if (hasMid) {
                 midTriangles += static_cast<int>(midMesh.indices.size() / 3);
@@ -1407,6 +1417,11 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 fg.mesh = assets->acquireMesh(farMesh, "city:carfar" + std::to_string(v));
                 fg.drawDistance = 0;
                 fg.minDistance = farFrom;
+                fg.material.flags = (fg.material.flags & ~nearHalf) | engine::RenderMaterial::FLAG_SHADOW_FAR_HALF | engine::RenderMaterial::FLAG_LOD_BAND;
+                // (the band keeps it out of the nearer maps close by; it is whole before the distance it is drawn from)
+                constexpr float kBandStart = 4.0f, kBandEnd = 2.0f;   // metres short of that
+                fg.material.lodIn0 = static_cast<float>(farFrom) - kBandStart;
+                fg.material.lodIn1 = static_cast<float>(farFrom) - kBandEnd;
                 world.add<InstanceGroup>(fe, fg);
             }
             world.add<InstanceGroup>(e, g);

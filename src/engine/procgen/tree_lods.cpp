@@ -209,7 +209,7 @@ std::vector<RecipeTreeLevel> growRecipeLevels(const TreeRecipe& r, uint32_t seed
                        double b0, double b1) {
         std::map<std::string, double> o = overrides;
         if (!r.fronds.set) o["foliage"] = r.leafKit.set ? 2.0 : 0.0;
-        if (r.leafKit.set && !o.count("leafLod")) o["leafLod"] = leafLod;
+        if ((r.leafKit.set || r.fronds.set) && !o.count("leafLod")) o["leafLod"] = leafLod;
         o["joints"] = 0.0;
         if (!o.count("woodMinRadius")) o["woodMinRadius"] = r.shrub ? woodShrub : wood;
         if (!o.count("ringSegments")) o["ringSegments"] = sides;
@@ -223,8 +223,10 @@ std::vector<RecipeTreeLevel> growRecipeLevels(const TreeRecipe& r, uint32_t seed
         F.minDistance = std::max(0.0, b0 - 4.0);
         out.push_back(std::move(F));
     };
-    if (light) lighter(3.5, 0.035, 0.012, 5.0, 4000.0, 500.0, bands.mid0, bands.mid1);
-    if (light && bands.light1 > bands.light0) lighter(6.0, 0.07, 0.025, 4.0, 1500.0, 200.0, bands.light0, bands.light1);
+    // (a palm's leaflets, half of them and then a quarter: it wore its nearest level's 19,000 triangles at any distance)
+    const bool palm = r.fronds.set;
+    if (light) lighter(palm ? 2.0 : 3.5, 0.035, 0.012, 5.0, 4000.0, 500.0, bands.mid0, bands.mid1);
+    if (light && bands.light1 > bands.light0) lighter(palm ? 4.0 : 6.0, 0.07, 0.025, 4.0, 1500.0, 200.0, bands.light0, bands.light1);
     return out;
 }
 

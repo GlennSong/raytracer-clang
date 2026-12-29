@@ -991,7 +991,8 @@ Real stairWallDoorX(Real wallLen, const BuildingParams& params);
 // (lot-system-plan §15.2).
 // Shape is the far city's (ADR-0800): the building's outline alone -- its storeys' walls joined wherever the outline holds,
 // a deck at each setback, and the same roof, crown and spire as the other two -- with no openings and no dressing.
-enum class FacadeDetail : uint8_t { Full, Flat, Shape };
+// Shadow: the Shape as a caster near by (ADR-0808): its roof lies at the real deck, inside its parapet, not across the top.
+enum class FacadeDetail : uint8_t { Full, Flat, Shape, Shadow };
 
 // THE CURTAIN STYLE a glass facade is drawn in (skyscrapers NYC variety M2; the numbers live on BuildingParams:
 // glassTint, mullionTone, fins, curtainBay, spandrelFrac). The defaults are the curtain wall as it always was:

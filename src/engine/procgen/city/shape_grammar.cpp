@@ -6998,7 +6998,8 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
     // planes, parapet, steeple/spire/dome) are kept. Every `full &&` gate
     // below is this switch.
     const bool full = detail == FacadeDetail::Full;
-    const bool shape = detail == FacadeDetail::Shape;   // (the outline: emitShapeWalls, then the roof below)
+    const bool caster = detail == FacadeDetail::Shadow;
+    const bool shape = detail == FacadeDetail::Shape || caster;   // (the outline: emitShapeWalls, then the roof below)
     Poly2 plan = planIn;
     if (plan.size() < 3) return out;
     ensureCCW(plan);
@@ -7600,7 +7601,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         params.roofStyle != BuildingParams::RoofStyle::Sawtooth && rectish && pitchedRoofFits(cur, params);
     Real roofRise = 0;
     if (shape) {   // (a parapet is under a pixel deep where this is seen: the walls run up to its top, and the roof lies there)
-        const Real top = y + (sawtooth || pitched ? Real(0) : std::max(Real(0), params.parapet));
+        const Real top = y + (sawtooth || pitched || caster ? Real(0) : std::max(Real(0), params.parapet));
         emitShapeWalls(out, storeys, skin, params, wallColor, baseY, top);
         RenderMesh deck;
         const Poly2& over = skin.size() == storeys.size() && skin.back().size() >= 3 ? skin.back() : cur;
@@ -7696,7 +7697,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
             emitPlanSlab(out, deck.size() == cur.size() ? deck : cur, y + 0.05, 0.2, PartId::Roof,
                          roofDeckColour(params));
         }
-        if (params.parapet > 0 && !shape) {
+        if (params.parapet > 0 && (!shape || caster)) {
             // The lip continues the FACADE material (a brick building has a
             // brick parapet) with a trim coping; glass/solid facades keep the
             // whole lip in trim so the ring doesn't read as floating cladding.

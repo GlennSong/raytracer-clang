@@ -8197,7 +8197,7 @@ void appendLotMassBox(RenderMesh& out, const LotBuilding& lot,
                             Vec3(0, 1, 0), roofColor, rc, rc, rc, rc, rc, rc, rc, rc);
 }
 
-bool appendLotShape(RenderMesh& masonry, RenderMesh& glass, const LotBuilding& lot, Real bottomY) {
+bool appendLotShape(RenderMesh& masonry, RenderMesh& glass, const LotBuilding& lot, Real bottomY, FacadeDetail detail) {
     // As the near buildings are drawn (level_loader's part materials): the vertex's colour times its part's.
     const Vec3 kNearWall(0.80, 0.78, 0.75);
     constexpr Real kWindowShade = 0.92;   // a wall's dark windows, spread over it
@@ -8205,7 +8205,7 @@ bool appendLotShape(RenderMesh& masonry, RenderMesh& glass, const LotBuilding& l
     constexpr double kLevel = 0.3;        // (a face whose normal rises more than this is a roof, not a wall)
     bool any = false;
     for (const BuildingUnit& unit : lot.units) {
-        const BuildingMesh b = growPlanBuilding(unit.plan, unit.params, unit.baseY, FacadeDetail::Shape);
+        const BuildingMesh b = growPlanBuilding(unit.plan, unit.params, unit.baseY, detail);
         for (const RenderMesh& part : b.parts) {
             const PartId id = static_cast<PartId>(part.materialIndex);
             const bool pane = id == PartId::Glass || id == PartId::GlassLit, wall = id == unit.params.wallPart;
@@ -8230,6 +8230,60 @@ bool appendLotShape(RenderMesh& masonry, RenderMesh& glass, const LotBuilding& l
         }
     }
     return any;
+}
+
+void appendLotPlans(std::vector<Poly2>& plans, const LotBuilding& lot) {
+    for (const BuildingUnit& unit : lot.units) plans.push_back(unit.plan);
+    if (lot.units.empty() && lot.plan.size() >= 3) plans.push_back(lot.plan);
+}
+
+RenderMesh outsidePlans(const RenderMesh& mesh, const std::vector<Poly2>& plans, Real margin) {
+    RenderMesh out;
+    if (mesh.vertices.empty()) return out;
+    // the plans near it, each with its box
+    struct Near { const Poly2* plan; Vec2 lo, hi; };
+    Vec2 lo(mesh.vertices[0].position.x, mesh.vertices[0].position.z), hi = lo;
+    for (const Vertex& v : mesh.vertices) {
+        lo = Vec2(std::min(lo.x, v.position.x), std::min(lo.y, v.position.z));
+        hi = Vec2(std::max(hi.x, v.position.x), std::max(hi.y, v.position.z));
+    }
+    std::vector<Near> near;
+    for (const Poly2& plan : plans) {
+        if (plan.size() < 3) continue;
+        Near n{&plan, {}, {}};
+        bounds(plan, n.lo, n.hi);
+        n.lo = n.lo - Vec2(margin, margin);
+        n.hi = n.hi + Vec2(margin, margin);
+        if (n.lo.x <= hi.x && n.hi.x >= lo.x && n.lo.y <= hi.y && n.hi.y >= lo.y) near.push_back(n);
+    }
+    const auto covered = [&](const Vec2& p) {
+        for (const Near& n : near) {
+            if (p.x < n.lo.x || p.x > n.hi.x || p.y < n.lo.y || p.y > n.hi.y) continue;
+            const Poly2& plan = *n.plan;
+            if (pointInPolygon(plan, p)) return true;
+            for (std::size_t i = 0; i < plan.size(); ++i) {
+                const Vec2 &a = plan[i], &b = plan[(i + 1) % plan.size()];
+                if (distance(p, lerp(a, b, std::clamp<Real>(segmentParam(p, a, b), 0, 1))) <= margin) return true;
+            }
+        }
+        return false;
+    };
+    constexpr uint32_t UNUSED = ~0u;
+    std::vector<uint32_t> at(mesh.vertices.size(), UNUSED);
+    for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        const Vec3 mid = (mesh.vertices[mesh.indices[i]].position + mesh.vertices[mesh.indices[i + 1]].position +
+                          mesh.vertices[mesh.indices[i + 2]].position) * (1.0 / 3.0);
+        if (covered(Vec2(mid.x, mid.z))) continue;
+        for (int k = 0; k < 3; ++k) {
+            uint32_t& to = at[mesh.indices[i + k]];
+            if (to == UNUSED) {
+                to = static_cast<uint32_t>(out.vertices.size());
+                out.vertices.push_back(mesh.vertices[mesh.indices[i + k]]);
+            }
+            out.indices.push_back(to);
+        }
+    }
+    return out;
 }
 
 FarCityCount countFarCity(const std::vector<LotBuilding>& lots, double texel) {

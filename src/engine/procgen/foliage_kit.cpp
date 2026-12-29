@@ -237,9 +237,18 @@ void buildBladePlant(const BladeSpec& sp, uint32_t seed, RenderMesh& leaves, Ren
 }
 
 void addFrondCrown(const FrondSpec& sp, const Vec3& top, const Vec3& upIn, float trunkRadius, uint32_t seed,
-                   RenderMesh& leaves, RenderMesh& wood) {
+                   RenderMesh& leaves, RenderMesh& wood, double coarse) {
     ProcRng rng(seed * 374761393u + 7u);
     ProcUniform<double> u01(0.0, 1.0);
+    // Which leaflets are worn, spread evenly along the frond. Every one is still drawn from `rng`, so a coarse crown's fronds
+    // stand where the full one's do.
+    const bool whole = coarse <= 1.0;
+    const int worn = whole ? sp.leaflets : std::min(sp.leaflets, std::max(kFewestLeaflets, static_cast<int>(std::lround(sp.leaflets / coarse))));
+    const double wider = static_cast<double>(sp.leaflets) / std::max(1, worn);
+    const auto wears = [&](int k) {
+        const int g = k * worn / std::max(1, sp.leaflets);
+        return k == static_cast<int>((g + 0.5) * wider);
+    };
     const Vec3 up = normalize(upIn);
     const Vec3 ref = std::fabs(up.y) < 0.9 ? Vec3(0, 1, 0) : Vec3(1, 0, 0);
     const Vec3 e1 = normalize(cross(up, ref)), e2 = cross(up, e1);
@@ -277,7 +286,7 @@ void addFrondCrown(const FrondSpec& sp, const Vec3& top, const Vec3& upIn, float
         }
         std::vector<double> radii;
         for (int i = 0; i <= n; ++i) radii.push_back(sp.rachisRadius * (1.0 - 0.75 * i / n) * (sp.fan ? 1.3 : 1.0));
-        RenderMesh tube = MeshBuilder::tube(pts, radii, 5);
+        RenderMesh tube = MeshBuilder::tube(pts, radii, whole ? 5 : 3);
         MeshBuilder::paint(tube, dead ? sp.skirtColor * 0.8 : sp.rachisColor);
         MeshBuilder::append(wood, tube);
         if (!sp.fan) {   // PINNATE: leaflets down both sides, angled forward, hanging, longest mid-frond
@@ -296,13 +305,13 @@ void addFrondCrown(const FrondSpec& sp, const Vec3& top, const Vec3& upIn, float
                     ld = normalize(ld + Vec3(0, 0.25, 0));   // (a V: the leaflets rise a little off the rachis)
                     BladeShape bs;
                     bs.length = lenK * (0.9 + 0.2 * u01(rng));
-                    bs.width = sp.leafletWidth;
+                    bs.width = sp.leafletWidth * wider;
                     bs.arch = sp.leafletDroop * (dead ? 1.6 : 0.8 + 0.4 * u01(rng));
                     bs.fold = 25.0;
                     bs.twist = 0.15;
                     bs.taper = 0.6;
-                    bs.segments = 3;
-                    addBlade(leaves, at, ld, fwd * -1.0, bs, colour, colour);
+                    bs.segments = whole ? 3 : 2;
+                    if (wears(k)) addBlade(leaves, at, ld, fwd * -1.0, bs, colour, colour);
                 }
             }
         } else {         // FAN: blades radiating from the petiole's tip, their tips hanging
@@ -317,13 +326,13 @@ void addFrondCrown(const FrondSpec& sp, const Vec3& top, const Vec3& upIn, float
                 Vec3 ld = normalize(fwd * std::cos(a) + side * std::sin(a) + fanUp * (0.25 + 0.08 * ((k % 2) ? 1 : -1)));
                 BladeShape bs;
                 bs.length = L * (1.0 - sp.petiole) * (0.85 + 0.15 * std::cos(a)) * (0.9 + 0.2 * u01(rng));
-                bs.width = sp.leafletWidth;
+                bs.width = sp.leafletWidth * wider;
                 bs.arch = sp.leafletDroop * (dead ? 1.6 : 0.6 + 0.6 * u01(rng));
                 bs.fold = 35.0;
                 bs.twist = 0.1;
                 bs.taper = 0.55;
-                bs.segments = 4;
-                addBlade(leaves, hub, ld, fwd * -1.0, bs, colour, colour);
+                bs.segments = whole ? 4 : 2;
+                if (wears(k)) addBlade(leaves, hub, ld, fwd * -1.0, bs, colour, colour);
             }
         }
     };

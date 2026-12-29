@@ -146,9 +146,11 @@ struct FrondSpec {
     Vec3 rachisColor{0.45, 0.40, 0.22};
     Vec3 skirtColor{0.33, 0.25, 0.16};
 };
-// The crown at `top` (the trunk heading `up` there): blades into `leaves`, rachises and petioles into `wood`.
+// The crown at `top` (the trunk heading `up` there): blades into `leaves`, rachises and petioles into `wood`. `coarse` over 1,
+// for far off: the same fronds with one leaflet in `coarse`, that much wider (at least kFewestLeaflets a side).
+constexpr int kFewestLeaflets = 6;
 void addFrondCrown(const FrondSpec& spec, const Vec3& top, const Vec3& up, float trunkRadius, uint32_t seed,
-                   RenderMesh& leaves, RenderMesh& wood);
+                   RenderMesh& leaves, RenderMesh& wood, double coarse = 1.0);
 
 }  // namespace engine
 

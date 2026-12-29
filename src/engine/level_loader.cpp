@@ -498,6 +498,36 @@ static std::pair<double, double> buildingTiers(const json& cs) {
     if (const char* e = std::getenv("RT_BUILDING_TIERS")) std::sscanf(e, "%lf,%lf", &t.first, &t.second);
     return t;
 }
+// THE BUILDINGS' SHADOW PAIR (ADR-0808): in the widest shadow map, 22 cm a texel, a building's outline (ADR-0800) casts for the
+// whole building, as a tree's far form does for the tree (ADR-0584).
+// RT_FAR_SHADOWS=0: the buildings themselves, the A/B.
+static bool outlinesCast(const json& cs) {
+    static const bool off = [] { const char* e = std::getenv("RT_FAR_SHADOWS"); return e && e[0] == '0'; }();
+    return !off && cs.value("detailDistance", 700.0) > 0;
+}
+constexpr float kNeverIn = 1e6f;   // metres: a far half that fades in past everything is in the widest map alone
+// The far half of a pair: cast in the widest map, drawn nowhere.
+static RenderMaterial farShadowMaterial() {
+    RenderMaterial m;
+    m.flags = RenderMaterial::FLAG_SHADOW_ONLY | RenderMaterial::FLAG_SHADOW_FAR_HALF | RenderMaterial::FLAG_LOD_BAND;
+    m.lodIn0 = kNeverIn;
+    m.lodIn1 = 2.0f * kNeverIn;
+    return m;
+}
+// A lot that is drawn far off as a building's outline: not a park or a green.
+static bool hasOutline(const engine::LotBuilding& lot) { return lot.height >= 1.5 && lot.pad.size() < 3; }
+static constexpr Real kOutlineMargin = 1.5;   // metres from a building's plan that its outline stands for: sills, canopies, steps
+// The parts an outline stands for: walls, roofs, their glass and frames, what is inside -- on a building. The same parts off
+// one (a fence, a lamp pole, a shed: outsidePlans) and the plant on the roofs have no outline, and go on casting their own.
+static bool isBuildingShell(PartId part) {
+    switch (part) {
+        case PartId::Wall: case PartId::Glass: case PartId::GlassLit: case PartId::Trim: case PartId::Roof: case PartId::Door:
+        case PartId::Brick: case PartId::Concrete: case PartId::Stucco: case PartId::Metal: case PartId::Siding: case PartId::Shingle:
+        case PartId::Interior: case PartId::InteriorFloor: case PartId::InteriorFloorTile: case PartId::InteriorFloorMarble:
+        case PartId::InteriorFloorCarpet: case PartId::Detail: return true;
+        default: return false;
+    }
+}
 // Aviation-beacon chunks are cut this fine so a roof's lamps flash on their own phase (skyscrapers v2 M4).
 static constexpr double kBeaconChunk = 24.0;
 static constexpr double kPaneEmission = 0.22;   // a lit pane's at full, before the physical sky's nits (the note where it is set)
@@ -8042,6 +8072,15 @@ bool LevelLoader::load(const std::string& path,
                     }
                     pp.ready = true; return pp;
                 };
+                const bool farShadows = outlinesCast(cs);
+                auto outlined = std::make_shared<std::vector<engine::Poly2>>();   // the plans of what casts by its outline
+                if (farShadows)
+                    for (const engine::LotBuilding& lb : grown.lots)
+                        if (hasOutline(lb)) engine::appendLotPlans(*outlined, lb);
+                const auto outsideOutlines = [outlined, farShadows](std::size_t slot, const RenderMesh& chunk) {
+                    return farShadows && !engine::isDrapedSlot(slot) && isBuildingShell(static_cast<PartId>(engine::baseSlot(slot)))
+                               ? engine::outsidePlans(chunk, *outlined, kOutlineMargin) : RenderMesh{};
+                };
                 // One chunk (a render cell's share of a part) → one Renderable. World-planar UVs are a
                 // per-vertex function of position and normal, so a chunk gets the UVs the whole part would.
                 World* worldP = &world;
@@ -8082,7 +8121,7 @@ bool LevelLoader::load(const std::string& path,
                 // COMMIT takes the chunk already uploaded: in place (spawnChunk) or converted on a
                 // residency worker and only copied here (the streamed cells, ADR-0096).
                 std::function<Entity(std::size_t, MeshHandle, const Vec3&, double, double, bool)> commitChunk =
-                    [protoFor, worldP, renderCell](
+                    [protoFor, worldP, renderCell, farShadows](
                         std::size_t slot, MeshHandle mesh, const Vec3& centroid, double minDist, double drawDist, bool scaleSmallParts) -> Entity {
                     World& world = *worldP;
                     const std::size_t pi = engine::baseSlot(slot);
@@ -8093,6 +8132,8 @@ bool LevelLoader::load(const std::string& path,
                     r.lodCell = renderCell > 0 ? renderCell : 250.0;   // every part of the cell swaps together
                     r.drawClass = engine::DrawClass::Structure;
                     r.mesh = mesh;   // world-space, unkeyed
+                    if (farShadows && isBuildingShell(static_cast<PartId>(pi)) && !engine::isDrapedSlot(slot))
+                        r.material.flags |= RenderMaterial::FLAG_SHADOW_NEAR_HALF;   // (its square's outline casts there)
                     Entity e = world.create();
                     Transform t;   // identity — the mesh sits in world space
                     world.add<Transform>(e, t);
@@ -8142,11 +8183,29 @@ bool LevelLoader::load(const std::string& path,
                     }
                     return e;
                 };
+                // The far half of what a chunk has off every building, kept or let go with the chunk
+                std::function<Entity(MeshHandle, double, double)> commitFarShadow = [worldP, renderCell](MeshHandle mesh, double minDist, double drawDist) {
+                    Renderable r;
+                    r.renderLayer = engine::LayerBuildings;
+                    r.drawClass = engine::DrawClass::Structure;
+                    r.material = farShadowMaterial();
+                    r.minDistance = minDist;
+                    if (drawDist > 0) r.drawDistance = drawDist;
+                    r.lodCell = renderCell > 0 ? renderCell : 250.0;
+                    r.mesh = mesh;
+                    const Entity e = worldP->create();
+                    worldP->add<Transform>(e, Transform{});
+                    worldP->add<PrevTransform>(e, PrevTransform{});
+                    worldP->add<Renderable>(e, r);
+                    return e;
+                };
                 tableReUV();
                 std::function<Entity(std::size_t, RenderMesh&, double, double, bool)> spawnChunk =
-                    [prepareChunk, commitChunk, beaconCentroid, assetsP](std::size_t slot, RenderMesh& chunk, double minDist, double drawDist, bool scale) -> Entity {
+                    [prepareChunk, commitChunk, beaconCentroid, assetsP, outsideOutlines, commitFarShadow](std::size_t slot, RenderMesh& chunk, double minDist, double drawDist, bool scale) -> Entity {
                     prepareChunk(slot, chunk);
                     if (chunk.vertices.empty()) return Entity{};
+                    if (const RenderMesh rest = outsideOutlines(slot, chunk); !rest.indices.empty())
+                        commitFarShadow(assetsP->acquireMesh(rest, ""), minDist, drawDist);
                     return commitChunk(slot, assetsP->acquireMesh(chunk, ""), beaconCentroid(slot, chunk), minDist, drawDist, scale);
                 };
                 // Whole parts (grown here, or a whole-part bundle): split per render cell now. One spawner
@@ -8198,8 +8257,8 @@ bool LevelLoader::load(const std::string& path,
                         // Two-phase (residency.h): read + drape + UVs + the GPU vertex conversion on a
                         // worker; the upload copy and the entities on the render thread.
                         struct Chunk { std::size_t slot; PreparedMesh mesh; Vec3 centroid; };
-                        struct Prepared { std::vector<Chunk> chunks; };
-                        it.prepare = [parts, bundle, prepareChunk, beaconCentroid, assetsP]() -> std::shared_ptr<void> {
+                        struct Prepared { std::vector<Chunk> chunks; std::vector<PreparedMesh> farShadows; };
+                        it.prepare = [parts, bundle, prepareChunk, beaconCentroid, assetsP, outsideOutlines]() -> std::shared_ptr<void> {
                             auto out = std::make_shared<Prepared>();
                             for (const engine::lotcache::LotCellPart& cp : parts) {
                                 RenderMesh chunk;
@@ -8218,12 +8277,14 @@ bool LevelLoader::load(const std::string& path,
                                 }
                                 prepareChunk(slot, chunk);
                                 if (chunk.vertices.empty()) continue;
+                                if (RenderMesh rest = outsideOutlines(slot, chunk); !rest.indices.empty())
+                                    out->farShadows.push_back(assetsP->prepareMesh(std::move(rest)));
                                 out->chunks.push_back({slot, assetsP->prepareMesh(std::move(chunk)), Vec3(0, 0, 0)});
                             }
                             return out;
                         };
                         const std::pair<int, int> coverKey{cx, cz};
-                        it.commit = [commitChunk, assetsP, ents, minD, maxD, scale, setCover, coverKey](std::shared_ptr<void> payload) -> std::size_t {
+                        it.commit = [commitChunk, commitFarShadow, assetsP, ents, minD, maxD, scale, setCover, coverKey](std::shared_ptr<void> payload) -> std::size_t {
                             auto* p = static_cast<Prepared*>(payload.get());
                             if (!p) return 0;
                             setCover(coverKey, +1);
@@ -8232,6 +8293,10 @@ bool LevelLoader::load(const std::string& path,
                                 bytes += c.mesh.vertexCount * 56 + c.mesh.indexCount * 4;
                                 const Entity e = commitChunk(c.slot, assetsP->acquirePrepared(std::move(c.mesh)), c.centroid, minD, maxD, scale);
                                 if (e.valid()) ents->push_back(e);
+                            }
+                            for (PreparedMesh& rest : p->farShadows) {
+                                bytes += rest.vertexCount * 56 + rest.indexCount * 4;
+                                ents->push_back(commitFarShadow(assetsP->acquirePrepared(std::move(rest)), minD, maxD));
                             }
                             return bytes;
                         };
@@ -8303,6 +8368,7 @@ bool LevelLoader::load(const std::string& path,
                 // the wall colour its facade never shows read as a pale slab by day and
                 // night beside the mirror-dark real towers; Glenn's skyline shot).
                 std::map<std::tuple<int, int, int>, RenderMesh> proxies;
+                std::map<std::pair<int, int>, RenderMesh> casting;   // what casts for each square in the widest shadow map
                 const char* shapes = std::getenv("RT_FAR_SHAPES");   // (RT_FAR_SHAPES=0: the plain boxes, the A/B)
                 const bool plainBoxes = shapes && shapes[0] == '0';
                 if (std::getenv("RT_FAR_COUNT")) {
@@ -8318,7 +8384,7 @@ bool LevelLoader::load(const std::string& path,
                 const double farTexel = plainBoxes || (picturesEnv && picturesEnv[0] == '0') ? 0.0 : cs.value("farPictures", 0.0);
                 std::map<std::pair<int, int>, std::vector<engine::FarLot>> pictured;
                 for (const engine::LotBuilding& lb : grown.lots) {
-                    if (lb.height < 1.5 || lb.pad.size() >= 3) continue;   // parks/greens: skip
+                    if (!hasOutline(lb)) continue;
                     const bool curtain = !lb.units.empty() && lb.units.front().params.curtainWall;
                     // Value-match the detail look (device: pop at the swap):
                     // real facades read darker than their wall colour because
@@ -8347,6 +8413,11 @@ bool LevelLoader::load(const std::string& path,
                     const Vec3 sideCol = curtain ? Vec3(0.10, 0.14, 0.18) : lb.color * 0.74;
                     // by its real outline (ADR-0800); the plain box only for a lot with no grown building in it
                     const int cx = (int)std::floor(lb.site.x / cell), cz = (int)std::floor(lb.site.y / cell);
+                    if (outlinesCast(cs)) {
+                        RenderMesh& m = casting[{cx, cz}];
+                        if (!engine::appendLotShape(m, m, lb, boxBottom, engine::FacadeDetail::Shadow))
+                            engine::appendLotMassBox(m, lb, sideCol, sideCol, boxBottom);
+                    }
                     if (farTexel > 0 && !lb.units.empty()) { pictured[{cx, cz}].push_back({&lb, boxBottom}); continue; }
                     if (plainBoxes || !engine::appendLotShape(proxies[{cx, cz, 0}], proxies[{cx, cz, 1}], lb, boxBottom))
                         engine::appendLotMassBox(proxies[{cx, cz, curtain ? 1 : 0}], lb, sideCol, Vec3(0.20, 0.20, 0.22), boxBottom);
@@ -8381,6 +8452,21 @@ bool LevelLoader::load(const std::string& path,
                     world.add<engine::NightGlow>(e, glow);
                     if (streamed) cellCover->proxies[ck].push_back(e);
                 };
+                // ...and a square's outline as the far half of its buildings' shadows: cast in the widest map, drawn nowhere
+                for (const auto& [key, mesh] : casting) {
+                    if (mesh.indices.empty()) continue;
+                    Renderable r;
+                    r.renderLayer = engine::LayerBuildings;
+                    r.drawClass = engine::DrawClass::Structure;
+                    r.material = farShadowMaterial();
+                    r.drawDistance = dd;
+                    r.lodCell = cell;
+                    r.mesh = assets.acquireMesh(mesh, "");
+                    const Entity e = world.create();
+                    world.add<Transform>(e, Transform{});
+                    world.add<PrevTransform>(e, PrevTransform{});
+                    world.add<Renderable>(e, r);
+                }
                 for (auto& [key, pmesh] : proxies) {
                     if (pmesh.vertices.empty()) continue;
                     const bool glass = std::get<2>(key) == 1;

@@ -8,7 +8,8 @@
 #include "../src/engine/scripting/tree_recipes_lua.h"
 #include "../src/engine/procgen/leaf_card.h"
 #include "../src/image.h"
-#include "../src/job_system.h"   // parallelRows
+#include "../src/job_system.h"
+#include "../src/engine/mesh_builder.h"   // parallelRows
 #include "../src/engine/procgen/material_recipes.h"
 
 #include <algorithm>
@@ -1432,6 +1433,47 @@ TEST_CASE(every_hero_holds_its_bark_budget_whatever_its_seed) {
         }
         std::printf("    [budget] %-14s hero bark at most %5zu of %5zu over six seeds\n", name.c_str(), hi, heroBarkBudget(*r));
         CHECK(hi <= heroBarkBudget(*r));
+    }
+}
+
+// A PALM FAR OFF (ADR-0808): the same crown on fewer, wider leaflets
+TEST_CASE(a_palm_is_lighter_far_off_and_the_same_palm) {
+    const TreeRecipeBook book = shipped();
+    RecipeLodBands bands;
+    bands.hero0 = 18; bands.hero1 = 24; bands.mid0 = 50; bands.mid1 = 60; bands.light0 = 110; bands.light1 = 130;
+    const auto area = [](const RenderMesh& m) {
+        double sum = 0;
+        for (std::size_t i = 0; i + 2 < m.indices.size(); i += 3) {
+            const Vec3 p = m.vertices[m.indices[i]].position;
+            sum += 0.5 * cross(m.vertices[m.indices[i + 1]].position - p, m.vertices[m.indices[i + 2]].position - p).length();
+        }
+        return sum;
+    };
+    for (const char* name : {"coconut_palm", "royal_palm", "fan_palm"}) {
+        const TreeRecipe* r = book.find(name);
+        CHECK(r != nullptr);
+        if (!r) continue;
+        const std::vector<RecipeTreeLevel> levels = growRecipeLevels(*r, 5u, {}, bands);
+        CHECK(levels.size() == 3u);
+        if (levels.size() != 3u) continue;
+        Vec3 lo0, hi0;
+        for (std::size_t k = 0; k < levels.size(); ++k) {
+            const RenderMesh& m = levels[k].tree.leaves;
+            Vec3 lo(1e9, 1e9, 1e9), hi(-1e9, -1e9, -1e9);
+            for (const Vertex& v : m.vertices) {
+                lo = Vec3(std::min(lo.x, v.position.x), std::min(lo.y, v.position.y), std::min(lo.z, v.position.z));
+                hi = Vec3(std::max(hi.x, v.position.x), std::max(hi.y, v.position.y), std::max(hi.z, v.position.z));
+            }
+            if (k == 0) { lo0 = lo; hi0 = hi; }
+            const RenderMesh& near = levels[0].tree.leaves;
+            std::printf("    [palm] %s level %zu: %zu + %zu triangles, %.0f%% of the leaf\n", name, k, levels[k].tree.branches.indices.size() / 3,
+                        m.indices.size() / 3, 100.0 * area(m) / area(near));
+            CHECK((lo - lo0).length() < 0.5);
+            CHECK((hi - hi0).length() < 0.5);
+            CHECK(area(m) > 0.8 * area(near));
+            CHECK(area(m) < 1.2 * area(near));
+            if (k > 0) CHECK(m.indices.size() * 1.6 < levels[k - 1].tree.leaves.indices.size());
+        }
     }
 }
 
