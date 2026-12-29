@@ -9,7 +9,9 @@
 #include "engine/mesh_builder.h"
 #include "log.h"
 #include "engine/procgen/city/roads/lanes/polyline_ops.h"
+#include "engine/procgen/city/roads/lanes/road_sheet.h"         // mergeRoadSheet: the road in its larger triangles
 #include "engine/procgen/city/roads/lanes/geom2d.h"
+#include "engine/procgen/city/polyline.h"                       // simplifyRun
 #include "engine/procgen/city/rail_track.h"
 #include "rt_math.h"
 #include "../../../../../job_system.h"   // parallelRows: the shared pool (ADR-0288)
@@ -51,7 +53,7 @@ const Vec3 kAsphalt(0.085f, 0.085f, 0.090f), kConcrete(0.80f, 0.79f, 0.75f), kSi
 // covers a neighbour's side (slab's side rule)
 constexpr double kSidewalkThick = 0.42, kShoulderThick = 0.3, kMedianThick = 0.40;
 
-void slab(RenderMesh& top, RenderMesh& side, const std::vector<DeckVertex>& verts, const std::vector<std::array<int, 3>>& tris,
+void slab(RenderMesh& top, RenderMesh& side, RenderMesh& soffit, const std::vector<DeckVertex>& verts, const std::vector<std::array<int, 3>>& tris,
           const std::vector<std::pair<int, int>>& boundary, double thick, double lift, const Vec3& color, const Vec3& sideColor,
           const std::vector<std::array<float, 6>>* uv, const std::function<bool(const Vec2&, const Vec2&, double)>* seam = nullptr,
           const std::function<double(const Vec2&)>* groundAt = nullptr,
@@ -85,19 +87,24 @@ void slab(RenderMesh& top, RenderMesh& side, const std::vector<DeckVertex>& vert
         bool under = true;
         if (groundAt) {
             under = false;
-            for (const DeckVertex* dv : {&a, &b, &c})
-                if (dv->z + lift - thick - (*groundAt)(dv->xy) > 0.3) under = true;
+            // (at its middle and its sides' middles as well as its corners: the ground can dip between them)
+            const std::pair<Vec2, double> asked[] = {{a.xy, a.z}, {b.xy, b.z}, {c.xy, c.z},
+                {(a.xy + b.xy) * 0.5, 0.5 * (a.z + b.z)}, {(b.xy + c.xy) * 0.5, 0.5 * (b.z + c.z)}, {(c.xy + a.xy) * 0.5, 0.5 * (c.z + a.z)},
+                {(a.xy + b.xy + c.xy) / 3.0, (a.z + b.z + c.z) / 3.0}};
+            for (const auto& [at, z] : asked)
+                if (z + lift - thick - (*groundAt)(at) > 0.3) under = true;
         }
         if (under) {
             // THE UNDERSIDE IS THE SLAB'S CONCRETE (#97, Glenn: "the elevated roads have no bottom to them"):
             // emitted into the top mesh it took the road surface's material, whose procedural asphalt sets its
             // own near-black colour, and a dark face pointing down where no sun reaches read as a void. It
-            // goes into the SIDE mesh (concrete, as the girders and slab edges are), wound to face down.
+            // is concrete, as the girders and slab edges are, wound to face down; in a mesh of its own (`soffit`), so that
+            // buildMeshes can merge it as it does the road above (road_sheet.h).
             const Vec3 Q[3] = {world(a.xy, a.z + lift - thick), world(b.xy, b.z + lift - thick), world(c.xy, c.z + lift - thick)};
-            const uint32_t base = static_cast<uint32_t>(side.vertices.size());
+            const uint32_t base = static_cast<uint32_t>(soffit.vertices.size());
             const Vec3 down(0, -1, 0), tan = normalize(Q[1] - Q[0]).lengthSquared() > 0 ? normalize(Q[1] - Q[0]) : Vec3(1, 0, 0);
-            for (const Vec3& q : Q) { Vertex vx(q, down, tan, 0.0f, 0.0f); vx.color = sideColor; side.vertices.push_back(vx); }
-            MeshBuilder::triFacing(side, base, base + 1, base + 2, down);
+            for (const Vec3& q : Q) { Vertex vx(q, down, tan, 0.0f, 0.0f); vx.color = sideColor; soffit.vertices.push_back(vx); }
+            MeshBuilder::triFacing(soffit, base, base + 1, base + 2, down);
         }
     }
     // THE SIDE ONLY WHERE IT SHOWS (ADR-0095). A side is covered where the surface beyond the edge
@@ -300,14 +307,36 @@ void sweepGuardrail(RenderMesh& mesh, const std::vector<Vec2>& pts, const std::v
     }
 }
 
+// A painted run in as few pieces as hold its line: a lane is sampled every metre or less, most of it straight. (Its height
+// here only says which road it lies on: drapeOnMesh lays it on the drawn one, within kPaintReach.)
+constexpr double kStripLine = 0.005, kStripHeight = 0.2;   // metres off the line, and off its height
 void strip(RenderMesh& mesh, const std::vector<Vec2>& pts, const std::vector<double>& z, double halfWidth, double dash, double gap, const Vec3& color) {
+    std::vector<Vec2> run, rise;   // the run being painted: its points, and (metres along it, height)
+    auto lay = [&] {
+        if (run.size() >= 2) {
+            std::vector<size_t> keep = simplifyRun(run, static_cast<Real>(kStripLine));
+            const std::vector<size_t> hills = simplifyRun(rise, static_cast<Real>(kStripHeight));
+            keep.insert(keep.end(), hills.begin(), hills.end());
+            std::sort(keep.begin(), keep.end()); keep.erase(std::unique(keep.begin(), keep.end()), keep.end());
+            for (size_t k = 0; k + 1 < keep.size(); ++k) {
+                const Vec2 a = run[keep[k]], b = run[keep[k + 1]]; const double za = rise[keep[k]].y, zb = rise[keep[k + 1]].y;
+                const double L = (b - a).length(); if (L < 1e-9) continue;
+                const Vec2 n = perp((b - a) / L) * halfWidth;
+                MeshBuilder::emitQuad(mesh, world(a - n, za), world(b - n, zb), world(b + n, zb), world(a + n, za), Vec3(0, 1, 0), color);
+            }
+        }
+        run.clear(); rise.clear();
+    };
     double acc = 0;
     for (size_t i = 0; i + 1 < pts.size(); ++i) {
-        Vec2 d = pts[i+1] - pts[i]; double L = d.length(); if (L < 1e-9) continue; Vec2 n = perp(d / L) * halfWidth;
-        if (dash <= 0 || std::fmod(acc, dash + gap) < dash)
-            MeshBuilder::emitQuad(mesh, world(pts[i] - n, z[i]), world(pts[i+1] - n, z[i+1]), world(pts[i+1] + n, z[i+1]), world(pts[i] + n, z[i]), Vec3(0, 1, 0), color);
+        const double L = (pts[i+1] - pts[i]).length(); if (L < 1e-9) continue;
+        if (dash <= 0 || std::fmod(acc, dash + gap) < dash) {
+            if (run.empty()) { run.push_back(pts[i]); rise.push_back(Vec2(acc, z[i])); }
+            run.push_back(pts[i+1]); rise.push_back(Vec2(acc + L, z[i+1]));
+        } else lay();
         acc += L;
     }
+    lay();
 }
 
 bool trackClass(const RoadLabGraph& g, const std::string& cls) {
@@ -939,7 +968,7 @@ std::vector<RailTrack> railTracks(const Result& r) {
 std::vector<NamedMesh> buildMeshes(const Result& r, RoadPaint* paint) {
     const RoadLabGraph& g = r.graph; const LaneSet& L = r.lanes; const DeckHeight& H = *r.heights;
     RenderMesh asphalt, freeway, concrete, sidewalk, shoulder, median, paintW, paintY, terrain, guardrail, ballast, sleepers, rails, platform;
-    RenderMesh canopy, stationSteel, stationLamp;
+    RenderMesh canopy, stationSteel, stationLamp, soffit;
     // The ground under a deck, for the underside rule (slab): the conformed grid AS DRAWN (its two triangles a
     // cell, not the bilinear patch), or 0 on a flat level. Bilinear stood a metre and more above the drawn ground
     // on cells twisted between a deck-pinned node and the hold dug beside it, so a deck 2.3 m over the grass was
@@ -982,16 +1011,19 @@ std::vector<NamedMesh> buildMeshes(const Result& r, RoadPaint* paint) {
     const double layerLift[3] = {kSidewalkLift, 0.0, 0.10}, layerThick[3] = {kSidewalkThick, kShoulderThick, kMedianThick};
     std::vector<FlatMesh> layerMesh[3]; std::vector<int> layerStorey[3];   // (and the storey each piece is of)
     for (int k = 0; k < 3; ++k) layerMesh[k] = layerMeshes(g, H, r.pavement, static_cast<LayerKind>(k), nullptr, &layerStorey[k]);
-    struct Drawn { Vec2 a, b, c; double za, zb, zc, thick; bool road; };
+    struct Drawn { Vec2 a, b, c; double za, zb, zc, thick; bool road, merged; };   // (merged: a part of the road sheet, road_sheet.h)
     std::vector<Drawn> drawn;
-    auto addDrawn = [&](const std::vector<DeckVertex>& v, const std::vector<std::array<int, 3>>& tris, double lift, double thick, bool road) {
+    auto addDrawn = [&](const std::vector<DeckVertex>& v, const std::vector<std::array<int, 3>>& tris, double lift, double thick, bool road, bool merged) {
         for (const auto& t : tris) {
             const DeckVertex &A = v[static_cast<size_t>(t[0])], &B = v[static_cast<size_t>(t[1])], &C = v[static_cast<size_t>(t[2])];
-            drawn.push_back({A.xy, B.xy, C.xy, A.z + lift, B.z + lift, C.z + lift, thick, road});
+            drawn.push_back({A.xy, B.xy, C.xy, A.z + lift, B.z + lift, C.z + lift, thick, road, merged});
         }
     };
-    for (const Surface& s : r.pavement.decks) addDrawn(s.verts, s.tris, 0.0, s.thick, true);
-    for (int k = 0; k < 3; ++k) for (const FlatMesh& m : layerMesh[k]) addDrawn(m.verts, m.tris, layerLift[k], layerThick[k], k == 1);   // (a shoulder is road)
+    // a deck all of whose lanes are track is a ballast bed, not asphalt; one all of footway is paved like a sidewalk
+    auto allTrack = [&r](const Surface& s) { return !s.triOwner.empty() && std::all_of(s.triOwner.begin(), s.triOwner.end(), [&r](int o) { return trackLane(r, o); }); };
+    auto allFoot = [&r](const Surface& s) { return !s.triOwner.empty() && std::all_of(s.triOwner.begin(), s.triOwner.end(), [&r](int o) { return footwayLane(r, o); }); };
+    for (const Surface& s : r.pavement.decks) addDrawn(s.verts, s.tris, 0.0, s.thick, true, !allTrack(s) && !allFoot(s));
+    for (int k = 0; k < 3; ++k) for (const FlatMesh& m : layerMesh[k]) addDrawn(m.verts, m.tris, layerLift[k], layerThick[k], k == 1, k == 1);   // (a shoulder is road)
     constexpr double kDrawnCell = 4.0;
     auto drawnKey = [](long i, long j) { return (static_cast<long long>(i) << 32) ^ static_cast<long long>(static_cast<uint32_t>(j)); };
     std::unordered_map<long long, std::vector<uint32_t>> drawnGrid;
@@ -1041,21 +1073,19 @@ std::vector<NamedMesh> buildMeshes(const Result& r, RoadPaint* paint) {
     });
     for (size_t si = 0; si < r.pavement.decks.size(); ++si) {
         const Surface& s = r.pavement.decks[si]; const std::vector<std::array<float, 6>>& uv = deckUv[si];
-        // a deck all of whose lanes are track is a ballast bed, not asphalt
-        bool track = !s.triOwner.empty(), foot = !s.triOwner.empty();
-        for (int o : s.triOwner) if (!trackLane(r, o)) { track = false; break; }
-        for (int o : s.triOwner) if (!footwayLane(r, o)) { foot = false; break; }   // ...and one all of footway is paved like a sidewalk
-        if (track || foot) { slab(track ? ballast : sidewalk, concrete, s.verts, s.tris, s.boundary, s.thick, 0.0, track ? kBallast : kSidewalk, kConcrete, &uv, &seamFn, &groundUnder, &hiddenFn); continue; }
+        const bool track = allTrack(s), foot = allFoot(s);
+        if (track || foot) { slab(track ? ballast : sidewalk, concrete, soffit, s.verts, s.tris, s.boundary, s.thick, 0.0, track ? kBallast : kSidewalk, kConcrete, &uv, &seamFn, &groundUnder, &hiddenFn); continue; }
         // A FREEWAY'S ASPHALT IS ITS OWN PART (ADR-0795): it wears lane by lane, a street from its kerbs. One deck can hold
         // both, where a ramp lands on a street, so each triangle goes by the lane that owns it.
         std::vector<std::array<int, 3>> tris[2]; std::vector<std::array<float, 6>> uvs[2];
         for (size_t ti = 0; ti < s.tris.size(); ++ti) { const int f = freewayLane(r, s.triOwner[ti]); tris[f].push_back(s.tris[ti]); uvs[f].push_back(uv[ti]); }
-        slab(asphalt, concrete, s.verts, tris[0], s.boundary, s.thick, 0.0, kAsphalt, kConcrete, &uvs[0], &seamFn, &groundUnder, &hiddenFn);
-        slab(freeway, concrete, s.verts, tris[1], {}, s.thick, 0.0, kAsphalt, kConcrete, &uvs[1], &seamFn, &groundUnder, &hiddenFn);
+        // (a street's asphalt carries no coordinates: it wears by its kerb map (kerb_coords.h), and so its lanes merge into one)
+        slab(asphalt, concrete, soffit, s.verts, tris[0], s.boundary, s.thick, 0.0, kAsphalt, kConcrete, nullptr, &seamFn, &groundUnder, &hiddenFn);
+        slab(freeway, concrete, soffit, s.verts, tris[1], {}, s.thick, 0.0, kAsphalt, kConcrete, &uvs[1], &seamFn, &groundUnder, &hiddenFn);
     }
     // layers
     auto layer = [&](int k, RenderMesh& top, const Vec3& color, const std::vector<std::vector<std::array<float, 6>>>* uv = nullptr) {
-        for (size_t i = 0; i < layerMesh[k].size(); ++i) { const FlatMesh& m = layerMesh[k][i]; slab(top, concrete, m.verts, m.tris, m.boundary, layerThick[k], layerLift[k], color, kConcrete, uv ? &(*uv)[i] : nullptr, nullptr, &groundUnder, &hiddenFn); }
+        for (size_t i = 0; i < layerMesh[k].size(); ++i) { const FlatMesh& m = layerMesh[k][i]; slab(top, concrete, soffit, m.verts, m.tris, m.boundary, layerThick[k], layerLift[k], color, kConcrete, uv ? &(*uv)[i] : nullptr, nullptr, &groundUnder, &hiddenFn); }
     };
     // WHERE A SHOULDER LIES BESIDE ITS ROAD (ADR-0795): the metres out from the lanes' edge, and along the road -- of the
     // nearest road of its own storey that has one, one road to a triangle.
@@ -1599,10 +1629,23 @@ std::vector<NamedMesh> buildMeshes(const Result& r, RoadPaint* paint) {
     // road does not fold under (within kPaintFlush) stays whole. Paint over no road triangle is trimmed. Where roads stack, each piece goes on the road nearest the height it was laid at, within
     // kPaintReach: the paint does not carry the lane it was laid for (a lane line straddles two lanes' triangles, an
     // edge line lies on the shoulder's), so the height it was laid at is what says which deck it belongs to.
+    // The road is merged into its larger triangles first (road_sheet.h, ADR-0805), so the paint is cut along those: along
+    // the road that is drawn, and no finer than it.
+    mergeRoadSheet({&asphalt, &freeway, &shoulder});
+    mergeRoadSheet({&soffit}, SheetMerge{.facesUp = false});
+    MeshBuilder::append(concrete, soffit);
     std::vector<std::array<Vec3, 3>> roadTris;
     for (const Drawn& d : drawn)
-        if (d.road) roadTris.push_back({world(d.a, d.za), world(d.b, d.zb), world(d.c, d.zc)});
+        if (d.road && !d.merged) roadTris.push_back({world(d.a, d.za), world(d.b, d.zb), world(d.c, d.zc)});
+    for (const RenderMesh* m : {&asphalt, &freeway, &shoulder})
+        for (size_t t = 0; t + 2 < m->indices.size(); t += 3)
+            roadTris.push_back({m->vertices[m->indices[t]].position, m->vertices[m->indices[t + 1]].position, m->vertices[m->indices[t + 2]].position});
     for (RenderMesh* paint : {&paintW, &paintY}) *paint = MeshBuilder::drapeOnMesh(*paint, roadTris, kPaintLift, kPaintReach, kPaintFlush);
+    // ...and its pieces that lie flat together are one again, their outline too: a stripe is all outline
+    for (RenderMesh* paint : {&paintW, &paintY}) {
+        for (Vertex& v : paint->vertices) v.u = v.v = 0.0f;   // (paint is drawn by where it lies: it needs no coordinates)
+        mergeRoadSheet({paint}, SheetMerge{.flat = kPaintFlat, .tile = kPaintTile, .keepOutline = false});
+    }
     std::vector<NamedMesh> out;
     auto add = [&](const char* n, RenderMesh& m, const Vec3& c) { if (!m.indices.empty()) out.push_back({n, std::move(m), c}); };
     add("asphalt", asphalt, kAsphalt); add("freeway", freeway, kAsphalt); add("concrete", concrete, kConcrete); add("guardrail", guardrail, kGuardrail); add("sidewalk", sidewalk, kSidewalk); add("shoulder", shoulder, kShoulder); add("median", median, kMedian);

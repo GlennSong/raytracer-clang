@@ -248,8 +248,11 @@ inline UndersideAudit auditUndersides(const std::vector<NamedMeshRef>& all, cons
         const double l1 = ((t.b.z - t.c.z) * (x - t.c.x) + (t.c.x - t.b.x) * (z - t.c.z)) / d;
         const double l2 = ((t.c.z - t.a.z) * (x - t.c.x) + (t.a.x - t.c.x) * (z - t.c.z)) / d;
         const double l3 = 1 - l1 - l2;
-        if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) return false;
-        y = l1 * t.a.y + l2 * t.b.y + l3 * t.c.y;
+        // (within a millimetre of its edges: a soffit has hair-thin triangles, and a point on the seam of two is covered)
+        constexpr double kSeam = 1e-3;
+        const auto out = [&](double share, const Vec3& p, const Vec3& q) { return -share * std::fabs(d) > kSeam * std::hypot(p.x - q.x, p.z - q.z); };
+        if (out(l1, t.b, t.c) || out(l2, t.c, t.a) || out(l3, t.a, t.b)) return false;
+        y = std::clamp(l1 * t.a.y + l2 * t.b.y + l3 * t.c.y, std::min({t.a.y, t.b.y, t.c.y}), std::max({t.a.y, t.b.y, t.c.y}));
         return true;
     };
     std::map<std::pair<int, int>, std::vector<Tri>> down;   // by 4 m bucket

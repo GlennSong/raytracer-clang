@@ -275,6 +275,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             }
         }
     }
+    if (surfId == SURF_CARRIAGEWAY && draw.kerbMap.z > 0.0) meshUV = streetAt(draw, aoMap, geom.worldPosition.xz);
     River river = {};
     if (isRiver) {
         river = riverAt(geom.worldTangent, geom.vertexColor, camera.windTime);

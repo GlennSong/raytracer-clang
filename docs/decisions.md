@@ -34574,3 +34574,55 @@ two of the old way do.
 saving that could be measured. Why not is not known.
 
 **Not done.** Vulkan keeps its 350 m until it can be measured on its own machine. The shading itself is as dear as before.
+
+---
+
+## ADR-0805 — The road in its larger triangles, its paint cut along those, its wear read off a map
+
+**Context.** Glenn, flying over `ci_town` in wireframe: "why do you need so many triangles in the road? couldn't we have larger
+quads and then layer on top? For the lines we would probably split their geo where they overlap with a change in geo on the road
+[...] and then run some kind of erosion shader on the lines [...] The roads could use a shader texture for the worn look."
+
+**Found.** A deck keeps every sample of its lanes, a strip a metre or less, though most of it is flat. ADR-0793 then cut the asphalt
+further, so that each corner could say how far it is from the kerb. The paint was laid a small quad a sample too.
+
+**Decision.**
+
+- *The road is one sheet, merged* (`road_sheet.h`, meshoptimizer's simplifier): asphalt, freeway and shoulder together, to about
+  1 cm, corners dropped and never moved, the sheet's outline kept whole. Together, because where two parts meet they must keep the
+  same corners. Freeways and shoulders keep their lanes' coordinates to 5 cm across and 25 cm along; a street has none.
+- *The paint is laid in long strips and cut along the merged road* (`strip`, then `drapeOnMesh` as before): a line is split where
+  the road under it bends, and its pieces that lie flat together to a millimetre are one again.
+- *A street's distance from its kerbs is a map* (`streetKerbMap`): 8 bits a metre of ground, one map a render cell, in the
+  occlusion slot and read by world position, as the sea reads its depth. It goes on below 0 behind the kerb, so that it is right at
+  the kerb's line, which seldom falls on a texel. The material's `waterMap*` fields are `worldMap*` now: they serve both.
+- *The square repairs* are placed by the shader, at most one to 16 m of ground, square to the kerb the map shows there.
+- *The paint wears more, and unevenly*: the road's cracks run on through it, it goes first along them, and some stretches are old.
+
+**In `ci_town`**, triangles as drawn: asphalt 193,000 to 35,000, freeway 94,000 to 49,000, white paint 295,000 to 117,000, yellow
+38,000 to 13,000, concrete 371,000 to 296,000.
+
+**Measured** on the M3, old and new in turn, against the clouds pass of the same frame (the chip slows as it warms, so milliseconds
+do not compare): from the air at night the vertex work is 16 % less and the frame about 5 %; in a street the frame about 3 %, no more
+than the runs differ among themselves. A frame here is nearly all pixels. A street costs a map of about 250 KB a render cell on Metal.
+
+**Bakes.** The road's build tag changes, so every lane-built city bakes once more.
+
+**A square of ground at a time.** The simplifier reckons in floats, in shares of the extent it is given. Handed the whole town at
+once it could not tell a centimetre: the road strayed up to 33 mm, and paint merged so lost a twentieth of its area, its stripes
+broken and drawn out to points. So each 48 m square of road (8 m of paint) is merged alone about its own origin, the corners shared
+with other squares held. In `ci_town` 99.9 % of the old corners then lie within 1 cm of the new road, the areas agree, and a
+freeway merges to half where it had hardly merged at all.
+
+**The undersides** of raised roads are merged the same way. A slab's underside is built where the slab stands clear of the ground at
+its corners, and now at its middle and its sides' middles too: the ground can dip between them (`steep_climb` had such a place).
+
+**Tried and dropped.** Halving a long stripe until each half lay flat, before cutting it: a road curves a little almost everywhere,
+and it came to half as many triangles again.
+
+**Not done.** The sidewalks keep their cuts: their slabs need centimetres, along the kerb as well as from it, and a map that fine
+would take more memory than the triangles. A freeway merges less than a
+street: each lane's coordinates start afresh at its edge.
+A reflection ray's hit cannot read the map and takes a street as neither kerb nor middle. The Vulkan side (`mesh.frag`, the
+material's window) is written and has not been compiled or run.
+

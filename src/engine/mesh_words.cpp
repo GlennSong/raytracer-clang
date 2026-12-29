@@ -245,6 +245,7 @@ constexpr double kDrapeCell = 4.0;
 constexpr double kDrapeNoPlan2 = 1e-10;
 // A piece of less plan area than this (m^2) is a sliver left by a cut along a shared edge: dropped.
 constexpr double kDrapeSliver = 1e-8;
+constexpr double kDrapeHair = 2e-4;   // metres: a piece no wider than this is not drawn
 // A flat triangle counts as wholly over the surface when its pieces cover it to within this share of its area.
 constexpr double kDrapeWholeShare = 1e-6;
 
@@ -468,8 +469,13 @@ RenderMesh MeshBuilder::drapeOnMesh(const RenderMesh& flat, const std::vector<st
                 const Vec3 n = U.up * side;
                 const uint32_t base = static_cast<uint32_t>(part.vertices.size());
                 for (const Vec2& q : taken[pi]) put(q, U.heightAt(q), n);
-                for (std::size_t k = 1; k + 1 < taken[pi].size(); ++k)
+                for (std::size_t k = 1; k + 1 < taken[pi].size(); ++k) {
+                    // (three corners all but on one line: a hair the weld below could fold over)
+                    const Vec2 &p = taken[pi][0], &q = taken[pi][k], &r = taken[pi][k + 1];
+                    const double longest = std::max({(q - p).length(), (r - q).length(), (p - r).length()});
+                    if (std::fabs(cross(q - p, r - p)) < kDrapeHair * longest) continue;
                     triFacing(part, base, base + static_cast<uint32_t>(k), base + static_cast<uint32_t>(k + 1), n);
+                }
             }
         }
     }, 1);

@@ -136,24 +136,22 @@ TEST_CASE(kerb_coords_leave_a_footpath_and_a_far_square_without_a_kerbstone) {
     for (const Vertex& v : far.vertices) CHECK(v.u > 12.0f);
 }
 
-// A STREET WEARS AS ONE ROAD (ADR-0793): its asphalt's u is the metres from the nearest kerb, kMidStreet at most.
-TEST_CASE(street_coords_give_the_distance_from_the_nearest_kerb) {
-    // a street 20 m wide between two blocks, in lanes 5 m wide, its triangles 100 m long
-    const std::vector<Poly2> kerb{{Vec2(-50, -60), Vec2(150, -60), Vec2(150, 0), Vec2(-50, 0)}, {Vec2(-50, 20), Vec2(150, 20), Vec2(150, 80), Vec2(-50, 80)}};
-    std::vector<Vec3> at;
-    std::vector<uint32_t> tris;
-    for (int i = 0; i <= 4; ++i) { at.push_back(Vec3(0, 0, static_cast<Real>(5 * i))); at.push_back(Vec3(100, 0, static_cast<Real>(5 * i))); }
-    for (uint32_t i = 0; i < 8; i += 2) tris.insert(tris.end(), {i, i + 1, i + 3, i, i + 3, i + 2});
-    RenderMesh m = flatMesh(at, tris);
-    for (Vertex& v : m.vertices) v.u = 1.5f;   // (the lane's own, which it replaces)
-    const double before = planArea(m);
-    roads::layStreetCoords(m, kerb);
-    CHECK(std::fabs(planArea(m) - before) < 1e-3 * before);
-    double worst = 0;
-    for (std::size_t t = 0; t + 2 < m.indices.size(); t += 3) {
-        double u = 0, z = 0;
-        for (int k = 0; k < 3; ++k) { u += m.vertices[m.indices[t + k]].u / 3; z += m.vertices[m.indices[t + k]].position.z / 3; }
-        worst = std::max(worst, std::fabs(u - std::min(roads::kMidStreet, std::min(z, 20.0 - z))));
-    }
-    CHECK(worst < 0.5);
+// A STREET WEARS AS ONE ROAD (ADR-0793, 0805): its asphalt reads the metres from the nearest kerb off a map, kMidStreet at
+// most, right to a few centimetres beside a kerb -- where the gutter's dirt is drawn from it -- and below 0 behind one.
+TEST_CASE(street_kerb_map_gives_the_distance_from_the_nearest_kerb) {
+    // a street 20 m wide between two blocks, no kerb on a whole metre; each kerb runs with the street on its left
+    const std::vector<Poly2> kerb{{Vec2(-50, 0.3), Vec2(150, 0.3), Vec2(150, -60), Vec2(-50, -60)}, {Vec2(-50, 80), Vec2(150, 80), Vec2(150, 20.3), Vec2(-50, 20.3)}};
+    const RenderMesh m = flatMesh({Vec3(0, 0, Real(0.3)), Vec3(100, 0, Real(0.3)), Vec3(100, 0, Real(20.3)), Vec3(0, 0, Real(20.3))}, {0, 1, 2, 0, 2, 3});
+    const roads::KerbMap map = roads::streetKerbMap(m, kerb);
+    CHECK(map.nx >= 101 && map.nz >= 21 && map.grey.size() == static_cast<std::size_t>(map.nx * map.nz));
+    double worst = 0, worstNear = 0;
+    for (double x = 0.2; x < 100; x += 3.7)
+        for (double z = 0.31; z < 20.3; z += 0.13) {
+            const double in = std::min(z - 0.3, 20.3 - z), off = std::fabs(map.at(Vec2(x, z)) - std::min(roads::kMidStreet, in));
+            worst = std::max(worst, off);
+            if (in < 2.0) worstNear = std::max(worstNear, off);
+        }
+    CHECK(worst < 0.3);
+    CHECK(worstNear < 0.03);
+    CHECK(map.at(Vec2(50, 0)) < 0.0);
 }

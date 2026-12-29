@@ -732,6 +732,11 @@ static simd_float4x4 toSimdModel(const Mat4& m) {
     r.columns[0][3] = 0.0f; r.columns[1][3] = 0.0f; r.columns[2][3] = 0.0f; r.columns[3][3] = 1.0f;
     return r;
 }
+
+// A street that reads its distance from its kerbs off a map in its occlusion slot (ADR-0805)
+static bool hasKerbMap(const RenderMaterial& m) {
+    return m.surface() == RenderMaterial::Surface::Carriageway && m.aoMap.valid() && m.worldMapCell > 0.0f;
+}
 // The shaders' names for the flags they read (shader_types.h) are the engine's bits.
 static_assert(MaterialFlag_Checkerboard == RenderMaterial::FLAG_CHECKERBOARD);
 static_assert(MaterialFlag_AlphaTest == RenderMaterial::FLAG_ALPHA_TEST);
@@ -780,11 +785,12 @@ static DrawUniforms drawUniformsOf(const RenderMaterial& m) {
     d.featureStrength = simd_make_float4(m.normalStrength, m.seaLevelOver, 0.0f, 0.0f);
     if (m.flags & RenderMaterial::FLAG_CAMERA_GRID) {
         d.seaRings = simd_make_float4(m.gridCell, m.gridCells, m.gridLevels, m.emissiveMap.valid() ? 1.0f : 0.0f);
-        d.seaMap = simd_make_float4(m.waterMapOrigin[0], m.waterMapOrigin[1], m.aoMap.valid() ? m.waterMapCell : 0.0f,
+        d.seaMap = simd_make_float4(m.worldMapOrigin[0], m.worldMapOrigin[1], m.aoMap.valid() ? m.worldMapCell : 0.0f,
                                     m.metallicRoughnessMap.valid() ? m.waterOuterCell : 0.0f);
         d.seaTint = simd_make_float4(m.seaTint[0], m.seaTint[1], m.seaTint[2], 0.0f);
         d.seaClock = simd_make_float4(m.seaWaveTime, m.seaSurfPhase, 0.0f, 0.0f);
     }
+    if (hasKerbMap(m)) d.kerbMap = simd_make_float4(m.worldMapOrigin[0], m.worldMapOrigin[1], m.worldMapCell, 0.0f);
     return d;
 }
 
@@ -814,6 +820,8 @@ static uint32_t textureFlagsOf(const RenderMaterial& mat) {
     // The sea's rings carry the sea's maps in these three slots (metres, and the wind): the water reads them by
     // DrawUniforms::seaMap and seaRings, and they are no roughness, occlusion or glow.
     if (mat.flags & RenderMaterial::FLAG_CAMERA_GRID) tf &= ~(2u | 8u | 16u);
+    // ...and a street its distance from its kerbs in one of them (DrawUniforms::kerbMap)
+    if (hasKerbMap(mat)) tf &= ~8u;
     return tf;
 }
 

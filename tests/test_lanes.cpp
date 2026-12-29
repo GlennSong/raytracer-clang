@@ -3,6 +3,7 @@
 #include <CDT.h>
 #include <filesystem>
 #include <fstream>
+#include "engine/procgen/city/roads/lanes/road_sheet.h"
 #include "engine/procgen/city/roads/lanes/geom2d.h"
 #include "engine/procgen/city/roads/lanes/deck_mesh.h"
 #include "engine/procgen/city/roads/lanes/road_levels.h"
@@ -1367,6 +1368,54 @@ TEST_CASE(lanes_crossing_freeways_both_keep_their_shoulders_and_barriers) {
     CHECK(setArea(r.pavement.median) == 0.0);
 }
 
+// THE ROAD IN ITS LARGER TRIANGLES (ADR-0805, Glenn: "why do you need so many triangles in the road? couldn't we have
+// larger quads"): two lanes over a hill, sampled every metre, each its own part, meeting along x = 0. Merged, the surface
+// lies where it did, the two still meet corner for corner, and a lane still says how far from its middle a point is.
+TEST_CASE(lanes_the_road_sheet_merges_flat_road_and_opens_no_seam) {
+    constexpr int kLong = 200;
+    const auto hill = [](double z) { return 3.0 * std::sin(z / 60.0); };
+    RenderMesh lane[2];
+    for (int side = 0; side < 2; ++side) {
+        const double x0 = side == 0 ? -4.0 : 0.0;
+        for (int j = 0; j <= kLong; ++j)
+            for (int i = 0; i <= 4; ++i) lane[side].vertices.push_back(Vertex(Vec3(Real(x0 + i), Real(hill(j)), Real(j)), Vec3(0, 1, 0), Vec3(1, 0, 0), static_cast<float>(i - 2), static_cast<float>(j)));
+        for (uint32_t j = 0; j < kLong; ++j)
+            for (uint32_t i = 0; i < 4; ++i) {
+                const uint32_t a = j * 5 + i;
+                for (const auto& t : {std::array<uint32_t, 3>{a, a + 1, a + 6}, std::array<uint32_t, 3>{a, a + 6, a + 5}}) MeshBuilder::triFacing(lane[side], t[0], t[1], t[2], Vec3(0, 1, 0));
+            }
+    }
+    const std::size_t before = (lane[0].indices.size() + lane[1].indices.size()) / 3;
+    mergeRoadSheet({&lane[0], &lane[1]});
+    const std::size_t after = (lane[0].indices.size() + lane[1].indices.size()) / 3;
+    double area = 0, worstHeight = 0, worstLane = 0;
+    std::set<std::pair<long, long>> seam[2];
+    for (int side = 0; side < 2; ++side) {
+        const RenderMesh& m = lane[side];
+        for (const uint32_t i : m.indices)
+            if (std::fabs(m.vertices[i].position.x) < 1e-6) seam[side].insert({std::lround(m.vertices[i].position.z * 1000), std::lround(m.vertices[i].position.y * 1000)});
+        for (std::size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+            const Vertex &a = m.vertices[m.indices[t]], &b = m.vertices[m.indices[t + 1]], &c = m.vertices[m.indices[t + 2]];
+            CHECK(cross(c.position - a.position, b.position - a.position).y > 0);
+            area += 0.5 * cross(c.position - a.position, b.position - a.position).y;
+            for (int u = 0; u <= 10; ++u)
+                for (int v = 0; u + v <= 10; ++v) {
+                    const double f = u / 10.0, g = v / 10.0, e = 1 - f - g;
+                    const double x = a.position.x * e + b.position.x * f + c.position.x * g, y = a.position.y * e + b.position.y * f + c.position.y * g, z = a.position.z * e + b.position.z * f + c.position.z * g;
+                    worstHeight = std::max(worstHeight, std::fabs(y - hill(z)));
+                    worstLane = std::max(worstLane, std::fabs(a.u * e + b.u * f + c.u * g - (x + (side == 0 ? 2.0 : -2.0))));
+                }
+        }
+    }
+    std::printf("    [road sheet] %zu -> %zu triangles, %zu corners on the seam; off by %.1f mm of height and %.1f mm across\n",
+                before, after, seam[0].size(), 1000 * worstHeight, 1000 * worstLane);
+    CHECK(after < before / 2);
+    CHECK(std::fabs(area - 8.0 * kLong) < 1e-2);
+    CHECK(worstHeight < 3 * kSheetFlat);
+    CHECK(worstLane < kSheetAcross);
+    CHECK(seam[0] == seam[1]);
+}
+
 // A FREEWAY'S ASPHALT IS ITS OWN PART, and it and the shoulder say where each point lies on the road (ADR-0795): the wear is
 // drawn from that -- the wheel tracks from the metres to the lane's middle, the rumble strip from the metres past the lanes.
 TEST_CASE(lanes_a_freeways_asphalt_and_shoulder_know_where_they_lie) {
@@ -1443,6 +1492,10 @@ TEST_CASE(lanes_no_elevated_surface_is_see_through_from_below) {
             std::printf("    %s:\n", scn);
             printUndersideAudit(u, 6);
             std::printf("    [undersides]   first at %.1f %.2f %.1f\n", u.firstOpen.x, u.firstOpen.y, u.firstOpen.z);
+            const UndersideAudit::Open& o = u.all.front();
+            std::printf("    [undersides]   the ground there %.2f; its corners", o.ground);
+            for (const Vec3& p : {o.a, o.b, o.c}) std::printf("  %.2f %.2f %.2f (ground %.2f)", p.x, p.y, p.z, r.hasTerrain ? r.terrain.sampleDrawn(p.x, p.z) : 0.0);
+            std::printf("\n");
             if (std::getenv("RT_UNDERSIDE_COLUMN")) printColumn(refs, u.firstOpen.x, u.firstOpen.z, 1.0);
         }
         hanging += u.hanging;
@@ -2721,8 +2774,9 @@ TEST_CASE(lanes_lane_graph_a_grid_city_crossing_checked_by_hand) {
     const EdgeSpec& e = r.graph.edges[static_cast<std::size_t>(v2)];
     const EdgeSpec& cross = r.graph.edges[static_cast<std::size_t>(h2)];
     const double at = project(e.xy, e.s, crossing).station;
+    const std::vector<JunctionArea> areas = junctionAreas(r.graph);   // (held: `arm` points into it)
     const ArmStop* arm = nullptr;
-    for (const JunctionArea& A : junctionAreas(r.graph))
+    for (const JunctionArea& A : areas)
         for (const ArmStop& as : A.arms)
             if (as.edge == v2 && as.spineIn && approxEqual(as.station, at, 1.0)) arm = &as;
     CHECK(arm != nullptr);

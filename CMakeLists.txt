@@ -361,8 +361,8 @@ target_include_directories(engine_core PUBLIC ${CMAKE_BINARY_DIR}/generated)
 target_compile_options(engine_core PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(engine_core PUBLIC Threads::Threads)
 
-# meshoptimizer (MIT, third_party/meshoptimizer): only its lossless vertex and index codecs, for the bundle's
-# compact meshes (ADR-0224). Built as its own small library so the engine's warnings stay the engine's.
+# meshoptimizer (MIT, third_party/meshoptimizer): its lossless vertex and index codecs, for the bundle's
+# compact meshes (ADR-0224), and its simplifier, for the road surfaces (road_sheet.cpp, ADR-0805). Built as its own small library so the engine's warnings stay the engine's.
 find_package(Git QUIET)
 if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/meshoptimizer/src/meshoptimizer.h" AND Git_FOUND)
     execute_process(COMMAND ${GIT_EXECUTABLE} submodule update --init -- third_party/meshoptimizer
@@ -371,6 +371,8 @@ endif()
 add_library(meshopt_codecs STATIC
     third_party/meshoptimizer/src/vertexcodec.cpp
     third_party/meshoptimizer/src/indexcodec.cpp
+    third_party/meshoptimizer/src/simplifier.cpp
+    third_party/meshoptimizer/src/allocator.cpp
 )
 target_include_directories(meshopt_codecs SYSTEM PUBLIC ${CMAKE_SOURCE_DIR}/third_party/meshoptimizer/src)
 target_link_libraries(engine_core PUBLIC meshopt_codecs)
@@ -761,6 +763,7 @@ if(RT_BUILD_ROADS_LANES)
             src/engine/procgen/city/roads/lanes/terrain_conform.cpp
             src/engine/procgen/city/roads/lanes/lanes.cpp
             src/engine/procgen/city/roads/lanes/deck_mesh.cpp
+            src/engine/procgen/city/roads/lanes/road_sheet.cpp
             src/engine/procgen/city/roads/lanes/lanes_export.cpp
             src/engine/procgen/city/roads/lanes/block_audit.cpp
             src/engine/procgen/city/roads/lanes/interchange.cpp

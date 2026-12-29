@@ -3463,9 +3463,9 @@ TEST_CASE(merge_a_two_bodies_on_the_join_stretch_keep_apart) {
                 for (int i = 0; i < static_cast<int>(150 / kStep) && s.arrived < 2; ++i) {
                     const Car* car = s.d.car(CarId(1));
                     if (!busDown && car && car->path == s.t.mergeThrough && carStart - car->along <= st.shortBy) {
+                        carSpeedThen = car->speed;   // (first: adding the bus can move the cars, and `car` with them)
                         s.add(2, s.t.mergeJoining, busStart + kBusOntoStretch, s.t.mergeBeyond, 290, 1);
                         busDown = true;
-                        carSpeedThen = car->speed;
                     }
                     s.step();
                 }

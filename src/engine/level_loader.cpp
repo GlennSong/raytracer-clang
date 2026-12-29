@@ -869,7 +869,7 @@ static void publishCityProducts(const roads::RoadBuilder& b, const roads::RoadBu
 // could borrow the terrain's, but an elevated deck has nothing under it. Paint is drawn and
 // never driven on — a 2 mm lip reads as a step under a wheel.
 static void spawnRoadMeshes(const json& ent, std::vector<roads::RoadMesh>& meshes,
-                            const Renderable& proto, World& world, AssetManager& assets,
+                            const Renderable& proto, World& world, Renderer& renderer, AssetManager& assets,
                             const std::string& tag, Entity host, bool hostTakesFirst) {
     std::size_t spawned = 0;
     for (std::size_t mi = 0; mi < meshes.size(); ++mi) {
@@ -893,6 +893,14 @@ static void spawnRoadMeshes(const json& ent, std::vector<roads::RoadMesh>& meshe
         // a city builder's meshes are named and the name picks the analytic surface.
         if (rm.markings) mr.material.setSurface(RenderMaterial::Surface::RoadMarkings);
         else mr.material.setSurface(surfaceForRoadMaterial(rm.name));
+        if (!rm.kerbs.empty()) {   // the street's distance from its kerbs, by world position (kerb_coords.h)
+            std::vector<uint8_t> texels(rm.kerbs.grey.size() * 4, 255);
+            for (std::size_t i = 0; i < rm.kerbs.grey.size(); ++i) texels[4 * i] = rm.kerbs.grey[i];
+            mr.material.aoMap = renderer.uploadTextureSharp(rm.kerbs.nx, rm.kerbs.nz, texels.data());
+            mr.material.worldMapCell = static_cast<float>(roads::kKerbMapCell);
+            mr.material.worldMapOrigin[0] = static_cast<float>(rm.kerbs.lo.x - 0.5 * roads::kKerbMapCell);
+            mr.material.worldMapOrigin[1] = static_cast<float>(rm.kerbs.lo.y - 0.5 * roads::kKerbMapCell);
+        }
         mr.mesh = assets.acquireMesh(rm.mesh, tag + ":" + rm.name + ":" + std::to_string(mi));
         // a station's lamps: dark by day, lit on the dusk ramp with the street lamps (their light: RailStop::lamps)
         const bool nightLamp = rm.name == "station_lamp";
@@ -915,7 +923,7 @@ static void spawnRoadMeshes(const json& ent, std::vector<roads::RoadMesh>& meshe
     if (spawned == 0 && hostTakesFirst) world.add<Renderable>(host, proto);
 }
 
-static void loadRoadEntity(const json& ent, World& world, AssetManager& assets,
+static void loadRoadEntity(const json& ent, World& world, Renderer& renderer, AssetManager& assets,
                            int index, const HeightField& drapeGround, int entityIndex = -1) {
     const json roadBlock = ent.contains("road") ? ent["road"] : json::object();
     // The entity's RoadEntity carries the look the builder's products are drawn with (its sidewalk and curb,
@@ -976,7 +984,7 @@ static void loadRoadEntity(const json& ent, World& world, AssetManager& assets,
         world.add<engine::RoadBandDebug>(e, std::move(band));
     }
 
-    spawnRoadMeshes(ent, built.meshes, r, world, assets, "road:" + std::to_string(index), e, true);
+    spawnRoadMeshes(ent, built.meshes, r, world, renderer, assets, "road:" + std::to_string(index), e, true);
     // The deck the mesh rode, for everything that must stand ON it (RoadDeck).
     if (!deck.empty()) world.add<RoadDeck>(e, RoadDeck{std::move(deck)});
     if (!built.rails.empty()) world.add<RailTracks>(e, RailTracks{built.rails});
@@ -1001,7 +1009,7 @@ static void loadRoadEntity(const json& ent, World& world, AssetManager& assets,
 // with their colliders, the conformed ground, the blocks, the freeway right-of-way and the
 // road graph — is the roads module's, reached through the same interface any road entity
 // uses. There is no second implementation here any more.
-static void loadLanesEntity(const json& ent, World& world, AssetManager& assets, int index,
+static void loadLanesEntity(const json& ent, World& world, Renderer& renderer, AssetManager& assets, int index,
                             int entityIndex) {
     const json block = ent.contains("lanelab") ? ent["lanelab"] : json::object();
     const Entity doc = spawnDocumentEntity(ent, "lanelab", block.dump(), world);
@@ -1024,7 +1032,7 @@ static void loadLanesEntity(const json& ent, World& world, AssetManager& assets,
     proto.renderLayer = engine::LayerRoads;              // debug layer toggle
     std::size_t tris = 0;
     for (const roads::RoadMesh& rm : built.meshes) tris += rm.mesh.indices.size() / 3;
-    spawnRoadMeshes(ent, built.meshes, proto, world, assets,
+    spawnRoadMeshes(ent, built.meshes, proto, world, renderer, assets,
                     "lanelab:" + std::to_string(index), doc, false);
     // THE DECK, on this spelling too. The citysim stands everything it places on the RoadDeck
     // components it finds in the world, and reads the sidewalk band off a RoadEntity's look —
@@ -1511,13 +1519,13 @@ static void loadEntities(const json& entities, const json& root, World& world,
         // A city's roads (shape:"road", a lanes builder block): built by the road builder from the level's bundle.
         if (ent.value("shape", std::string()) == "road") {
             static const HeightField kFlat;
-            loadRoadEntity(ent, world, assets, roadIndex++, ground ? *ground : kFlat, entityIndex);
+            loadRoadEntity(ent, world, renderer, assets, roadIndex++, ground ? *ground : kFlat, entityIndex);
             continue;
         }
 #ifdef RT_ROADS_LANES
         // The lanes builder (ADR-0083): drivable, apart from the lattice mesher.
         if (ent.value("shape", std::string()) == "lanelab") {
-            loadLanesEntity(ent, world, assets, roadIndex++, entityIndex);
+            loadLanesEntity(ent, world, renderer, assets, roadIndex++, entityIndex);
             continue;
         }
 #endif
@@ -5428,9 +5436,9 @@ bool LevelLoader::load(const std::string& path,
                 wr.material.gridLevels = static_cast<float>(rp.levels());
                 const std::vector<float> texels = engine::seaMapTexels(seaMap);
                 wr.material.aoMap = renderer.uploadTextureHDR(seaMap.nx + 1, seaMap.nz + 1, 4, texels.data());
-                wr.material.waterMapOrigin[0] = static_cast<float>(seaMap.lo.x - 0.5 * seaMap.cell);
-                wr.material.waterMapOrigin[1] = static_cast<float>(seaMap.lo.y - 0.5 * seaMap.cell);
-                wr.material.waterMapCell = static_cast<float>(seaMap.cell);
+                wr.material.worldMapOrigin[0] = static_cast<float>(seaMap.lo.x - 0.5 * seaMap.cell);
+                wr.material.worldMapOrigin[1] = static_cast<float>(seaMap.lo.y - 0.5 * seaMap.cell);
+                wr.material.worldMapCell = static_cast<float>(seaMap.cell);
                 if (seaMap.outer) {   // ...and the coarse map beyond it, centred on it (ADR-0631)
                     const std::vector<float> ot = engine::seaMapTexels(*seaMap.outer);
                     wr.material.metallicRoughnessMap = renderer.uploadTextureHDR(seaMap.outer->nx + 1, seaMap.outer->nz + 1, 4, ot.data());

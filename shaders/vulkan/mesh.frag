@@ -300,6 +300,13 @@ vec3 triplanarNormal(sampler2D t, vec3 p, vec3 n, vec3 w, float strength) {
     return normalize(n + vec3(0.0, tx.y, tx.x) * w.x + vec3(ty.x, 0.0, ty.y) * w.y + vec3(tz.x, tz.y, 0.0) * w.z);
 }
 
+// Metres from the nearest kerb at `xz`, off a street's kerb map (ADR-0805): less than 0 behind it
+float kerbDistance(vec2 xz) {
+    vec2 size = vec2(textureSize(aoMap, 0));
+    vec2 t = clamp((xz - pc.features[3].xy) / pc.features[3].z, vec2(0.5), size - 0.5);
+    return mix(SURF_KERBMAP_FROM, SURF_KERBMAP_TO, textureLod(aoMap, t / size, 0.0).r);
+}
+
 vec3 applySurface(uint id, vec3 base, vec3 worldPos, vec3 n, vec2 meshUV, float time) {
     if (SURF_IS_ANALYTIC(id)) return surfaceAlbedo(id, base, worldPos, n, meshUV);   // (surfaces.glsl)
     vec3 c;
@@ -786,6 +793,17 @@ void main() {
             texFlags &= ~16u;
         }
         gSurfPhase = pc.features[3].w;
+    }
+    // THE KERB MAP (ADR-0805): a street's distance from its kerbs, by world position, from the map in its AO slot
+    if (pc.surfaceFlags.x == SURF_CARRIAGEWAY && (texFlags & 8u) != 0u) {
+        const vec3 spot = streetRepairSpot(inWorldPos.xz);
+        meshUV = vec2(kerbDistance(inWorldPos.xz), SURF_NO_REPAIR);
+        if (spot.z < SURF_REPAIR_CHANCE) {
+            const vec2 e = vec2(1.0, 0.0);
+            const vec2 inward = vec2(kerbDistance(spot.xy + e.xy) - kerbDistance(spot.xy - e.xy), kerbDistance(spot.xy + e.yx) - kerbDistance(spot.xy - e.yx));
+            meshUV.y = streetRepairAway(inWorldPos.xz, spot, kerbDistance(spot.xy), inward);
+        }
+        texFlags &= ~8u;   // (the slot is the map, not an occlusion)
     }
     float ao = 1.0;
     // the surface's normal: the vertices', or on the CDLOD ground (FLAG_TERRAIN, bit 25) far off, its normal map's

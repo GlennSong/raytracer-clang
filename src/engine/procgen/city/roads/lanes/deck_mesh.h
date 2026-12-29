@@ -29,6 +29,9 @@ constexpr double kPaintReach = 1.0;
 // A paint triangle the road under it folds by less than this (metres off the plane through its corners) is kept whole
 // rather than cut along the road's triangles: half a millimetre is far under what the 2 cm lift hides.
 constexpr double kPaintFlush = 0.0005;
+// ...and the pieces of one that is cut are merged where they lie flat together to this: a third of the 3 mm it is drawn at.
+constexpr double kPaintFlat = 0.001;
+constexpr double kPaintTile = 8.0;    // (road_sheet.h: kSheetTile)
 
 struct NamedMesh { std::string name; RenderMesh mesh; Vec3 color; };
 

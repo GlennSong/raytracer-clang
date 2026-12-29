@@ -89,7 +89,7 @@ public:
             m.cx = c.cx; m.cz = c.cz;
             out.meshes.push_back(std::move(m));
         }
-        // THE SIDEWALKS AND THE ROADS LEARN THEIR KERB (kerb_coords.h): u the metres from it, v along it
+        // THE SIDEWALKS AND THE ROADS LEARN THEIR KERB (kerb_coords.h): a sidewalk in its UVs, a street by its map
         std::vector<RoadMesh*> laid;
         for (RoadMesh& m : out.meshes) if (m.name == "sidewalk" || m.name == "asphalt") laid.push_back(&m);
         const auto t0 = std::chrono::steady_clock::now();
@@ -97,7 +97,11 @@ public:
         for (const RoadMesh* m : laid) before += m->mesh.indices.size() / 3;
         parallelRows(static_cast<int>(laid.size()), [&](int i) {
             RoadMesh& m = *laid[static_cast<std::size_t>(i)];
-            if (m.name == "asphalt") layStreetCoords(m.mesh, out.bands.loops);
+            if (m.name == "asphalt") {
+                m.kerbs = streetKerbMap(m.mesh, out.bands.loops);
+                // (what cannot read the map -- a reflection ray's hit -- takes a street neither at its kerb nor its middle)
+                for (Vertex& v : m.mesh.vertices) { v.u = static_cast<float>(0.5 * kMidStreet); v.v = kNoRepair; }
+            }
             else layKerbCoords(m.mesh, out.bands.loops, std::max(4.0, out.bands.sidewalkWidth) + 2.0);
         }, 1);
         for (const RoadMesh* m : laid) after += m->mesh.indices.size() / 3;

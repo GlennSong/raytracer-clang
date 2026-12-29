@@ -13892,9 +13892,12 @@ void VulkanRenderer::drawMesh(MeshHandle handle, const Mat4& transform,
         f[12] = material.lodIn0; f[13] = material.lodIn1; f[14] = material.lodOut0; f[15] = material.lodOut1;
     }
     if (material.surface() == RenderMaterial::Surface::TerrainLayers) f[11] = material.seaLevelOver;   // [2].w (ADR-0631)
+    if (material.surface() == RenderMaterial::Surface::Carriageway && material.aoMap.valid() && material.worldMapCell > 0.0f) {   // [3].xyz the kerb map's window (ADR-0805)
+        f[12] = material.worldMapOrigin[0]; f[13] = material.worldMapOrigin[1]; f[14] = material.worldMapCell;
+    }
     if (material.flags & RenderMaterial::FLAG_CAMERA_GRID) {   // [2].yzw the rings, [3].xyz the sea map's window (ADR-0620)
         f[9] = material.gridCell; f[10] = material.gridCells; f[11] = material.gridLevels;
-        f[12] = material.waterMapOrigin[0]; f[13] = material.waterMapOrigin[1]; f[14] = material.waterMapCell;
+        f[12] = material.worldMapOrigin[0]; f[13] = material.worldMapOrigin[1]; f[14] = material.worldMapCell;
         f[15] = material.seaSurfPhase;   // (ADR-0621)
         f[8] = material.waterOuterCell;  // ([2].x: no normal map on the sea; ADR-0631)
         f[7] = material.seaWaveTime;     // ([1].w: the wave clock; ADR-0632)

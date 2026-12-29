@@ -148,6 +148,7 @@ struct DrawUniforms {
     simd_float4 seaMap;      // xy the sea map's corner, z its cell (m; 0: no map), w the open ocean map's cell (0: none)
     simd_float4 seaTint;     // rgb the weather's colour over the water's own
     simd_float4 seaClock;    // x the waves' clock (s), y the surf's phase (breaker cycles)
+    simd_float4 kerbMap;     // a street's kerb map in the occlusion's slot: xy its corner, z its cell (m; 0: no map)
 };
 
 // The leaf casters' cut (fragmentShadowCut): the band a card casts in, by its distance from the camera.

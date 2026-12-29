@@ -238,7 +238,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `glsl_shared.metal` | The few names GLSL has and Metal lacks, for the `shaders/vulkan/` files that follow it |
 | `../vulkan/surface_ids.glsl` | Vulkan's own file: the roads' surface ids (26 to 31), and which plain surface each is under the wet |
 | `../vulkan/surfaces.glsl` | Vulkan's own file, loaded as it is: `surfaceAlbedo`, the colours of brick, concrete, asphalt, paving, the road's paint and the rest (ids 1 to 11, 26 to 31), and `tile1`/`surfUV` |
-| `surface_road.metal` | `surfaceReliefRoad`: lays Vulkan's `roadRelief` (surfaces.glsl) on the road's normal and roughness |
+| `surface_road.metal` | `surfaceReliefRoad`: lays Vulkan's `roadRelief` (surfaces.glsl) on the road's normal and roughness; `streetAt`: a street's distance from its kerbs and repairs, off its kerb map (ADR-0805) |
 | `surface_water.metal` | The sea: `seaMapAt`, `surfWater` (albedo, foam, surf), `surfaceReliefWater` (ripples). Rivers and lakes: `riverAt`, `riverColour`, `riverNormal`. Both: `waterOverBed`. After the two GLSL files |
 | `surface_terrain.metal` | `surfTerrain` (albedo) + `surfaceReliefTerrain` (slope-scaled relief); the layered ground: `terrainLayers`, `terrainRelief`, `terrainMapNormal`, `snowRise`. Before `shadows` and the lighting modules |
 | `hit_surfaces_open.metal`, `hit_surfaces_close.metal` | Open and close `namespace hit_surfaces` round a second copy of Vulkan's `surfaces.glsl`, without derivatives: for what a ray hits |

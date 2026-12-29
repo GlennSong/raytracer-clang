@@ -2,6 +2,7 @@
 #define RAYTRACER_ENGINE_PROCGEN_CITY_ROADS_ROAD_BUILDER_H
 
 #include "ground_grid.h"
+#include "kerb_coords.h"
 #include "road_entity.h"
 #include "../polygon.h"
 #include "../rail_track.h"
@@ -64,6 +65,7 @@ struct RoadMesh {
     double friction = 0.85;          // what a tyre finds here (terrain is looser than asphalt)
     bool markings = false;           // the lane-paint surface shader
     int cx = 0, cz = 0;              // render cell, for the ones split that way
+    KerbMap kerbs;                   // a street's asphalt: how far each point is from its kerb (kerb_coords.h)
 };
 
 // What every builder owes.

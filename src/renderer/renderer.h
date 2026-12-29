@@ -185,12 +185,14 @@ struct RenderMaterial {
     // Each vertex moves by the camera's x and z floored to its own step: the cell of the coarsest ring it belongs to
     // (rings of gridCells half-width cells of gridCell metres, doubling, gridLevels of them; engine seaRingSnap is
     // the same rule), so every vertex stays on its ring's world grid. Past the far plane it is held on it, so the
-    // sea reaches the haze. A Water material with it reads its sea map in the AO slot (waterMapOrigin, waterMapCell:
+    // sea reaches the haze. A Water material with it reads its sea map in the AO slot (worldMapOrigin, worldMapCell:
     // a texel's centre on each map corner). Vulkan and Metal; WebGPU draws the rings unmoved, with the u/v baked at rest.
     static constexpr uint32_t FLAG_CAMERA_GRID = 1u << 31;
     float gridCell = 0.0f, gridCells = 0.0f, gridLevels = 0.0f;
-    float waterMapOrigin[2] = {0.0f, 0.0f};
-    float waterMapCell = 0.0f;
+    // A MAP OVER THE GROUND, in the AO slot, read by world position: its first texel's centre less half a cell, and the cell
+    // (m). The sea's depth and shore (above), or a street's distance from its kerbs (Surface::Carriageway, ADR-0805).
+    float worldMapOrigin[2] = {0.0f, 0.0f};
+    float worldMapCell = 0.0f;
     // ...and the open ocean's coarse map beyond it (ADR-0631) in the metallic-roughness slot, centred on the fine one: its cell
     float waterOuterCell = 0.0f;
     // ...and the surf's phase, in breaker cycles (SeaStateSystem, ADR-0621); its STATE MAP rides the emissive slot
