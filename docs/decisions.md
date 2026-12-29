@@ -34552,3 +34552,25 @@ the mountain out near the town); the river keeps its course.
 
 **Not done.** The island is mostly open grass, for the level's load time. The load time with the added layers
 has not been measured on a CI runner.
+
+---
+
+## ADR-0804 — Metal draws the depth of the whole scene first, not only the near part
+
+**Context.** Glenn asked where the time went in `ci_town` seen from the air at night. On the M3 the scene pass took about 40 of 57 ms,
+and about 29 of that stayed with the roads hidden. Nearly all of it is colouring pixels.
+
+**Found**, turning off one step of the ground's shader at a time beside an untouched control: no one step stands out (its layers,
+relief, shadows, haze, lamps). Every pixel is dear, and beyond the prepass's 350 m many were shaded that end up hidden.
+
+**Decision.** The depth prepass takes every opaque thing but grass, at any distance. Its reach was the ambient occlusion's (ADR-0651);
+past that the occlusion stays off as before, and only the depth is used.
+
+**Measured** in one load, switching back and forth with traffic paused and the clouds pass as the yardstick (the Mac was shared):
+the whole frame costs 17 % less from the air, night and day, and the same at street level. The pictures differ no more than
+two of the old way do.
+
+**Tried and dropped.** A lit shader with no discard in it for solid things, for the GPU to skip hidden pixels by itself: no
+saving that could be measured. Why not is not known.
+
+**Not done.** Vulkan keeps its 350 m until it can be measured on its own machine. The shading itself is as dear as before.

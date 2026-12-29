@@ -1492,7 +1492,7 @@ struct MetalRenderer::Impl {
     // THE FRAME'S OPAQUE BATCHES, made once (layOutOpaque) and drawn by each pass that wants them: their instances stand
     // in the instance ring from its start, and every pass reads the same ones.
     enum class DepthBy {
-        PREPASS,   // near: the prepass wrote its depth, and it is lit where that is equal
+        PREPASS,   // the prepass wrote its depth, and it is lit where that is equal
         CUT_PASS,  // it has holes and is not in the prepass (grass, far leaves): its depth first, then lit the same way
         ITSELF     // lit and depth-tested in one go
     };
@@ -1507,9 +1507,6 @@ struct MetalRenderer::Impl {
         }
     };
     std::vector<OpaqueBatch> opaqueBatches;
-    // How far the prepass draws (m): the occlusion has faded out past it
-    static constexpr float PREPASS_REACH = SSAOParams::FADE_FAR;
-    bool withinPrepass(const BoundingSphere& bounds, const Mat4& transform) const;
     uint32_t layOutOpaque(bool prepass, bool cutPass);   // returns how many instances it wrote
     void drawPrepass(const CameraUniforms& last, RenderStats& stats);
 
@@ -6324,29 +6321,19 @@ void MetalRenderer::Impl::queue(MeshHandle handle, const Mat4& transform, const 
     }
 }
 
-bool MetalRenderer::Impl::withinPrepass(const BoundingSphere& bounds, const Mat4& m) const {
-    const Real scale = std::max({Vec3(m.m[0][0], m.m[1][0], m.m[2][0]).length(),
-                                 Vec3(m.m[0][1], m.m[1][1], m.m[2][1]).length(),
-                                 Vec3(m.m[0][2], m.m[1][2], m.m[2][2]).length()});
-    return (m.transformPoint(bounds.center) - currentCameraPos).length() - bounds.radius * scale < PREPASS_REACH;
-}
-
 // Sort the frame's opaque things into batches and write their instances (OpaqueBatch). Once a frame, whatever the
 // number of eyes: two would overwrite each other's, since the GPU reads the ring only when the whole frame is sent.
 uint32_t MetalRenderer::Impl::layOutOpaque(bool prepass, bool cutPass) {
     opaqueBatches.clear();
     for (DrawCall& dc : opaqueDrawCalls) {
         // Never grass: a lawn's blades would occlude the ground they stand on. Nor what is drawn from the front alone:
-        // it is cut by its bumped normal, which only the lit pass works out.
+        // it is cut by its bumped normal, which only the lit pass works out. All the rest at any distance: past the ambient
+        // occlusion's reach it is for the lit pass alone, which then shades a pixel once and not what stands behind (ADR-0804).
         const GPUMesh* mesh = meshes.get(dc.meshHandle);
         dc.inPrepass = prepass && mesh &&
-                       !(dc.material.flags & (RenderMaterial::FLAG_GRASS | RenderMaterial::FLAG_FRONT_ONLY)) &&
-                       withinPrepass(mesh->bounds, dc.transform);
+                       !(dc.material.flags & (RenderMaterial::FLAG_GRASS | RenderMaterial::FLAG_FRONT_ONLY));
     }
-    for (TerrainDrawCall& node : terrainDrawCalls) {   // (a node's mesh stands in the world as it is)
-        const GPUMesh* mesh = meshes.get(node.meshHandle);
-        node.inPrepass = prepass && mesh && withinPrepass(mesh->bounds, Mat4());
-    }
+    for (TerrainDrawCall& node : terrainDrawCalls) node.inPrepass = prepass && meshes.get(node.meshHandle);
     // nearest first inside each batch, the prepass's batches before the rest
     std::sort(opaqueDrawCalls.begin(), opaqueDrawCalls.end(),
               [](const DrawCall& a, const DrawCall& b) { return a.distanceToCamera < b.distanceToCamera; });
