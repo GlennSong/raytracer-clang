@@ -1090,6 +1090,7 @@ add_executable(run_tests
     tests/test_agent_memory.cpp
     tests/test_state_machine.cpp
     tests/test_cascade_fit.cpp
+    tests/test_mesh_clusters.cpp
     tests/test_fall_respawn.cpp
     tests/test_city_sim.cpp
     tests/test_city_goals.cpp

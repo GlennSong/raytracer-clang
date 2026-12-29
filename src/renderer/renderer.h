@@ -441,10 +441,16 @@ struct RenderMesh {
 // it to the backend's GPU vertex layout on any thread -- no device calls -- and uploadPrepared
 // hands the bytes to the upload queue on the render thread, which is then only a copy. A
 // backend with no layout of its own keeps the RenderMesh (`raw`) and uploads it as usual.
+// Part of a big mesh: a stretch of its indices whose triangles stand together, and the box round them (mesh_clusters.h)
+struct MeshCluster {
+    uint32_t firstIndex = 0, indexCount = 0;
+    Vec3 boxMin, boxMax;
+};
 struct PreparedMesh {
     RenderMesh raw;                    // used when vertexBytes is empty
     std::vector<uint8_t> vertexBytes;  // the backend's own vertex layout
     std::vector<uint32_t> indices;     // with vertexBytes
+    std::vector<MeshCluster> clusters; // its indices in groups, when it is big (none: drawn whole)
     BoundingSphere bounds;
     std::size_t vertexCount = 0, indexCount = 0;
     uint32_t layout = 0;               // backend-private

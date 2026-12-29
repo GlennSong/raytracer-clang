@@ -65,9 +65,13 @@ BranchCardSet bakeTwigCards(const TreeRecipe& r, double twigLength, int variants
 // ...laid along the tree's fine branching (TreeMesh::twigs: a segment along every internode a sprig stood for, leafy
 // where the tree carries leaves, bare inside, a Y now and then), and leafy segments sprouting along its thin modelled
 // limbs (under `fillRadius` m), every `fillSpacing` m -- each segment two planes in a shallow V about its axis.
+// `mostTris` (0: no limit): the most triangles the leaves may come to at a further level (#451). Past it only a share of the
+// twigs, fills and sprays wear a card, each made larger by as much, so the crown covers what it did. The twigs a lower
+// limit keeps are among those a higher one keeps: a level fades into the next on the same places.
 int wearTwigCards(TreeMesh& tree, const BranchCardSet& set, const BranchCardSpec& spec, double fillRadius, double fillSpacing,
                   uint32_t seed, int perTwig = 1, double clusterScale = 1.0,   // (perTwig: segments a leafy twig, fanned round it --
-                  double sprayShare = 1.0);                                     // a big crown's clusters, clusterScale times a twig's
+                  double sprayShare = 1.0,
+                  int mostTris = 0);                                     // a big crown's clusters, clusterScale times a twig's
                                                                                 // size; sprayShare: of the lobes' sprays, a far level's)
 
 // LEAF TUFTS (Glenn, 2026-12-22, of a small tree in twig cards: "those leaf cards don't look good" -- packed twigs fused

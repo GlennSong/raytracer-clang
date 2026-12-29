@@ -139,7 +139,8 @@ std::vector<RecipeTreeLevel> growRecipeLevels(const TreeRecipe& r, uint32_t seed
                     const double sprays = near ? 1.0 : midL ? 0.55 : lightL ? 0.3 : 0.15;
                     // (the clusters to the crown: its step between nodes is the spacing they fill)
                     const double cluster = drawn.colonize ? std::clamp(2.2 * drawn.colonizeStep / std::max(0.05, set.twigLength * 1.0), 1.0, 3.0) : 1.0;
-                    wearTwigCards(L.tree, set, bc, bc.fillRadius, bc.fillSpacing, seed ^ 0x9e3779b9u, per, cluster, sprays);
+                    const int most = near ? 0 : midL ? kMidLeafTris : lightL ? kLightLeafTris : kFarLeafTris;
+                    wearTwigCards(L.tree, set, bc, bc.fillRadius, bc.fillSpacing, seed ^ 0x9e3779b9u, per, cluster, sprays, most);
                 } else {
                     wearBranchCards(L.tree, set, bc, seed ^ 0x9e3779b9u);
                 }

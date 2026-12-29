@@ -34644,3 +34644,39 @@ two of one run do. What packing on a worker saves is hitches as content streams 
 **Vulkan** draws as before; the move has not been compiled there. It also gains `RT_PREPASS_ALL=1`, the depth of the whole scene
 first as Metal has it (ADR-0804): off until it is measured on its own machine.
 
+
+## ADR-0807 — A big mesh is drawn in compact pieces, only those a pass can see; far park trees hold to a limit
+
+**Context.** Timing a street of `ci_town` on the M3 showed over half the frame going to geometry: the camera's view drew 3.1 M
+triangles and the three shadow maps another 8.4 M. `RT_SHADOW_STATS=1`, which Metal now has as Vulkan does, showed why. A city
+square's walls are one mesh, up to 185,000 triangles and hundreds of metres across. If any corner of it touched a view or a
+shadow map, all of it was drawn there. And a big park oak kept a card on every one of its 6,500 twigs at any distance (#451).
+
+**Decision.**
+- **Pieces.** As a mesh of 4,096 triangles or more is packed, its triangles are put in order of place and cut into groups of at
+  most 1,024, each with its box (`src/renderer/mesh_clusters.h`). The triangles are the same ones; only their order changes. Metal
+  tests each group's box against the camera's view (once a frame, for the prepass and the lit pass alike) and against each
+  shadow map, and draws the stretches that are left. A mesh drawn in several copies, moved by the wind, or seen through a headset
+  is drawn whole by the camera. `RT_NO_CLUSTERS=1` draws every mesh whole: the A/B.
+- **Trees.** Past its nearest level, a tree that wears twig cards has a limit on its leaves (`kMidLeafTris`, `kLightLeafTris`,
+  `kFarLeafTris`: 40,000, 14,000 and 4,000 triangles). Over it, a share of the twigs wear a card, each larger by as much, so the
+  crown covers what it did.
+
+**Measured** in `ci_town` on the M3 at the `quality` size, twice each way in turn, at the start of play:
+
+| | whole | in pieces |
+|---|---|---|
+| the camera's triangles | 3.12 M | 2.28 M |
+| the shadow maps' triangles | 8.4 M | 6.2 M |
+| the shadow maps, ms | 18.9 | 12.8 to 15.1 |
+| the frame, ms | 75.5 | 57.7 to 65.9 |
+
+At five fixed cameras the pictures match but for what the weather and the streaming rooms change from run to run. A mature oak goes
+from about 50,000 triangles to 10,600 past 130 m. No frame time could be measured for the trees alone.
+
+**Not done.** Vulkan packs its meshes in the same order now and has the groups, but still draws each mesh whole; none of it has
+been compiled or run there. The widest shadow map still draws 3.8 M triangles: the buildings' simple far shapes could cast there for
+the near ones, as the trees' do (ADR-0584), and cars and young conifers cast at full detail. The far oak's leaves stand a little apart from
+its limbs, whose thinnest are left out.
+
+---

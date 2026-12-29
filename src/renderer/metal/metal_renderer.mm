@@ -67,6 +67,15 @@
 
 namespace engine {
 
+// simd -> engine Mat4 (transpose + widen): the inverse of toSimd below
+static Mat4 fromSimd(simd_float4x4 m) {
+    Mat4 r;
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++)
+            r.m[i][j] = static_cast<Real>(m.columns[j][i]);
+    return r;
+}
+
 struct GPUMesh {
     id<MTLBuffer> vertexBuffer;
     id<MTLBuffer> indexBuffer;
@@ -74,6 +83,7 @@ struct GPUMesh {
     uint32_t vertexFloats;   // which of gpu_vertex.h's layouts, as its length in floats (common.metal's vertexAt)
     int materialIndex;
     BoundingSphere bounds;
+    std::vector<MeshCluster> clusters;   // its indices in groups, when it is big (mesh_clusters.h)
 };
 
 // A mesh's vertices and which layout they are in, for any vertex stage
@@ -568,16 +578,6 @@ struct CompositorSurface final : PresentationSurface {
         drawables = nullptr;
     }
 };
-
-// simd -> engine Mat4 (transpose + widen): the inverse of toSimd below. Lives
-// here because only the XR backend crosses this boundary in this direction.
-static Mat4 fromSimd(simd_float4x4 m) {
-    Mat4 r;
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 4; j++)
-            r.m[i][j] = static_cast<Real>(m.columns[j][i]);
-    return r;
-}
 
 // The engine-facing XR backend (engine/xr/xr_backend.h) for CompositorServices.
 // Owned by MetalRenderer::Impl, wraps the CompositorSurface's tracking session.
@@ -1517,12 +1517,21 @@ struct MetalRenderer::Impl {
         const DrawCall* first;   // its material and its bands, for all of it
         uint32_t offset, count;  // its instances
         DepthBy depth;
+        uint32_t firstRun, runs; // what of the mesh is in view, in opaqueRuns; the same for every pass
+        uint32_t indices;        // ...and how much that is
         bool cuts() const {
             return (first->material.flags & (RenderMaterial::FLAG_ALPHA_TEST | RenderMaterial::FLAG_LOD_BAND |
                                              RenderMaterial::FLAG_IMPOSTOR_VIEWS)) != 0;
         }
     };
     std::vector<OpaqueBatch> opaqueBatches;
+    std::vector<IndexRun> opaqueRuns;
+    // Whether a draw of `count` copies is of a mesh in groups that stay where their boxes are: one copy, that no wind moves
+    static bool drawnInClusters(const GPUMesh& mesh, const RenderMaterial& material, uint32_t count) {
+        static const bool off = std::getenv("RT_NO_CLUSTERS") != nullptr;   // the A/B: every mesh whole, as before
+        return !off && count == 1 && !mesh.clusters.empty() &&
+               !(material.flags & (RenderMaterial::FLAG_WIND | RenderMaterial::FLAG_IMPOSTOR_VIEWS));
+    }
     uint32_t layOutOpaque(bool prepass, bool cutPass);   // returns how many instances it wrote
     void drawPrepass(const CameraUniforms& last, RenderStats& stats);
 
@@ -2777,7 +2786,10 @@ MeshHandle MetalRenderer::uploadMesh(const RenderMesh& mesh) {
     PreparedMesh p;
     p.bounds = computeBoundingSphere(mesh.vertices.data(), mesh.vertices.size());
     p.layout = static_cast<uint32_t>(packVertices(mesh, p.vertexBytes));
-    return impl->uploadBytes(p, mesh.indices, mesh.materialIndex);
+    if (mesh.indices.size() / 3 < kClusterMeshTris) return impl->uploadBytes(p, mesh.indices, mesh.materialIndex);
+    p.indices = mesh.indices;
+    p.clusters = clusterMesh(mesh.vertices, p.indices);
+    return impl->uploadBytes(p, p.indices, mesh.materialIndex);
 }
 
 PreparedMesh MetalRenderer::prepareMesh(RenderMesh&& mesh) const { return prepareVertices(std::move(mesh)); }
@@ -2796,6 +2808,7 @@ MeshHandle MetalRenderer::Impl::uploadBytes(const PreparedMesh& p, const std::ve
     mesh.indexBuffer = [device newBufferWithBytes:indices.data() length:indices.size() * sizeof(uint32_t) options:MTLResourceStorageModeShared];
     mesh.indexCount = static_cast<uint32_t>(indices.size());
     mesh.bounds = p.bounds;
+    mesh.clusters = p.clusters;
     meshUploadsTotal++;
     return meshes.insert(mesh);
 }
@@ -6319,6 +6332,9 @@ void MetalRenderer::Impl::queue(MeshHandle handle, const Mat4& transform, const 
 // number of eyes: two would overwrite each other's, since the GPU reads the ring only when the whole frame is sent.
 uint32_t MetalRenderer::Impl::layOutOpaque(bool prepass, bool cutPass) {
     opaqueBatches.clear();
+    opaqueRuns.clear();
+    const bool oneView = !surface || surface->xrViewCount() <= 1;   // (a headset's second eye sees past the first's edge)
+    const Mat4 clipFromWorld = fromSimd(cameraUniforms.viewProjection);
     for (DrawCall& dc : opaqueDrawCalls) {
         // Never grass: a lawn's blades would occlude the ground they stand on. Nor what is drawn from the front alone:
         // it is cut by its bumped normal, which only the lit pass works out. All the rest at any distance: past the ambient
@@ -6346,8 +6362,19 @@ uint32_t MetalRenderer::Impl::layOutOpaque(bool prepass, bool cutPass) {
             if (mesh) out[written++] = opaqueDrawCalls[i].instance();
         if (!mesh) continue;
         const bool holed = (first.material.flags & RenderMaterial::FLAG_ALPHA_TEST) != 0;
+        const uint32_t firstRun = static_cast<uint32_t>(opaqueRuns.size());
+        uint32_t indices = mesh->indexCount;
+        if (oneView && drawnInClusters(*mesh, first.material, written - offset)) {
+            const Mat4 clipFromMesh = clipFromWorld * first.transform;
+            indices = clusterRuns(mesh->clusters, [&](const MeshCluster& c) { return boxMayShow(clipFromMesh, c.boxMin, c.boxMax); },
+                                  opaqueRuns);
+            if (indices == 0) continue;
+        } else {
+            opaqueRuns.push_back({0, mesh->indexCount});
+        }
         opaqueBatches.push_back({mesh, &first, offset, written - offset,
-                                 first.inPrepass ? DepthBy::PREPASS : cutPass && holed ? DepthBy::CUT_PASS : DepthBy::ITSELF});
+                                 first.inPrepass ? DepthBy::PREPASS : cutPass && holed ? DepthBy::CUT_PASS : DepthBy::ITSELF,
+                                 firstRun, static_cast<uint32_t>(opaqueRuns.size()) - firstRun, indices});
     }
 
     if (!lastModels.empty()) {
@@ -6377,12 +6404,13 @@ void MetalRenderer::Impl::drawBatch(id<MTLRenderCommandEncoder> encoder, const O
     [encoder setVertexBytes:&b.first->draw length:sizeof(DrawUniforms) atIndex:3];
     [encoder setFragmentBytes:&b.first->draw length:sizeof(DrawUniforms) atIndex:9];
     bindMaterialTextures(encoder, b.first->material);
-    [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                        indexCount:b.mesh->indexCount
-                         indexType:MTLIndexTypeUInt32
-                       indexBuffer:b.mesh->indexBuffer
-                 indexBufferOffset:0
-                     instanceCount:b.count];
+    for (uint32_t r = b.firstRun; r < b.firstRun + b.runs; ++r)
+        [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                            indexCount:opaqueRuns[r].indexCount
+                             indexType:MTLIndexTypeUInt32
+                           indexBuffer:b.mesh->indexBuffer
+                     indexBufferOffset:opaqueRuns[r].firstIndex * sizeof(uint32_t)
+                         instanceCount:b.count];
 }
 
 void MetalRenderer::Impl::drawTerrainNode(id<MTLRenderCommandEncoder> encoder, const TerrainDrawCall& node,
@@ -6620,8 +6648,19 @@ void MetalRenderer::endFrame() {
         // compare against. RT_OLD_SHADOW_CULL=1 restores the sphere test so
         // both can be captured from one build.
         static const bool oldCull = std::getenv("RT_OLD_SHADOW_CULL") != nullptr;
+    // WHAT EACH CASCADE DRAWS (RT_SHADOW_STATS=1, as on Vulkan): one frame in STATS_EVERY, per kind of caster its draws,
+    // instances and triangles, those smaller than two of the cascade's texels, and the heaviest meshes
+    static const bool shadowStats = std::getenv("RT_SHADOW_STATS") != nullptr;
+    constexpr uint32_t STATS_EVERY = 120;
+    const bool tallying = shadowStats && casting && impl->frameCount % STATS_EVERY == 0;
+    struct CasterTally {
+        struct Kind { uint32_t draws = 0, instances = 0; double tris = 0, tinyTris = 0; } kinds[size_t(DrawClass::Count)];
+        struct Batch { double tris; uint32_t each, instances; float across; uint8_t kind; bool cut; };
+        std::vector<Batch> batches;
+    } tally;
     // The solid things and leaf cards into a depth map seen through `cascadeVPm`: cascade `c`, or the rain map (RAIN_MAP)
     constexpr int RAIN_MAP = -1;
+    std::vector<IndexRun> casterRuns;   // what of a mesh casts there
     auto drawCasters = [&](id<MTLRenderCommandEncoder> shadowEncoder, const CameraUniforms& cascadeCam,
                            const Mat4& cascadeVPm, int c, const std::vector<Impl::DrawCall>& calls) {
         const bool rainMap = c == RAIN_MAP;
@@ -6709,6 +6748,23 @@ void MetalRenderer::endFrame() {
                 }
                 if (runCount == 0) continue;
 
+                casterRuns.clear();
+                uint32_t casterIndices = mesh->indexCount;
+                if (Impl::drawnInClusters(*mesh, batch.material, runCount) && bi - batchStart == 1) {
+                    const Mat4& m = batch.transform;
+                    const Mat4 mapFromMesh = cascadeVPm * m;
+                    casterIndices = clusterRuns(mesh->clusters, [&](const MeshCluster& part) {
+                        if (!aabbCastsIntoCascade(mapFromMesh, part.boxMin, part.boxMax)) return false;
+                        if (rainMap) return true;
+                        Vec3 lo, hi;
+                        worldAABB(m, part.boxMin, part.boxMax, lo, hi);
+                        return sphereInCascade(impl->cascadeFits[c], (lo + hi) * 0.5, (hi - lo).length() * 0.5);
+                    }, casterRuns);
+                    if (casterIndices == 0) continue;
+                } else {
+                    casterRuns.push_back({0, mesh->indexCount});
+                }
+
                 if (leafCut) {
                     ShadowCutUniforms cu = {};
                     cu.cameraPosition = simd_make_float4(toSimd3(impl->currentCameraPos), 0.0f);
@@ -6727,14 +6783,52 @@ void MetalRenderer::endFrame() {
                 [shadowEncoder setVertexBuffer:shadowInstBuffer
                                         offset:runStart * sizeof(GPUInstanceData)
                                        atIndex:2];
-                [shadowEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                                          indexCount:mesh->indexCount
-                                           indexType:MTLIndexTypeUInt32
-                                         indexBuffer:mesh->indexBuffer
-                                   indexBufferOffset:0
-                                       instanceCount:runCount];
+                for (const IndexRun& run : casterRuns)
+                    [shadowEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                              indexCount:run.indexCount
+                                               indexType:MTLIndexTypeUInt32
+                                             indexBuffer:mesh->indexBuffer
+                                       indexBufferOffset:run.firstIndex * sizeof(uint32_t)
+                                           instanceCount:runCount];
+                if (tallying && !rainMap) {
+                    const uint8_t kind = batch.drawClass < uint8_t(DrawClass::Count) ? batch.drawClass : 0;
+                    const float across = float(2.0 * b.radius);
+                    const double tris = double(casterIndices / 3) * runCount;
+                    const double texel = 2.0 * impl->cascadeRadius[c] / impl->shadowMapSize;
+                    CasterTally::Kind& k = tally.kinds[kind];
+                    ++k.draws;
+                    k.instances += runCount;
+                    k.tris += tris;
+                    if (across < 2.0 * texel) k.tinyTris += tris;
+                    tally.batches.push_back({tris, uint32_t(casterIndices / 3), runCount, across, kind, leafCut});
+                }
             }
         }
+    };
+    auto logTally = [&](int c) {
+        std::string lines;
+        char buf[200];
+        double all = 0;
+        for (size_t k = 0; k < size_t(DrawClass::Count); ++k) {
+            const CasterTally::Kind& t = tally.kinds[k];
+            if (!t.draws) continue;
+            all += t.tris;
+            std::snprintf(buf, sizeof buf, "\n    %-12s %5u draws %6u instances %8.1f k tris (%.1f k under two texels)",
+                          k ? drawClassName(DrawClass(k)) : "unset", t.draws, t.instances, t.tris / 1000.0, t.tinyTris / 1000.0);
+            lines += buf;
+        }
+        std::sort(tally.batches.begin(), tally.batches.end(),
+                  [](const CasterTally::Batch& a, const CasterTally::Batch& b) { return a.tris > b.tris; });
+        constexpr size_t HEAVIEST = 14;
+        for (size_t i = 0; i < std::min(HEAVIEST, tally.batches.size()); ++i) {
+            const CasterTally::Batch& t = tally.batches[i];
+            std::snprintf(buf, sizeof buf, "\n      %8.1f k = %u x %u tris, %.0f m across, %s%s", t.tris / 1000.0, t.instances, t.each,
+                          t.across, t.kind ? drawClassName(DrawClass(t.kind)) : "unset", t.cut ? ", leaf cards" : "");
+            lines += buf;
+        }
+        std::fprintf(stderr, "[shadow] cascade %d (texel %.1f cm): %.0f k tris%s\n", c,
+                     200.0 * impl->cascadeRadius[c] / impl->shadowMapSize, all / 1000.0, lines.c_str());
+        tally = CasterTally{};
     };
     auto drawTerrainCasters = [&](id<MTLRenderCommandEncoder> shadowEncoder, const CameraUniforms& cascadeCam,
                                   const Mat4& cascadeVPm, int c) {
@@ -6855,6 +6949,7 @@ void MetalRenderer::endFrame() {
             cascadeCam.viewProjection = impl->cascadeVP[c];
 
             drawCasters(shadowEncoder, cascadeCam, impl->cascadeVPMat[c], c, impl->opaqueDrawCalls);
+            if (tallying) logTally(c);
             if (!impl->crowd.draws.empty()) {
                 [shadowEncoder setCullMode:MTLCullModeBack];
                 [shadowEncoder setRenderPipelineState:impl->crowd.shadow];
@@ -7273,7 +7368,7 @@ void MetalRenderer::endFrame() {
             stats.drawCalls++;
             stats.instancedDrawCalls++;
             stats.totalInstances += b.count;
-            stats.trianglesDrawn += (b.mesh->indexCount / 3) * b.count;
+            stats.trianglesDrawn += (b.indices / 3) * b.count;
         }
     };
 

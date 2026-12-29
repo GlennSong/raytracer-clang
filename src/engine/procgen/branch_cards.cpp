@@ -422,8 +422,18 @@ BranchCardSet bakeTwigCards(const TreeRecipe& r, double twigLength, int variants
     return set;
 }
 
+namespace {
+constexpr double kSegmentTris = 4.0, kSprayTris = 8.0;   // a twig segment's two planes, a spray's two domes
+// How large a lobe's sprays are, and how many cover its face about twice over (a spray covers about half its size squared)
+double spraySize(double R) { return std::clamp(0.5 * R, 0.9, 2.6); }
+int lobeSprays(double R, double share) {
+    const double size = spraySize(R);
+    return std::max(2, static_cast<int>(share * std::clamp(2.0 * 2.0 * PI * R * R / (0.5 * size * size), 6.0, 90.0)));
+}
+}  // namespace
+
 int wearTwigCards(TreeMesh& tree, const BranchCardSet& set, const BranchCardSpec& spec, double fillRadius, double fillSpacing,
-                  uint32_t seed, int perTwig, double clusterScale, double sprayShare) {
+                  uint32_t seed, int perTwig, double clusterScale, double sprayShare, int mostTris) {
     if (set.empty() || set.twigLength <= 0.0f) return 0;
     tree.foliage = 5;
     std::vector<int> byKind[5];
@@ -451,6 +461,27 @@ int wearTwigCards(TreeMesh& tree, const BranchCardSet& set, const BranchCardSpec
     auto rnd = [&]() { return h.next(); };
     RenderMesh& m = tree.leaves;
     int laid = 0;
+    // HELD TO `mostTris` (#451): what all of it would come to, and the share of it that may be worn. `larger` keeps the
+    // area the cards cover between them.
+    double keep = 1.0;
+    if (mostTris > 0) {
+        double tris = 0.0;
+        for (const TreeMesh::Twig& t : tree.twigs) tris += kSegmentTris * (t.leafy ? std::max(1, perTwig) : 1);
+        if (fillSpacing > 0.0)
+            for (const TreeMesh::Limb& l : tree.limbs)
+                if (l.rb <= fillRadius && l.rb > 0.0f && !l.dead) tris += kSegmentTris * (l.b - l.a).length() / fillSpacing;
+        if (!byKind[4].empty())
+            for (const TreeMesh::Lobe& lb : tree.lobes) if (lb.radius > 0.1) tris += kSprayTris * lobeSprays(lb.radius, sprayShare);
+        keep = std::min(1.0, mostTris / std::max(1.0, tris));
+    }
+    const double larger = 1.0 / std::sqrt(keep);
+    // whether the k-th place is worn: by the tree and the place alone, so a lower share's places are among a higher's
+    auto worn = [&](uint32_t k) {
+        if (keep >= 1.0) return true;
+        ProcRng at((seed ^ (k * 2654435761u)) + 11u);
+        return at.next() < keep;
+    };
+    uint32_t place = 0;
     // one segment: picture `pi` from `a` along `axis` for `len`, its face rolled `roll` from the sky about the axis
     auto lay = [&](int pi, const Vec3& a, const Vec3& axis, double len, double roll, double big = 1.0) {
         const BranchCardSet::Picture& pic = set.pictures[static_cast<std::size_t>(pi)];
@@ -493,11 +524,11 @@ int wearTwigCards(TreeMesh& tree, const BranchCardSet& set, const BranchCardSpec
     for (const TreeMesh::Twig& t : tree.twigs) {
         const Vec3 d = t.b - t.a;
         const double len = d.length();
-        if (len < 1e-3) continue;
+        if (len < 1e-3 || !worn(place++)) continue;
         const Vec3 ax = d * (1.0 / len);
         const bool y = rnd() < (t.forks >= 2 ? 0.15 : 0.35);
         const int kind = (t.leafy ? 0 : 2) + (y ? 1 : 0);
-        lay(pick(kind), t.a, ax, len, (rnd() - 0.5) * 0.8);
+        lay(pick(kind), t.a, ax, len * larger, (rnd() - 0.5) * 0.8, larger);
         if (!t.leafy) continue;
         const Vec3 ref = std::fabs(ax.y) < 0.9 ? Vec3(0, 1, 0) : Vec3(1, 0, 0);
         const Vec3 e1 = normalize(cross(ax, ref)), e2 = cross(ax, e1);
@@ -506,8 +537,8 @@ int wearTwigCards(TreeMesh& tree, const BranchCardSet& set, const BranchCardSpec
             const Vec3 out = e1 * std::cos(roll) + e2 * std::sin(roll);
             const Vec3 dir = normalize(ax * std::cos(ang) + out * std::sin(ang) + Vec3(0, 0.2, 0));
             // (a big crown's clusters are big: a 30 m crown's leafy sprays a couple of metres, not a twig's half metre)
-            lay(pick(rnd() < 0.4 ? 1 : 0), t.a + d * (0.2 + 0.7 * rnd()), dir, set.twigLength * clusterScale * (0.7 + 0.5 * rnd()),
-                (rnd() - 0.5) * 0.8, clusterScale);
+            lay(pick(rnd() < 0.4 ? 1 : 0), t.a + d * (0.2 + 0.7 * rnd()), dir, set.twigLength * clusterScale * larger * (0.7 + 0.5 * rnd()),
+                (rnd() - 0.5) * 0.8, clusterScale * larger);
         }
     }
     // FILLING OUT the thin modelled limbs: leafy segments sprouting off them, round them by the golden angle
@@ -522,13 +553,14 @@ int wearTwigCards(TreeMesh& tree, const BranchCardSet& set, const BranchCardSpec
             const Vec3 ref = std::fabs(ax.y) < 0.9 ? Vec3(0, 1, 0) : Vec3(1, 0, 0);
             const Vec3 e1 = normalize(cross(ax, ref)), e2 = cross(ax, e1);
             for (double s = fillSpacing * (0.3 + 0.7 * rnd()); s < len; s += fillSpacing * (0.7 + 0.6 * rnd())) {
+                if (!worn(place++)) continue;
                 roll += 137.5 * PI / 180.0;
                 const Vec3 out = e1 * std::cos(roll) + e2 * std::sin(roll);
                 const double ang = (40.0 + 25.0 * rnd()) * PI / 180.0;
                 Vec3 dir = normalize(ax * std::cos(ang) + out * std::sin(ang) + Vec3(0, 0.25, 0));
                 const double r = l.ra + (l.rb - l.ra) * (s / len);
                 const Vec3 at = l.a + ax * s + out * (0.8 * r);
-                lay(pick(rnd() < 0.4 ? 1 : 0), at, dir, set.twigLength * (0.7 + 0.5 * rnd()), (rnd() - 0.5) * 0.8);
+                lay(pick(rnd() < 0.4 ? 1 : 0), at, dir, set.twigLength * larger * (0.7 + 0.5 * rnd()), (rnd() - 0.5) * 0.8, larger);
             }
         }
     }
@@ -584,12 +616,12 @@ int wearTwigCards(TreeMesh& tree, const BranchCardSet& set, const BranchCardSpec
         for (const TreeMesh::Lobe& lb : tree.lobes) {
             const double R = lb.radius;
             if (R <= 0.1) continue;
-            const double size = std::clamp(0.5 * R, 0.9, 2.6);
+            const double size = spraySize(R);
             Vec3 lobeOut = lb.centre - lobeMid;
             lobeOut.y = std::max(0.0, lobeOut.y) + 0.5 * R;   // (a lobe faces out and up)
             lobeOut = normalize(lobeOut);
             // (enough to cover its face about twice over: a spray covers about half its size squared)
-            const int n = std::max(2, static_cast<int>(sprayShare * std::clamp(2.0 * 2.0 * PI * R * R / (0.5 * size * size), 6.0, 90.0)));
+            const int n = std::max(2, static_cast<int>(keep * lobeSprays(R, sprayShare)));
             std::vector<Vec3> held;   // (the twig ends this lobe holds)
             for (const Vec3& e : ends) if ((e - lb.centre).length() < 1.15 * R) held.push_back(e);
             for (int k = 0, tries = 0; k < n && tries < 4 * n; ++tries) {
@@ -610,7 +642,7 @@ int wearTwigCards(TreeMesh& tree, const BranchCardSet& set, const BranchCardSpec
                 T = normalize(T);
                 const double lean = (25.0 + 25.0 * rnd()) * PI / 180.0;
                 const Vec3 axis = normalize(T * std::cos(lean) + dir * std::sin(lean));
-                const double sz = size * (0.8 + 0.4 * rnd());
+                const double sz = larger * (size * (0.8 + 0.4 * rnd()));
                 Vec3 foot = P - axis * (0.45 * sz) - dir * (0.1 * sz);
                 // (on the twig end nearest its foot, when there is one near enough: the spray grows from wood)
                 double best = 0.6 * sz;

@@ -8,6 +8,7 @@
 #include "../src/engine/scripting/tree_recipes_lua.h"
 #include "../src/engine/procgen/leaf_card.h"
 #include "../src/image.h"
+#include "../src/job_system.h"   // parallelRows
 #include "../src/engine/procgen/material_recipes.h"
 
 #include <algorithm>
@@ -1437,6 +1438,67 @@ TEST_CASE(every_hero_holds_its_bark_budget_whatever_its_seed) {
 // A STREET TREE (ADR-0780): every species with the `street` age is small, clears a walker's head, and wears its leaves as
 // tufts of cards -- a few thousand triangles close up, fewer at every level out -- and its crown is full: seen from the
 // side, most of the crown's outline is covered.
+// A PARK'S BIG TREES (#451): past the nearest level their leaves are held to a limit, however many twigs the tree has, and
+// the crown covers as much with fewer, larger cards.
+TEST_CASE(a_park_trees_leaves_are_held_to_a_limit_far_off) {
+    const TreeRecipeBook book = shipped();
+    RecipeLodBands bands;
+    bands.hero0 = 18; bands.hero1 = 24; bands.mid0 = 50; bands.mid1 = 60; bands.light0 = 110; bands.light1 = 130;
+    const auto cover = [](const RenderMesh& m) {
+        double a = 0;
+        for (std::size_t i = 0; i + 2 < m.indices.size(); i += 3) {
+            const Vec3 p = m.vertices[m.indices[i]].position;
+            a += 0.5 * cross(m.vertices[m.indices[i + 1]].position - p, m.vertices[m.indices[i + 2]].position - p).length();
+        }
+        return a;
+    };
+    const auto widest = [](const RenderMesh& m) {
+        double r = 0;
+        for (const Vertex& v : m.vertices) r = std::max(r, static_cast<double>(std::hypot(v.position.x, v.position.z)));
+        return r;
+    };
+    const std::pair<const char*, const char*> kinds[] = {{"oak", "mature"}, {"oak", "young"}, {"beech", "young"}, {"maple", ""},
+                                                         {"sakura", "mature"}, {"birch", ""}};
+    std::vector<std::vector<RecipeTreeLevel>> grown(std::size(kinds));
+    std::vector<std::pair<double, double>> covers(std::size(kinds));   // the far level's leaves: held to its limit, and not
+    parallelRows(static_cast<int>(std::size(kinds)), [&](int i) {
+        const TreeRecipe* r = book.find(kinds[i].first);
+        if (!r || (*kinds[i].second && !r->ages.count(kinds[i].second))) return;
+        const TreeRecipe aged = agedRecipe(*r, kinds[i].second);
+        BranchCardSet cards;
+        std::vector<RecipeTreeLevel>& levels = grown[static_cast<std::size_t>(i)];
+        levels = growRecipeLevels(aged, 5u, {}, bands, true, &cards);
+        const auto worn = [&](int most) {
+            TreeMesh t = levels.back().tree;
+            t.leaves = {};
+            wearTwigCards(t, cards, aged.branchCards, aged.branchCards.fillRadius, aged.branchCards.fillSpacing, 5u, 1, 1.0, 0.15, most);
+            return cover(t.leaves);
+        };
+        covers[static_cast<std::size_t>(i)] = {worn(kFarLeafTris), worn(0)};
+    }, 1);
+    for (std::size_t i = 0; i < grown.size(); ++i) {
+        const std::vector<RecipeTreeLevel>& levels = grown[i];
+        CHECK(levels.size() == 4u);
+        if (levels.size() != 4u) continue;
+        const int most[4] = {0, kMidLeafTris, kLightLeafTris, kFarLeafTris};
+        std::string line;
+        for (std::size_t k = 0; k < 4; ++k) {
+            const RenderMesh& leaves = levels[k].tree.leaves;
+            const std::size_t tris = leaves.indices.size() / 3;
+            char buf[96];
+            std::snprintf(buf, sizeof buf, "  %zu+%zu (%.0f m2, %.1f m)", levels[k].tree.branches.indices.size() / 3, tris, cover(leaves), widest(leaves));
+            line += buf;
+            if (k == 0) continue;
+            CHECK(tris < most[k] * 1.15);   // (the places are drawn by chance: about the limit)
+            CHECK(widest(leaves) < 1.25 * widest(levels[1].tree.leaves));
+        }
+        CHECK(covers[i].first > 0.7 * covers[i].second);
+        CHECK(covers[i].first < 1.5 * covers[i].second);
+        std::printf("    [park levels] %-7s %-7s%s; far cover %.0f of %.0f m2\n", kinds[i].first, kinds[i].second, line.c_str(),
+                    covers[i].first, covers[i].second);
+    }
+}
+
 TEST_CASE(a_street_tree_is_small_full_and_cheap) {
     const TreeRecipeBook book = shipped();
     RecipeLodBands bands;

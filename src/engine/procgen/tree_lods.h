@@ -45,6 +45,9 @@ struct RecipeLodBands {
 // A recipe with `branch_cards` wears them at every level (branch_cards.h), baked once into `cardCache` when given
 // (empty: baked and kept there; filled: worn as it is) -- a forest's variants of one species share an atlas.
 struct BranchCardSet;
+// THE MOST TRIANGLES A TREE'S LEAVES MAY COME TO past its nearest level, where it wears twig cards (#451): a big oak has a
+// twig card for each of 6,500 twigs, and wore them all at any distance.
+constexpr int kMidLeafTris = 40000, kLightLeafTris = 14000, kFarLeafTris = 4000;
 std::vector<RecipeTreeLevel> growRecipeLevels(const TreeRecipe& r, uint32_t seed,
                                               const std::map<std::string, double>& overrides = {},
                                               const RecipeLodBands& bands = {}, bool lod = true,

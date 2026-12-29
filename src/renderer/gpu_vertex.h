@@ -4,6 +4,7 @@
 // A MESH'S VERTICES AS THE GPU HOLDS THEM (ADR-0096), for Vulkan and Metal alike. Vulkan reads them through its pipelines'
 // vertex input, Metal's vertex stages and both renderers' ray hits by hand (shaders/metal/common.metal's vertexAt).
 #include "../engine/vertex_pack.h"
+#include "mesh_clusters.h"
 #include "renderer.h"
 
 #include <cstdint>
@@ -139,6 +140,7 @@ inline PreparedMesh prepareVertices(RenderMesh&& mesh) {
     p.vertexCount = mesh.vertices.size();
     p.indexCount = mesh.indices.size();
     if (!mesh.vertices.empty() && !mesh.indices.empty()) p.layout = static_cast<uint32_t>(packVertices(mesh, p.vertexBytes));
+    p.clusters = clusterMesh(mesh.vertices, mesh.indices);
     p.indices = std::move(mesh.indices);
     return p;
 }
