@@ -28,7 +28,9 @@ constexpr double kOpenDeck = 0.25;     // a garage's open side: how much of its 
 //
 // Glow is NOT averaged with the dark beside it: a lit window is far over the screen's white, so a texel half covered by one
 // would be white all over, and the window wider than it is. A texel is lit when most of it is, by the mean of its lit part.
-constexpr double kMostlyLit = 0.5;
+// Three quarters, not half: the filter that blends texels spreads each lit one over its dark neighbours, still past white, so
+// at half the far city was a fifth brighter at night than the flat one it takes over from. Near 1, narrow panes lose their lights.
+constexpr double kMostlyLit = 0.75;
 struct Look {
     Vec3 matte, shine;                    // colour that scatters, colour that mirrors (the metal's)
     double rough = 0, gloss = 0;          // roughness times how strongly the point mirrors, and that strength

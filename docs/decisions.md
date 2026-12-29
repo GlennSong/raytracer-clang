@@ -34477,7 +34477,10 @@ using imposters, low lod buildings and the full building". This is steps 3 and 4
 - *The glow picture has no smaller copies* (`Renderer::uploadTextureSharp`, Metal and Vulkan). A lit window is far over the screen's
   white, so a copy averaged beforehand is white all over: at 2.9 km and a fixed exposure the far towers were three times as
   bright as the flat ones. With one texel read a pixel, the frame's anti-aliasing averages what is shown, as it does for real
-  windows. For the same reason a texel is lit only when more than half of it is.
+  windows. For the same reason a texel is lit only when most of it is. That was first more than half; on 2026-12-28 it became three
+  quarters. Clear night, 22:00, the towers' part of the frame against the flat building's: a fifth brighter at 1 km with half, a
+  tenth with three quarters. At 0.95 it is no better, and one tower's windows get holes. Ten 3 m side-steps at 1 km flicker less
+  than the flat building at all three settings. Dusk (19:00) did not change: no window was lit yet.
 - *The same rooms are lit*, by the shader's own hashes of where a pane stands (`roomGlow`). A change to one must change the other.
 - *The three buildings agree*: a mast stands in all of them or in none, and the flat curtain wall keeps its fins, its
   diagonal members and one band a storey. This changes what is baked, so the lots tag went up and **every city bakes again once**.
