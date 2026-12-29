@@ -213,8 +213,8 @@ How to read the columns:
 | Feature | Vulkan | Metal | WebGPU | Notes |
 | --- | --- | --- | --- | --- |
 | GPU memory: one allocator (VMA), one upload queue, deferred destruction | ✅ | — | — | ADR-0094 (979a1f16). Backend-internal; Metal and WebGPU manage memory their own way. Part of the 9.6 → 3.6 GB metro peak. |
-| 32-byte packed vertex | ✅ | ❌ | ❌ | ADR-0096 (04d4d5fb): octahedral snorm16 normal/tangent + 8-bit colour, the full layout only where data needs it (`RT_VERTEX_FULL=1` A/B). Metal and WebGPU upload the full float vertex (WebGPU's `GpuVertex` is 56 bytes). Memory, not looks. |
-| Two-phase mesh upload (pack on a worker) | ✅ | ❌ | ❌ | 8749dba4: `prepareMesh` on a residency worker, `uploadPrepared` on the render thread. Others use the default raw path (hitches, not looks). |
+| 32-byte packed vertex | ✅ | ✅ | ❌ | ADR-0096 (04d4d5fb): octahedral snorm16 normal/tangent + 8-bit colour, the full layout only where data needs it (`RT_VERTEX_FULL=1` A/B). Metal since 2026-12-29 (ADR-0806), from the same `gpu_vertex.h`. WebGPU uploads the full float vertex (56 bytes). Memory, not looks. |
+| Two-phase mesh upload (pack on a worker) | ✅ | ✅ | ❌ | 8749dba4: `prepareMesh` on a residency worker, `uploadPrepared` on the render thread. Metal the same since 2026-12-29. WebGPU uses the default raw path (hitches, not looks). |
 | Occlusion culling against a recent frame's depth | ✅ | ✅ | ❌ | ADR-0100 (a5e18463): `occlusion_reduce.comp` reduces depth, the CPU tests boxes; hidden objects still cast shadows via FLAG_SHADOW_ONLY. Metal: `occlusion_depth.metal` (2026-12-23), the same test and switches; not in a headset. `occlusionDepth()` is null on WebGPU, so it simply draws everything (graceful). |
 | FLAG_SHADOW_ONLY honoured | ✅ | 🟡 | ❌ | Shadow-map-only draws: occlusion (Vulkan and Metal) and the shadow cards of the forest and the recipe trees. Metal drops them after the cascades (ADR-0790), not yet A/B'd by eye; WebGPU draws them visibly. |
 | GPU crowd (far travellers placed by compute, near walkers slid and posed: ADR-0495, 0528, 0691) | ✅ | ✅ | ⚠️ | 92308af3 (`crowd.comp`): far people placed from their route and clock on the GPU (100k–515k agents). Without `supportsGpuCrowd()` near walkers fall back to entities, and `CityRenderSystem::placeFarCrowd` places the same far records on the CPU each frame (ADR-0790; WebGPU not run; a headset takes this path too). `RT_NO_GPU_CROWD=1` is the A/B. Metal since 2026-12-24 (`crowd.metal`). How wet a person is comes with each row, but nothing on Metal draws it until the rain does. |
@@ -258,7 +258,7 @@ goes ✅/🟡.
 14. ~~Game UI layer (map tool, UI text, watch)~~ (2026-12-24).
 15. ~~SSAO distance fade; emission follows paint; gust wind~~ (written 2026-12-23, unrun).
 16. Run the blind Metal ports once on a Mac: everything struck out above, vehicle finishes, lamp mask, interior map, front-only panes, lit-pane decode, sprites, stars/moon/light pollution.
-17. Perf only: ~~occlusion culling~~, ~~GPU crowd~~, packed vertex, two-phase upload, ~~clustered lights~~, ~~per-pass GPU timing~~, ~~`mem?`~~.
+17. Perf only: ~~occlusion culling~~, ~~GPU crowd~~, ~~packed vertex~~, ~~two-phase upload~~, ~~clustered lights~~, ~~per-pass GPU timing~~, ~~`mem?`~~.
 18. ~~Depth prepass for the whole near scene; occlusion on indirect light only; motion; anti-aliasing and upscaling~~ (written 2026-12-24, MetalFX unrun).
 
 ### WebGPU

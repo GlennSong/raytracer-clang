@@ -239,6 +239,9 @@ struct LampShadowUniforms {
     simd_float3   lastEye;
 };
 
+// Where every vertex stage finds how long its mesh's vertices are, in floats (common.metal's vertexAt)
+#define RT_VERTEX_FLOATS_SLOT 30
+
 // What a ray's hit is shaded from (ray_hit.metal), one an instance of the near scene (ray_scene.h)
 // THE LIGHT PROBES' STATE (ADR-0627; gi_probes.metal says what they are), as gi_common.glsl's GiState has it but for the
 // probes' slots, which are a buffer of their own
@@ -283,14 +286,15 @@ struct RaySurface {
     simd_float4 albedoRough;     // rgb, w the roughness
     simd_float4 emissionMetal;   // rgb, w the metalness
 #ifdef __METAL_VERSION__
-    device const float* vertices;   // its mesh's (common.metal's Vertex, 14 floats)
+    device const float* vertices;   // its mesh's (common.metal's vertexAt)
     device const uint* indices;
 #else
     uint64_t vertices, indices;
 #endif
     uint32_t flags;              // MaterialFlag bits; 8..15 the surface id
     float opacity;
-    uint32_t _surfacePad[2];
+    uint32_t vertexFloats;       // the length of one of its mesh's vertices
+    uint32_t _surfacePad;
 };
 
 struct GPULight {

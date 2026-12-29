@@ -3,19 +3,21 @@
 // The ground's and the instances' vertex stages are plain functions with an entry point each for the lit pass and for the
 // depth prepass (lighting_prepass.metal): one body, so the two passes put every point at exactly the same depth.
 vertex VertexOut vertexMain(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& camera [[buffer(1)]],
     constant ModelUniforms& model [[buffer(2)]],
     uint vid [[vertex_id]]
 ) {
+    const Vertex v = vertexAt(vertices, vertexFloats, vid);
     VertexOut out;
-    float4 worldPos = model.model * float4(vertices[vid].position, 1.0);
+    float4 worldPos = model.model * float4(v.position, 1.0);
     out.position = camera.viewProjection * worldPos;
     out.worldPosition = worldPos.xyz;
-    out.worldNormal = normalize((model.normalMatrix * float4(vertices[vid].normal, 0.0)).xyz);
-    out.worldTangent = normalize((model.model * float4(float3(vertices[vid].tangent), 0.0)).xyz);
-    out.texcoord = vertices[vid].texcoord;
-    out.vertexColor = vertices[vid].color;
+    out.worldNormal = normalize((model.normalMatrix * float4(v.normal, 0.0)).xyz);
+    out.worldTangent = normalize((model.model * float4(float3(v.tangent), 0.0)).xyz);
+    out.texcoord = v.texcoord;
+    out.vertexColor = v.color;
     out.origin = model.model[3].xyz;
     return out;
 }
@@ -25,42 +27,45 @@ vertex VertexOut vertexMain(
 // grid's normal (ADR-0204). Morph by camera distance so a node has already matched
 // the coarser silhouette by the time its parent takes over (no pop, no crack). The
 // output is the same VertexOut as vertexMain, so it feeds the shared lit fragment.
-VertexOut terrainVertex(const device Vertex* vertices, constant CameraUniforms& camera, constant TerrainUniforms& terrain,
+VertexOut terrainVertex(const device float* vertices, uint vertexFloats, constant CameraUniforms& camera, constant TerrainUniforms& terrain,
                         uint vid) {
-    float3 pos = float3(vertices[vid].position);
-    float3 morphTarget = float3(vertices[vid].tangent);
+    const Vertex v = vertexAt(vertices, vertexFloats, vid);
+    float3 pos = float3(v.position);
+    float3 morphTarget = float3(v.tangent);
     float dist = distance(camera.cameraPosition, pos);
     float k = saturate((dist - terrain.morphStart) /
                        max(terrain.morphEnd - terrain.morphStart, 1e-3));
     float3 worldPos = float3(pos.x, mix(pos.y, morphTarget.y, k), pos.z);
-    worldPos.y += snowRise(vertices[vid].texcoord[0], terrain.snowRises);
+    worldPos.y += snowRise(v.texcoord[0], terrain.snowRises);
     float3 coarseN = float3(morphTarget.x, sqrt(max(0.0, 1.0 - morphTarget.x * morphTarget.x - morphTarget.z * morphTarget.z)), morphTarget.z);
 
     VertexOut out;
     out.position = camera.viewProjection * float4(worldPos, 1.0);
     out.worldPosition = worldPos;
-    out.worldNormal = normalize(mix(normalize(float3(vertices[vid].normal)), coarseN, k));
+    out.worldNormal = normalize(mix(normalize(float3(v.normal)), coarseN, k));
     out.worldTangent = float3(1.0, 0.0, 0.0);   // unused: the ground's normal map is in world space
-    out.texcoord = vertices[vid].texcoord;
-    out.vertexColor = vertices[vid].color;
+    out.texcoord = v.texcoord;
+    out.vertexColor = v.color;
     out.origin = float3(0.0);
     return out;
 }
 
 vertex VertexOut terrainVertexMain(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& camera [[buffer(1)]],
     constant TerrainUniforms& terrain [[buffer(2)]],
     uint vid [[vertex_id]]
 ) {
-    return terrainVertex(vertices, camera, terrain, vid);
+    return terrainVertex(vertices, vertexFloats, camera, terrain, vid);
 }
 
 // WATER: the sea, a pool, a river, a lake. Its tangent goes on as it is (a river's is the way it flows, and may be
 // nothing). The sea's rings move with the camera and rise and fall by the waves the swimmer rides (sea_waves.glsl).
 // Follows shaders/vulkan/mesh.vert at cc84070.
 vertex VertexOut vertexWater(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& camera [[buffer(1)]],
     constant ModelUniforms& model [[buffer(2)]],
     constant DrawUniforms& draw [[buffer(3)]],
@@ -69,9 +74,10 @@ vertex VertexOut vertexWater(
     texture2d<float> seaStateMap [[texture(2)]],
     uint vid [[vertex_id]]
 ) {
-    const float3 local = float3(vertices[vid].position);
+    const Vertex v = vertexAt(vertices, vertexFloats, vid);
+    const float3 local = float3(v.position);
     float4 world = model.model * float4(local, 1.0);
-    float3 normal = normalize((model.normalMatrix * float4(vertices[vid].normal, 0.0)).xyz);
+    float3 normal = normalize((model.normalMatrix * float4(v.normal, 0.0)).xyz);
     const bool rings = draw.seaRings.x > 0.0;
     if (rings) {
         // each vertex moves by the camera's place floored to ITS step, the cell of the coarsest ring it belongs to
@@ -103,9 +109,9 @@ vertex VertexOut vertexWater(
     if (rings && out.position.w > 0.0) out.position.z = max(out.position.z, 0.0);
     out.worldPosition = world.xyz;
     out.worldNormal = normal;
-    out.worldTangent = (model.model * float4(float3(vertices[vid].tangent), 0.0)).xyz;
-    out.texcoord = vertices[vid].texcoord;
-    out.vertexColor = vertices[vid].color;
+    out.worldTangent = (model.model * float4(float3(v.tangent), 0.0)).xyz;
+    out.texcoord = v.texcoord;
+    out.vertexColor = v.color;
     out.origin = model.model[3].xyz;
     return out;
 }
@@ -250,19 +256,21 @@ FragmentData instancedVertex(Vertex v, constant CameraUniforms& camera, GPUInsta
 }
 
 vertex FragmentData vertexMainInstanced(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& camera [[buffer(1)]],
     const device GPUInstanceData* instances [[buffer(2)]],
     constant DrawUniforms& draw [[buffer(3)]],
     uint vid [[vertex_id]],
     uint iid [[instance_id]]
 ) {
-    return instancedVertex(vertices[vid], camera, instances[iid], draw);
+    return instancedVertex(vertexAt(vertices, vertexFloats, vid), camera, instances[iid], draw);
 }
 
 // A crowd body (crowd.metal): the kind's material, at the row the GPU gave it.
 vertex FragmentData vertexCrowd(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& camera [[buffer(1)]],
     constant GPUInstanceData& kind [[buffer(2)]],
     constant DrawUniforms& draw [[buffer(3)]],
@@ -271,7 +279,7 @@ vertex FragmentData vertexCrowd(
     uint vid [[vertex_id]],
     uint row [[instance_id]]
 ) {
-    return instancedVertex(crowdVertex(vertices[vid], body, rows, row), camera, crowdInstance(kind, rows, row), draw);
+    return instancedVertex(crowdVertex(vertexAt(vertices, vertexFloats, vid), body, rows, row), camera, crowdInstance(kind, rows, row), draw);
 }
 
 // What every lit fragment stage is bound, whatever it draws, and the same handed on to shadeSurface.

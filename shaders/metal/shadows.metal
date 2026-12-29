@@ -5,36 +5,39 @@
 
 // Shadow depth-only vertex shaders (no fragment needed — Metal writes depth)
 vertex float4 vertexShadow(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& lightCamera [[buffer(1)]],
     constant ModelUniforms& model [[buffer(2)]],
     uint vid [[vertex_id]]
 ) {
-    float4 worldPos = model.model * float4(vertices[vid].position, 1.0);
+    float4 worldPos = model.model * float4(positionAt(vertices, vertexFloats, vid), 1.0);
     return lightCamera.viewProjection * worldPos;
 }
 
 vertex float4 vertexShadowInstanced(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& lightCamera [[buffer(1)]],
     const device GPUInstanceData* instances [[buffer(2)]],
     uint vid [[vertex_id]],
     uint iid [[instance_id]]
 ) {
-    float4 worldPos = instances[iid].model * float4(vertices[vid].position, 1.0);
+    float4 worldPos = instances[iid].model * float4(positionAt(vertices, vertexFloats, vid), 1.0);
     return lightCamera.viewProjection * worldPos;
 }
 
 // A crowd body (crowd.metal), in the pose it is drawn in
 vertex float4 vertexShadowCrowd(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& lightCamera [[buffer(1)]],
     device const float4x4* rows [[buffer(6)]],
     constant CrowdBody& body [[buffer(7)]],
     uint vid [[vertex_id]],
     uint row [[instance_id]]
 ) {
-    const Vertex v = crowdVertex(vertices[vid], body, rows, row);
+    const Vertex v = crowdVertex(vertexAt(vertices, vertexFloats, vid), body, rows, row);
     return lightCamera.viewProjection * crowdModel(rows, row) * float4(float3(v.position), 1.0);
 }
 
@@ -48,17 +51,18 @@ struct ShadowCutOut {
 };
 
 vertex ShadowCutOut vertexShadowCutInstanced(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& lightCamera [[buffer(1)]],
     const device GPUInstanceData* instances [[buffer(2)]],
     uint vid [[vertex_id]],
     uint iid [[instance_id]]
 ) {
     ShadowCutOut out;
-    const float4 worldPos = instances[iid].model * float4(vertices[vid].position, 1.0);
+    const float4 worldPos = instances[iid].model * float4(positionAt(vertices, vertexFloats, vid), 1.0);
     out.position = lightCamera.viewProjection * worldPos;
     out.worldPosition = worldPos.xyz;
-    out.texcoord = float2(vertices[vid].texcoord);
+    out.texcoord = texcoordAt(vertices, vertexFloats, vid);
     return out;
 }
 
@@ -82,18 +86,20 @@ fragment void fragmentShadowCut(
 // un-morphed caster sits above the morphed surface and lit, sun-facing slopes
 // self-shadow (acne).
 vertex float4 terrainVertexShadow(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& lightCamera [[buffer(1)]],
     constant TerrainUniforms& terrain [[buffer(2)]],
     uint vid [[vertex_id]]
 ) {
-    float3 pos = float3(vertices[vid].position);
-    float3 morphTarget = float3(vertices[vid].tangent);
+    const Vertex v = vertexAt(vertices, vertexFloats, vid);
+    float3 pos = float3(v.position);
+    float3 morphTarget = float3(v.tangent);
     float dist = distance(lightCamera.cameraPosition, pos);
     float k = saturate((dist - terrain.morphStart) /
                        max(terrain.morphEnd - terrain.morphStart, 1e-3));
     float3 worldPos = float3(pos.x, mix(pos.y, morphTarget.y, k), pos.z);   // (the target's x, z: its normal)
-    worldPos.y += snowRise(vertices[vid].texcoord[0], terrain.snowRises);
+    worldPos.y += snowRise(v.texcoord[0], terrain.snowRises);
     return lightCamera.viewProjection * float4(worldPos, 1.0);
 }
 
@@ -160,13 +166,14 @@ struct GlassShadowOut {
 };
 
 vertex GlassShadowOut vertexShadowGlass(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& lightCamera [[buffer(1)]],
     const device GPUInstanceData* instances [[buffer(2)]],
     uint vid [[vertex_id]],
     uint iid [[instance_id]]
 ) {
-    const float4 world = instances[iid].model * float4(vertices[vid].position, 1.0);
+    const float4 world = instances[iid].model * float4(positionAt(vertices, vertexFloats, vid), 1.0);
     const float4x4 vp = lightCamera.viewProjection;
     return GlassShadowOut{vp * world, world.xyz, instances[iid].opacity, normalize(float3(vp[0][2], vp[1][2], vp[2][2]))};
 }

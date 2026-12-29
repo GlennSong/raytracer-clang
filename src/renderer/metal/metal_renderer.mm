@@ -22,6 +22,7 @@
 #endif
 
 #include "../../profile.h"
+#include "../gpu_vertex.h"
 #include "../../slot_map.h"
 #include "../../engine/asset_root.h"
 #include "../../engine/xr/xr_backend.h"
@@ -66,14 +67,20 @@
 
 namespace engine {
 
-static constexpr size_t MESH_VERTEX_BYTES = 56;   // a vertex on the GPU (uploadMesh)
 struct GPUMesh {
     id<MTLBuffer> vertexBuffer;
     id<MTLBuffer> indexBuffer;
     uint32_t indexCount;
+    uint32_t vertexFloats;   // which of gpu_vertex.h's layouts, as its length in floats (common.metal's vertexAt)
     int materialIndex;
     BoundingSphere bounds;
 };
+
+// A mesh's vertices and which layout they are in, for any vertex stage
+static void bindVertices(id<MTLRenderCommandEncoder> encoder, const GPUMesh& mesh) {
+    [encoder setVertexBuffer:mesh.vertexBuffer offset:0 atIndex:0];
+    [encoder setVertexBytes:&mesh.vertexFloats length:sizeof(mesh.vertexFloats) atIndex:RT_VERTEX_FLOATS_SLOT];
+}
 
 // Default per-frame instance capacities; setInstanceCapacities raises them per
 // level (ring buffers are reallocated — in-flight command buffers retain the
@@ -1290,6 +1297,7 @@ struct MetalRenderer::Impl {
     id<MTLTexture> cloudBaseNoise;
     id<MTLTexture> cloudDetailNoise;
     id<MTLTexture> cloudWeatherNoise;
+    MeshHandle uploadBytes(const PreparedMesh& p, const std::vector<uint32_t>& indices, int materialIndex);
     id<MTLTexture> mippedRgba8(const uint8_t* rgba, int width, int height);
     id<MTLTexture> cloudHighPatterns;   // the high clouds' (ADR-0797, high_cloud_noise.h), mipped
     // THE LIVE WEATHER MAP (ADR-0386, setCloudMap), which places the clouds instead of the baked one, and its square in
@@ -2766,52 +2774,30 @@ int MetalRenderer::upscaleModeRunning() const {
 }
 
 MeshHandle MetalRenderer::uploadMesh(const RenderMesh& mesh) {
-    GPUMesh gpuMesh;
-    gpuMesh.materialIndex = mesh.materialIndex;
+    PreparedMesh p;
+    p.bounds = computeBoundingSphere(mesh.vertices.data(), mesh.vertices.size());
+    p.layout = static_cast<uint32_t>(packVertices(mesh, p.vertexBytes));
+    return impl->uploadBytes(p, mesh.indices, mesh.materialIndex);
+}
 
-    // Layout must match `struct Vertex` in shaders/metal/common.metal, and be MESH_VERTEX_BYTES long.
-    struct GPUVertex {
-        float position[3];
-        float normal[3];
-        float tangent[3];
-        float texcoord[2];
-        float color[3];
-    };
+PreparedMesh MetalRenderer::prepareMesh(RenderMesh&& mesh) const { return prepareVertices(std::move(mesh)); }
 
-    static_assert(sizeof(GPUVertex) == MESH_VERTEX_BYTES, "the rays read these too");
+MeshHandle MetalRenderer::uploadPrepared(PreparedMesh&& p) {
+    if (p.vertexBytes.empty() && !p.raw.vertices.empty()) return uploadMesh(p.raw);   // prepared elsewhere, raw
+    return impl->uploadBytes(p, p.indices, 0);
+}
 
-    std::vector<GPUVertex> gpuVertices(mesh.vertices.size());
-    for (size_t i = 0; i < mesh.vertices.size(); i++) {
-        gpuVertices[i] = {
-            {static_cast<float>(mesh.vertices[i].position.x),
-             static_cast<float>(mesh.vertices[i].position.y),
-             static_cast<float>(mesh.vertices[i].position.z)},
-            {static_cast<float>(mesh.vertices[i].normal.x),
-             static_cast<float>(mesh.vertices[i].normal.y),
-             static_cast<float>(mesh.vertices[i].normal.z)},
-            {static_cast<float>(mesh.vertices[i].tangent.x),
-             static_cast<float>(mesh.vertices[i].tangent.y),
-             static_cast<float>(mesh.vertices[i].tangent.z)},
-            {mesh.vertices[i].u, mesh.vertices[i].v},
-            {static_cast<float>(mesh.vertices[i].color.x),
-             static_cast<float>(mesh.vertices[i].color.y),
-             static_cast<float>(mesh.vertices[i].color.z)}
-        };
-    }
-
-    gpuMesh.vertexBuffer = [impl->device newBufferWithBytes:gpuVertices.data()
-                                                     length:gpuVertices.size() * sizeof(GPUVertex)
-                                                    options:MTLResourceStorageModeShared];
-
-    gpuMesh.indexBuffer = [impl->device newBufferWithBytes:mesh.indices.data()
-                                                    length:mesh.indices.size() * sizeof(uint32_t)
-                                                   options:MTLResourceStorageModeShared];
-
-    gpuMesh.indexCount = static_cast<uint32_t>(mesh.indices.size());
-    gpuMesh.bounds = computeBoundingSphere(mesh.vertices.data(), mesh.vertices.size());
-
-    impl->meshUploadsTotal++;
-    return impl->meshes.insert(gpuMesh);
+MeshHandle MetalRenderer::Impl::uploadBytes(const PreparedMesh& p, const std::vector<uint32_t>& indices, int materialIndex) {
+    const bool packed = static_cast<VertexFit>(p.layout) == VertexFit::Packed;
+    GPUMesh mesh;
+    mesh.materialIndex = materialIndex;
+    mesh.vertexFloats = (packed ? sizeof(GpuVertexPacked) : sizeof(GpuVertex)) / sizeof(float);
+    mesh.vertexBuffer = [device newBufferWithBytes:p.vertexBytes.data() length:p.vertexBytes.size() options:MTLResourceStorageModeShared];
+    mesh.indexBuffer = [device newBufferWithBytes:indices.data() length:indices.size() * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    mesh.indexCount = static_cast<uint32_t>(indices.size());
+    mesh.bounds = p.bounds;
+    meshUploadsTotal++;
+    return meshes.insert(mesh);
 }
 
 void MetalRenderer::removeMesh(MeshHandle handle) {
@@ -4144,7 +4130,7 @@ void MetalRenderer::Impl::buildRayScene() {
                     [this](MeshHandle handle, RayScene::Mesh& m) {
                         const GPUMesh* mesh = meshes.get(handle);
                         if (!mesh) return false;
-                        m = {mesh->vertexBuffer, mesh->indexBuffer, mesh->indexCount, MESH_VERTEX_BYTES};
+                        m = {mesh->vertexBuffer, mesh->indexBuffer, mesh->indexCount, mesh->vertexFloats};
                         return true;
                     });
     static const bool log = std::getenv("RT_DUMP_STATS") != nullptr;
@@ -4368,7 +4354,7 @@ void MetalRenderer::Impl::captureProbeFaces() {
             const GPUMesh* mesh = meshes.get(first.meshHandle);
             if (!mesh) continue;
             const bool wet = first.material.surface() == RenderMaterial::Surface::Water || first.material.surface() == RenderMaterial::Surface::River;
-            [enc setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
+            bindVertices(enc, *mesh);
             [enc setVertexBytes:&first.draw length:sizeof(DrawUniforms) atIndex:3];
             [enc setFragmentBytes:&first.draw length:sizeof(DrawUniforms) atIndex:9];
             [enc setCullMode:(first.material.opacity < 1.0f || wet ? MTLCullModeNone : cullModeOf(first.material))];
@@ -4693,9 +4679,10 @@ void MetalRenderer::Impl::drawUi(id<MTLRenderCommandEncoder> encoder) {
 
 std::string MetalRenderer::memoryReport() const {
     double meshBytes = 0, textureBytes = 0;
-    size_t meshCount = 0, textureCount = 0;
+    size_t meshCount = 0, packedCount = 0, textureCount = 0;
     impl->meshes.forEach([&](MeshHandle, const GPUMesh& m) {
         ++meshCount;
+        packedCount += m.vertexFloats == sizeof(GpuVertexPacked) / sizeof(float);
         meshBytes += static_cast<double>(m.vertexBuffer.allocatedSize + m.indexBuffer.allocatedSize);
     });
     impl->textures.forEach([&](TextureHandle, const id<MTLTexture>& t) {
@@ -4703,8 +4690,8 @@ std::string MetalRenderer::memoryReport() const {
         textureBytes += static_cast<double>(t.allocatedSize);
     });
     char line[256];
-    std::snprintf(line, sizeof(line), "meshes %zu %.0f MB, textures %zu %.0f MB; all this program holds on the GPU %.0f MB, "
-                  "of %.0f MB advised", meshCount, meshBytes / 1048576.0, textureCount, textureBytes / 1048576.0,
+    std::snprintf(line, sizeof(line), "meshes %zu (%zu of the standard vertex) %.0f MB, textures %zu %.0f MB; all this program holds on the GPU %.0f MB, "
+                  "of %.0f MB advised", meshCount, packedCount, meshBytes / 1048576.0, textureCount, textureBytes / 1048576.0,
                   impl->device.currentAllocatedSize / 1048576.0, impl->device.recommendedMaxWorkingSetSize / 1048576.0);
     return line;
 }
@@ -5003,7 +4990,7 @@ uint32_t MetalRenderer::Impl::drawCrowd(id<MTLRenderCommandEncoder> encoder, Cro
     for (const Crowd::Draw& d : crowd.draws) {
         if (pass == CrowdPass::SHADOW && !d.castsShadow) continue;   // (far travellers: past the cascades' reach)
         const CrowdBody body = {crowd.runRows, crowd.skinStart, d.skinned ? 1u : 0u, 0u};
-        [encoder setVertexBuffer:d.mesh->vertexBuffer offset:0 atIndex:0];
+        bindVertices(encoder, *d.mesh);
         [encoder setVertexBuffer:crowd.rows offset:0 atIndex:6];
         [encoder setVertexBytes:&body length:sizeof(body) atIndex:7];
         if (pass != CrowdPass::SHADOW) {
@@ -5660,10 +5647,9 @@ bool MetalRenderer::requestSceneCapture(const Vec3& lo, const Vec3& hi, int fram
 }
 
 void MetalRenderer::Impl::captureScene() {
-    static_assert(SceneCapturer::VERTEX_FLOATS * sizeof(float) == MESH_VERTEX_BYTES, "the capture reads the vertices back");
     const auto take = [&](MeshHandle handle, const Mat4& transform, const RenderMaterial& material, bool terrain) {
         if (const GPUMesh* mesh = meshes.get(handle))
-            sceneCapture.take(handle, {mesh->vertexBuffer, mesh->indexBuffer, mesh->indexCount, mesh->bounds}, transform, material, terrain);
+            sceneCapture.take(handle, {mesh->vertexBuffer, mesh->indexBuffer, mesh->indexCount, mesh->vertexFloats, mesh->bounds}, transform, material, terrain);
     };
     for (const std::vector<DrawCall>* draws : {&opaqueDrawCalls, &transparentDrawCalls, &waterDrawCalls, &overlayDrawCalls})
         for (const DrawCall& d : *draws) take(d.meshHandle, d.transform, d.material, false);
@@ -6204,7 +6190,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
                                      static_cast<float>(dc.material.emission.z)};
 
                     [enc setRenderPipelineState:impl->opaquePipeline];
-                    [enc setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
+                    bindVertices(enc, *mesh);
                     [enc setVertexBytes:&faceCam length:sizeof(CameraUniforms) atIndex:1];
                     [enc setVertexBytes:&modelU length:sizeof(ModelUniforms) atIndex:2];
                     [enc setFragmentBytes:&faceCam length:sizeof(CameraUniforms) atIndex:1];
@@ -6386,7 +6372,7 @@ void MetalRenderer::Impl::bindMaterialTextures(id<MTLRenderCommandEncoder> encod
 // One batch, whatever the pass: its pipeline, its depth state and the camera are the encoder's already.
 void MetalRenderer::Impl::drawBatch(id<MTLRenderCommandEncoder> encoder, const OpaqueBatch& b) {
     [encoder setCullMode:cullModeOf(b.first->material)];
-    [encoder setVertexBuffer:b.mesh->vertexBuffer offset:0 atIndex:0];
+    bindVertices(encoder, *b.mesh);
     [encoder setVertexBuffer:instanceBuffers[frameIndex] offset:b.offset * sizeof(GPUInstanceData) atIndex:2];
     [encoder setVertexBytes:&b.first->draw length:sizeof(DrawUniforms) atIndex:3];
     [encoder setFragmentBytes:&b.first->draw length:sizeof(DrawUniforms) atIndex:9];
@@ -6402,7 +6388,7 @@ void MetalRenderer::Impl::drawBatch(id<MTLRenderCommandEncoder> encoder, const O
 void MetalRenderer::Impl::drawTerrainNode(id<MTLRenderCommandEncoder> encoder, const TerrainDrawCall& node,
                                           const GPUMesh& mesh) {
     const TerrainUniforms tu = terrainUniformsOf(node.material, node.morphStart, node.morphEnd);
-    [encoder setVertexBuffer:mesh.vertexBuffer offset:0 atIndex:0];
+    bindVertices(encoder, mesh);
     [encoder setVertexBytes:&tu length:sizeof(TerrainUniforms) atIndex:2];
     [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                         indexCount:mesh.indexCount
@@ -6735,7 +6721,7 @@ void MetalRenderer::endFrame() {
                 [shadowEncoder setCullMode:(leafCut || rainMap ? MTLCullModeNone : MTLCullModeBack)];
                 [shadowEncoder setRenderPipelineState:(leafCut ? impl->shadowCutPipeline
                                                                : impl->shadowInstancedPipeline)];
-                [shadowEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
+                bindVertices(shadowEncoder, *mesh);
                 [shadowEncoder setVertexBytes:&cascadeCam
                                        length:sizeof(CameraUniforms) atIndex:1];
                 [shadowEncoder setVertexBuffer:shadowInstBuffer
@@ -6783,7 +6769,7 @@ void MetalRenderer::endFrame() {
                 stats.shadowTerrainNodes++;
 
                 const TerrainUniforms tu = terrainUniformsOf(tdc.material, tdc.morphStart, tdc.morphEnd);
-                [shadowEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
+                bindVertices(shadowEncoder, *mesh);
                 [shadowEncoder setVertexBytes:&terrainCascadeCam
                                        length:sizeof(CameraUniforms) atIndex:1];
                 [shadowEncoder setVertexBytes:&tu
@@ -6838,7 +6824,7 @@ void MetalRenderer::endFrame() {
         [enc setVertexBytes:&cascadeCam length:sizeof(CameraUniforms) atIndex:1];
         for (const PaneRun& run : paneRuns) {
             const GPUMesh* mesh = impl->meshes.get(run.mesh);
-            [enc setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
+            bindVertices(enc, *mesh);
             [enc setVertexBuffer:shadowInstBuffer offset:run.first * sizeof(GPUInstanceData) atIndex:2];
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:mesh->indexCount indexType:MTLIndexTypeUInt32
                            indexBuffer:mesh->indexBuffer indexBufferOffset:0 instanceCount:run.count];
@@ -7154,7 +7140,7 @@ void MetalRenderer::endFrame() {
 
         impl->bindMaterialTextures(impl->currentEncoder, dc.material);
 
-        [impl->currentEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
+        bindVertices(impl->currentEncoder, *mesh);
         [impl->currentEncoder setVertexBytes:&impl->cameraUniforms
                                       length:sizeof(CameraUniforms) atIndex:1];
         [impl->currentEncoder setVertexBytes:&modelUniforms
@@ -7242,7 +7228,7 @@ void MetalRenderer::endFrame() {
                 instanceBuf[instanceOffset + (j - batchStart)] = drawCalls[j].instance();
 
             [impl->currentEncoder setRenderPipelineState:instancedPipeline];
-            [impl->currentEncoder setVertexBuffer:mesh->vertexBuffer offset:0 atIndex:0];
+            bindVertices(impl->currentEncoder, *mesh);
             [impl->currentEncoder setVertexBytes:&impl->cameraUniforms
                                           length:sizeof(CameraUniforms) atIndex:1];
             [impl->currentEncoder setVertexBuffer:instanceBuffer

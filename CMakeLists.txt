@@ -1067,6 +1067,7 @@ add_executable(run_tests
     tests/test_road_offset.cpp
     tests/test_building_lod.cpp
     tests/test_road_builder.cpp
+    tests/test_gpu_vertex.cpp
     tests/test_road_graph_order.cpp
     tests/test_road_rules.cpp
     tests/test_road_weld.cpp

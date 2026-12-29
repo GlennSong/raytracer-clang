@@ -46,18 +46,20 @@ fragment void fragmentFoliageDepthInstanced(
 
 // (the ground stands still. A node's morph with the camera's distance is not counted: it is slow, and mostly level)
 vertex PrepassData prepassVertexTerrain(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& camera [[buffer(1)]],
     constant TerrainUniforms& terrain [[buffer(2)]],
     uint vid [[vertex_id]]
 ) {
-    const VertexOut at = terrainVertex(vertices, camera, terrain, vid);
+    const VertexOut at = terrainVertex(vertices, vertexFloats, camera, terrain, vid);
     return PrepassData{at.position, at.worldPosition, float3(0.0), at.worldNormal, at.worldTangent, at.texcoord,
                        at.origin, float2(0.0), 0u, 0u};
 }
 
 vertex PrepassData prepassVertexInstanced(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& camera [[buffer(1)]],
     const device GPUInstanceData* instances [[buffer(2)]],
     constant DrawUniforms& draw [[buffer(3)]],
@@ -67,14 +69,14 @@ vertex PrepassData prepassVertexInstanced(
     uint iid [[instance_id]]
 ) {
     const GPUInstanceData inst = instances[iid];
-    const FragmentData at = instancedVertex(vertices[vid], camera, inst, draw);
+    const FragmentData at = instancedVertex(vertexAt(vertices, vertexFloats, vid), camera, inst, draw);
     // It has moved if its model has, or the wind has moved it. (a far tree's card turns with the camera, about a tree
     // that stands still)
     float3 moved = float3(0.0);
     const bool windy = (inst.flags & MaterialFlag_Wind) != 0u;
     if ((inst.lastModel != 0u || windy) && !(inst.flags & MaterialFlag_ImpostorViews)) {
         const float4x4 lastModel = inst.lastModel != 0u ? lastModels[inst.lastModel - 1u] : inst.model;
-        float3 before = (lastModel * float4(float3(vertices[vid].position), 1.0)).xyz;
+        float3 before = (lastModel * float4(positionAt(vertices, vertexFloats, vid), 1.0)).xyz;
         if (windy) before.xz += windSway(before, lastModel[3].y, (inst.flags & MaterialFlag_Grass) != 0u, last);
         moved = before - at.worldPosition;
     }
@@ -84,7 +86,8 @@ vertex PrepassData prepassVertexInstanced(
 
 // A crowd body: where it was is its last row, and its pose then.
 vertex PrepassData prepassVertexCrowd(
-    const device Vertex* vertices [[buffer(0)]],
+    const device float* vertices [[buffer(0)]],
+    constant uint& vertexFloats [[buffer(RT_VERTEX_FLOATS_SLOT)]],
     constant CameraUniforms& camera [[buffer(1)]],
     constant GPUInstanceData& kind [[buffer(2)]],
     constant DrawUniforms& draw [[buffer(3)]],
@@ -93,7 +96,7 @@ vertex PrepassData prepassVertexCrowd(
     uint vid [[vertex_id]],
     uint row [[instance_id]]
 ) {
-    const Vertex v = vertices[vid];
+    const Vertex v = vertexAt(vertices, vertexFloats, vid);
     const FragmentData at = instancedVertex(crowdVertex(v, body, rows, row), camera, crowdInstance(kind, rows, row), draw);
     float4 was = float4(float3(v.position), 1.0);
     if (body.skinned != 0u) was = crowdSkin(rows, crowdPoseOf(body, row, true), v.texcoord) * was;

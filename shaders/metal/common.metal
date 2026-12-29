@@ -9,6 +9,48 @@ struct Vertex {
     packed_float2 texcoord;
     packed_float3 color;      // per-vertex tint (matches engine Vertex::color)
 };
+// ...and the standard one (ADR-0096, src/renderer/gpu_vertex.h): 32 bytes for its 56, the normal and tangent octahedral,
+// the tint in 8 bits. A mesh is in one or the other, and says which by its vertices' length in floats. The position is
+// the first three floats of both, and all that a shadow or a ray's triangle needs.
+struct PackedVertex {
+    packed_float3 position;
+    short2 normal;
+    short2 tangent;
+    packed_float2 texcoord;
+    uchar4 color;
+};
+constant uint PACKED_VERTEX_FLOATS = sizeof(PackedVertex) / sizeof(float);
+
+// Octahedral pair -> unit vector (the inverse of vertex_pack.h's octEncode)
+float3 octDecode(short2 pair) {
+    const float2 e = max(float2(pair) / 32767.0, -1.0);
+    float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
+    const float t = max(-n.z, 0.0);
+    n.x += n.x >= 0.0 ? -t : t;
+    n.y += n.y >= 0.0 ? -t : t;
+    return normalize(n);
+}
+
+float3 positionAt(const device float* vertices, uint floats, uint i) {
+    return float3(*reinterpret_cast<const device packed_float3*>(vertices + i * floats));
+}
+float2 texcoordAt(const device float* vertices, uint floats, uint i) {
+    const device float* v = vertices + i * floats;
+    return floats == PACKED_VERTEX_FLOATS ? float2(reinterpret_cast<const device PackedVertex*>(v)->texcoord)
+                                          : float2(reinterpret_cast<const device Vertex*>(v)->texcoord);
+}
+Vertex vertexAt(const device float* vertices, uint floats, uint i) {
+    const device float* at = vertices + i * floats;
+    if (floats != PACKED_VERTEX_FLOATS) return *reinterpret_cast<const device Vertex*>(at);
+    const PackedVertex p = *reinterpret_cast<const device PackedVertex*>(at);
+    Vertex v;
+    v.position = p.position;
+    v.normal = octDecode(p.normal);
+    v.tangent = octDecode(p.tangent);
+    v.texcoord = p.texcoord;
+    v.color = float3(p.color.rgb) / 255.0;
+    return v;
+}
 
 // (invariant, here and in the two below: the depth prepass and the lit pass work the same position out in two pipelines,
 // and the lit one tests EQUAL)

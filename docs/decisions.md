@@ -34626,3 +34626,21 @@ street: each lane's coordinates start afresh at its edge.
 A reflection ray's hit cannot read the map and takes a street as neither kerb nor middle. The Vulkan side (`mesh.frag`, the
 material's window) is written and has not been compiled or run.
 
+---
+
+## ADR-0806 — Metal takes the 32-byte vertex, and packs meshes off the render thread
+
+**Context.** Two things Vulkan had and Metal had not: the small vertex (ADR-0096), and uploading a mesh in two halves, packed on a
+worker's thread and only copied on the render thread.
+
+**Decision.** The layouts, the rule for which one a mesh takes, the packing and the unpacking move from the Vulkan renderer to
+`src/renderer/gpu_vertex.h`, which both use. Metal's vertex stages fetch their own vertices, so there are no twin pipelines: each
+draw binds its mesh's vertex length, and `vertexAt` reads either layout. The rays' hits and the scene capture read through the same.
+
+**Measured** in `ci_town` on the M3, in turn with `RT_VERTEX_FULL=1`: meshes take 835 MB where they took 1,125, 2,587 of 2,913 of
+them small. No frame time saved: the same in a street and from the air, within what runs differ. The pictures differ no more than
+two of one run do. What packing on a worker saves is hitches as content streams in; `ci_town` streams little and it was not measured.
+
+**Vulkan** draws as before; the move has not been compiled there. It also gains `RT_PREPASS_ALL=1`, the depth of the whole scene
+first as Metal has it (ADR-0804): off until it is measured on its own machine.
+

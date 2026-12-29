@@ -166,7 +166,11 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   the mesh's own buffers a few a frame, and a top level that places them, built again when something moved. The engine
   picks what is in it (`setRayScene`) once `supportsRayQuery` says the GPU traces in hardware. A kernel binds it with
   `RayScene::bind`, culls back faces and masks by `RayScene::SOLID` and the rest. A new vertex layout must keep the
-  position first and `MESH_VERTEX_BYTES` true.
+  position first.
+- **Two vertex layouts** (`../gpu_vertex.h`, which Vulkan uses too; ADR-0096, 0806): 32 bytes, or 56 where a mesh needs it.
+  Shaders fetch their own vertices, so there are no pipeline twins: `bindVertices` binds a mesh's buffer and its vertex's length
+  in floats, and a stage reads through `vertexAt`, or `positionAt` where that is all it wants (common.metal). Never index
+  the buffer as `Vertex` directly. `RT_VERTEX_FULL=1` keeps every mesh full. `prepareMesh` packs on a worker's thread.
 - **Reflections by rays** (`traceReflections`; ADR-0376): the lit pass takes `rayShare` of the sky's reflection out of a
   smooth pixel near the camera and writes its weight in the G-buffer's alpha; the rays put exactly that back. So whatever
   changes `envSpecular` must change `rayWeight` too. `CameraUniforms::rays` carries the rules, w 1 only when they are

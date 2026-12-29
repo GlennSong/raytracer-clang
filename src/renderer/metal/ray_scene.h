@@ -35,7 +35,7 @@ public:
     struct Mesh {
         id<MTLBuffer> vertices, indices;
         uint32_t indexCount = 0;
-        size_t stride = 0;
+        uint32_t vertexFloats = 0;   // a vertex's length (common.metal's vertexAt)
     };
     using MeshOf = std::function<bool(MeshHandle, Mesh&)>;
     using Pass = std::function<id<MTLAccelerationStructureCommandEncoder>()>;   // opens one in the frame's commands
@@ -91,6 +91,7 @@ public:
             surfaces.push_back(in.surface);
             surfaces.back().vertices = slots_[slot].vertices.gpuAddress;
             surfaces.back().indices = slots_[slot].indices.gpuAddress;
+            surfaces.back().vertexFloats = slots_[slot].vertexFloats;
             return true;
         };
         moverRows_.clear();
@@ -161,6 +162,7 @@ private:
         id<MTLAccelerationStructure> structure;
         uint64_t lastUsed = 0;
         id<MTLBuffer> vertices, indices;
+        uint32_t vertexFloats = 0;
     };
     struct Build {
         int slot;
@@ -182,7 +184,7 @@ private:
         if (!builds.empty() && triangles + count > TRIANGLES_A_FRAME) return -1;
         MTLAccelerationStructureTriangleGeometryDescriptor* geometry = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
         geometry.vertexBuffer = m.vertices;
-        geometry.vertexStride = m.stride;   // (the position is the vertex's first three floats)
+        geometry.vertexStride = m.vertexFloats * sizeof(float);   // (the position is the vertex's first three floats)
         geometry.indexBuffer = m.indices;
         geometry.indexType = MTLIndexTypeUInt32;
         geometry.triangleCount = count;
@@ -196,7 +198,7 @@ private:
         int slot = 0;
         while (slot < static_cast<int>(slots_.size()) && slots_[slot].structure) ++slot;
         if (slot == static_cast<int>(slots_.size())) slots_.emplace_back();
-        slots_[slot] = {made, frame, m.vertices, m.indices};
+        slots_[slot] = {made, frame, m.vertices, m.indices, m.vertexFloats};
         slotOf_[keyOf(mesh)] = slot;
         used_ += made.size;
         triangles += count;

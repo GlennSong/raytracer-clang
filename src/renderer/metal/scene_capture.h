@@ -9,6 +9,7 @@
 // Objective-C++, for metal_renderer.mm alone.
 
 #import <Metal/Metal.h>
+#include "../gpu_vertex.h"
 #include "../renderer.h"
 #include <array>
 #include <cmath>
@@ -23,11 +24,10 @@ namespace engine {
 
 class SceneCapturer {
 public:
-    // A vertex as uploadMesh lays it out: position, normal, tangent, uv, colour
-    static constexpr size_t VERTEX_FLOATS = 14;
     struct Mesh {
         id<MTLBuffer> vertices, indices;
         uint32_t indexCount = 0;
+        uint32_t vertexFloats = 0;   // which of gpu_vertex.h's layouts, as its length in floats
         BoundingSphere bounds;
     };
 
@@ -124,9 +124,10 @@ private:
         piece.terrain = t.terrain;
         piece.instances = static_cast<int>(t.instances.size());
 
-        const float* f = static_cast<const float*>([t.mesh.vertices contents]);
+        const uint8_t* bytes = static_cast<const uint8_t*>([t.mesh.vertices contents]);
+        const bool packed = t.mesh.vertexFloats * sizeof(float) == sizeof(GpuVertexPacked);
         const uint32_t* idx = static_cast<const uint32_t*>([t.mesh.indices contents]);
-        const size_t count = [t.mesh.vertices length] / (VERTEX_FLOATS * sizeof(float));
+        const size_t count = [t.mesh.vertices length] / (t.mesh.vertexFloats * sizeof(float));
         RenderMesh& w = piece.mesh;
         w.vertices.reserve(count * t.instances.size());
         w.indices.reserve(static_cast<size_t>(t.mesh.indexCount) * t.instances.size());
@@ -144,15 +145,12 @@ private:
                               a[(r + 1) % 3][(c + 2) % 3] * a[(r + 2) % 3][(c + 1) % 3];
             const uint32_t base = static_cast<uint32_t>(w.vertices.size());
             for (size_t i = 0; i < count; ++i) {
-                const float* v = f + i * VERTEX_FLOATS;
-                Vertex o;
-                o.position = M.transformPoint(Vec3(v[0], v[1], v[2]));
-                const Vec3 normal(v[3], v[4], v[5]), turned = turn(n, normal);
-                o.normal = turned.length() > 1e-12 ? turned / turned.length() : normal;
-                o.tangent = turn(a, t.terrain ? Vec3(1, 0, 0) : Vec3(v[6], v[7], v[8]));   // (the terrain's is a morph target)
-                o.u = v[9];
-                o.v = v[10];
-                o.color = Vec3(v[11], v[12], v[13]);
+                const Vertex v = unpackVertex(bytes, i, packed);
+                Vertex o = v;
+                o.position = M.transformPoint(v.position);
+                const Vec3 turned = turn(n, v.normal);
+                o.normal = turned.length() > 1e-12 ? turned / turned.length() : v.normal;
+                o.tangent = turn(a, t.terrain ? Vec3(1, 0, 0) : v.tangent);   // (the terrain's is a morph target)
                 w.vertices.push_back(o);
             }
             for (uint32_t i = 0; i < t.mesh.indexCount; ++i) w.indices.push_back(base + idx[i]);

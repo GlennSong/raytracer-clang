@@ -40,7 +40,6 @@ struct RayWorld {
     // Does a hit take this of the scene pass's look? (LightUniforms::glass; `overlay hitlook`, ADR-0640)
     bool takes(uint bit) const { return (uint(lightData.glass.w) & bit) != 0u; }
 
-    static float3 corner(device const float* v, uint i) { return float3(v[i * 14u], v[i * 14u + 1u], v[i * 14u + 2u]); }
 
     // WHAT OF THE SUN REACHES p: nothing past anything solid; through glass, the outermost pane's share of it less what
     // its face mirrors at that angle -- the glass map's rule (shadows.metal), so that a hit and the screen agree
@@ -55,8 +54,8 @@ struct RayWorld {
         if (pane.type == raytracing::intersection_type::none) return float3(1.0);
         device const RaySurface& s = surfaces[pane.instance_id];
         const uint t = pane.primitive_id * 3u;
-        const float3 p0 = corner(s.vertices, s.indices[t]);
-        const float3 e1 = corner(s.vertices, s.indices[t + 1u]) - p0, e2 = corner(s.vertices, s.indices[t + 2u]) - p0;
+        const float3 p0 = positionAt(s.vertices, s.vertexFloats, s.indices[t]);
+        const float3 e1 = positionAt(s.vertices, s.vertexFloats, s.indices[t + 1u]) - p0, e2 = positionAt(s.vertices, s.vertexFloats, s.indices[t + 2u]) - p0;
         const float3 facing = cross(pane.object_to_world_transform * float4(e1, 0.0), pane.object_to_world_transform * float4(e2, 0.0));
         const float size = length(facing);
         const float cosine = size > 1e-12 ? abs(dot(facing / size, toSun)) : 1.0;
@@ -73,10 +72,10 @@ struct RayWorld {
         float3 at[3], tint = float3(0.0);
         float2 uv = float2(0.0);
         for (int k = 0; k < 3; ++k) {
-            device const float* v = s.vertices + i[k] * 14u;   // (common.metal's Vertex: its uv at 9, its colour at 11)
-            at[k] = hit.object_to_world_transform * float4(v[0], v[1], v[2], 1.0);
-            uv += float2(v[9], v[10]) * w[k];
-            tint += float3(v[11], v[12], v[13]) * w[k];
+            const Vertex v = vertexAt(s.vertices, s.vertexFloats, i[k]);
+            at[k] = hit.object_to_world_transform * float4(float3(v.position), 1.0);
+            uv += float2(v.texcoord) * w[k];
+            tint += float3(v.color) * w[k];
         }
         HitSurface h;
         h.P = at[0] * w[0] + at[1] * w[1] + at[2] * w[2];
