@@ -397,7 +397,7 @@
   },
   "lighting": {
     "ambientMultiplier": 0.6,
-    "exposure": 0.5,
+    "exposure": 0.7,
     "sun": {
       "castsShadow": true,
       "color": [

@@ -880,6 +880,9 @@ static MTLSize threadgroupsCovering(MTLSize threads, MTLSize group) {
                        (threads.depth  + group.depth  - 1) / group.depth);
 }
 
+// The local exposure's grid (local_exposure.glsl LOCAL_GRID_W, _H, _D)
+static constexpr NSUInteger kLocalGrid[3] = {40, 24, 32};
+
 struct MetalRenderer::Impl {
     id<MTLDevice> device;
     id<MTLCommandQueue> commandQueue;
@@ -1262,6 +1265,10 @@ struct MetalRenderer::Impl {
         bool valid = false;
     };
     id<MTLComputePipelineState> luminancePipeline;
+    // LOCAL EXPOSURE (ADR-0812): the picture's surroundings by place and brightness, filled and then blurred
+    id<MTLComputePipelineState> localFillPipeline, localBlurPipeline;
+    id<MTLTexture> localGrid[2];
+    void fillLocalGrid(id<MTLTexture> scene);
     id<MTLBuffer> luminanceBins[MAX_FRAMES_IN_FLIGHT];   // ring; see frameIndex
     std::shared_ptr<MeteredFrame> metered = std::make_shared<MeteredFrame>();
     void meterLuminance(float low, float high, float centre);
@@ -1771,6 +1778,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/post_upscale.metal",  // what MetalFX is given
         @"shaders/metal/post_bloom.metal",    // the bright pass and its blur
         @"shaders/vulkan/lens_flare.glsl",    // what the camera's glass makes of the sun
+        @"shaders/vulkan/local_exposure.glsl",  // bright parts of the picture down, dark parts up
+        @"shaders/metal/local_exposure.metal",  // ...by a small grid of it
         @"shaders/metal/post_composite.metal",// tone map + grade → drawable
         @"shaders/metal/reflect_probes_relight.metal",  // the reflection probes, lit
         @"shaders/metal/ray_hit.metal",       // what a ray meets, shaded
@@ -3413,6 +3422,19 @@ void MetalRenderer::Impl::createPhysicalSky(id<MTLLibrary> library) {
     physicalPrefilterPipeline = pipeline(@"physicalSkyPrefilter");
     physicalAerialPipeline = pipeline(@"physicalAerialVolume");
     luminancePipeline = pipeline(@"luminanceHistogram");
+    localFillPipeline = pipeline(@"localGridFill");
+    localBlurPipeline = pipeline(@"localGridBlur");
+    for (auto& grid : localGrid) {
+        MTLTextureDescriptor* d = [MTLTextureDescriptor new];
+        d.textureType = MTLTextureType3D;
+        d.pixelFormat = MTLPixelFormatRG16Float;
+        d.width = kLocalGrid[0];
+        d.height = kLocalGrid[1];
+        d.depth = kLocalGrid[2];
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        d.storageMode = MTLStorageModePrivate;
+        grid = [device newTextureWithDescriptor:d];
+    }
     for (auto& bins : luminanceBins)
         bins = [device newBufferWithLength:LuminanceMeter::BINS * sizeof(uint32_t) options:MTLResourceStorageModeShared];
 
@@ -3689,6 +3711,21 @@ void MetalRenderer::Impl::meterLuminance(float low, float high, float centre) {
         slot->reading = reading;
         slot->valid = true;
     }];
+}
+
+void MetalRenderer::Impl::fillLocalGrid(id<MTLTexture> scene) {
+    const MTLSize group = MTLSizeMake(8, 8, 1), deep = MTLSizeMake(4, 4, 4);
+    id<MTLComputeCommandEncoder> enc = computePass("local exposure");
+    [enc setComputePipelineState:localFillPipeline];
+    [enc setTexture:scene atIndex:0];
+    [enc setTexture:localGrid[0] atIndex:1];
+    [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(kLocalGrid[0], kLocalGrid[1], 1), group) threadsPerThreadgroup:group];
+    [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+    [enc setComputePipelineState:localBlurPipeline];
+    [enc setTexture:localGrid[0] atIndex:0];
+    [enc setTexture:localGrid[1] atIndex:1];
+    [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(kLocalGrid[0], kLocalGrid[1], kLocalGrid[2]), deep) threadsPerThreadgroup:deep];
+    [enc endEncoding];
 }
 
 bool MetalRenderer::supportsPhysicalSky() const { return impl->physicalSkyBuilt(); }
@@ -7589,6 +7626,11 @@ void MetalRenderer::endFrame() {
 
     // How bright the scene came out, for the exposure to follow (not a debug view's false colours)
     if (impl->physicalOn && debugView == 0 && viewPass == 0) impl->meterLuminance(meterLow, meterHigh, meterCentre);
+    // ...and where in it, for the local exposure (ADR-0812)
+    static const bool localOff = [] { const char* e = std::getenv("RT_LOCAL_EXPOSURE"); return e && e[0] == '0'; }();
+    const bool localOn = !localOff && debugView == 0 && impl->localFillPipeline && impl->localBlurPipeline &&
+                         impl->sceneColorTexture && (localExposure.highlights > 0.0f || localExposure.shadows > 0.0f);
+    if (localOn) impl->fillLocalGrid(impl->sceneColorTexture);
     // What it hides, for the next frames' culling. (Not in a headset: what one eye cannot see the other may.)
     if (xrViewsToRender <= 0) impl->reduceOcclusion();
 
@@ -7833,6 +7875,9 @@ void MetalRenderer::endFrame() {
         // one-sky rule; `envMode` here was the second, redundant sky path and is
         // gone with it.)
         compositeParams.tonemapOp = tonemapOperator;
+        compositeParams.localExposure = localOn ? simd_make_float4(localExposure.highlights, localExposure.shadows, localExposure.most, 1.0f)
+                                                : simd_make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        [compEncoder setFragmentTexture:impl->localGrid[1] atIndex:6];
         compositeParams.gradeContrast = gradeParams.contrast;
         compositeParams.gradeSaturation = gradeParams.saturation;
         [compEncoder setFragmentBytes:&compositeParams

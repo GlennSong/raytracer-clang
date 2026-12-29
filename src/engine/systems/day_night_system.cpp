@@ -887,6 +887,15 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
     ctx.renderer.meterLow = static_cast<float>(0.35 + (eye.meterLow - 0.35) * night);
     ctx.renderer.meterHigh = static_cast<float>(0.95 + (eye.meterHigh - 0.95) * night);
     ctx.renderer.meterCentre = static_cast<float>(eye.centreWeight * night);
+    // LOCAL EXPOSURE (ADR-0812): by day only -- a night's dark is meant, and its lit windows are kept by the eye
+    // RT_LOCAL_AMOUNT=h,s,most sets it by hand (to tune it)
+    static const std::array<float, 3> kLocal = [] {
+        std::array<float, 3> v{0.12f, 0.45f, 1.4f};
+        if (const char* e = std::getenv("RT_LOCAL_AMOUNT")) std::sscanf(e, "%f,%f,%f", &v[0], &v[1], &v[2]);
+        return v;
+    }();
+    const float day = static_cast<float>(1.0 - night);
+    ctx.renderer.localExposure = {kLocal[0] * day, kLocal[1] * day, kLocal[2]};
     float log2L = 0.0f;
     if (!meterOnly && ctx.renderer.measuredSceneLuminance(log2L)) {
         const double L = std::exp2(static_cast<double>(log2L));   // units
@@ -918,6 +927,14 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
                 const double light = std::min(std::exp2(static_cast<double>(lightsLog2[k])), kLitNits / kLuxPerUnit);
                 target = std::min(target, over / std::max(light, 1e-12) * bias * std::exp2(20.0 * (1.0 - night)));   // (unbounded by day)
             }
+        // BY DAY A BRIGHT CLOUD DOES NOT DARKEN THE CITY (ADR-0811): outside, the eye never closes past what the light falling
+        // on the ground asks for (the meter above), as a photographer meters the street and lets the clouds go white.
+        // RT_EYE_DAY_FLOOR=0: the eye alone (the A/B)
+        static const bool dayFloorOff = [] { const char* e = std::getenv("RT_EYE_DAY_FLOOR"); return e && e[0] == '0'; }();
+        // (it goes as the sun gets low: at sunset the bright sky is the picture, and the city stands dark against it)
+        constexpr double kFloorGoneDeg = 12.0, kFloorWholeDeg = 40.0;
+        if (!lit.viewerBoxValid && !dayFloorOff)
+            target = std::max(target, meter * bias * smoothstep(kFloorGoneDeg, kFloorWholeDeg, sunDeg));
         const double lo = kLuxPerUnit / (1.2 * std::exp2(17.0)), hi = kLuxPerUnit / (1.2 * std::exp2(-3.0));
         target = std::clamp(target, lo, hi);
         const double dt = std::max(0.0f, std::min(lastDt_, 0.25f));

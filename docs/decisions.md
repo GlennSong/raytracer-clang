@@ -34759,3 +34759,31 @@ The rest is in `clouds_march.glsl`, which both renderers read.
 **The cost.** In `ci_town` from the street, 13 to 16 ms for the cloud pass against 11 to 15 before, on a Mac busy with other work: no
 difference that can be told from the noise. Reading one size of dome in the light's marches, and fewer small billows there, gained
 nothing that could be measured, so it was left out.
+
+## ADR-0811 — By day a bright cloud does not darken the city
+
+**Context.** Glenn's city was dim at 1 pm. The eye keeps the brightest 3% of the picture from washing out (ADR-0378, made for lit
+windows at night), and by day that 3% is sunlit cloud: the exposure fell by a tenth on the street, a fifth from the roofs and to a
+quarter above the clouds. `ci_town` was also authored at 0.5 where a clear noon is 0.7.
+
+**Decision.** Outside, the eye never closes past what the light falling on the ground asks for (the incident meter, ADR-0367). The
+limit is whole with the sun 40 degrees up and gone at 12 (at 30 and 10 an early morning was too bright): at sunset the bright sky is the picture, and with the limit it washed
+out. `ci_town` is at 0.7, which lifts its nights by the same share. `RT_EYE_DAY_FLOOR=0` is the A/B.
+
+## ADR-0812 — Local exposure
+
+**Context.** One exposure cannot hold white clouds and a street in shade, or a room and the view from its window. Glenn: "can we
+expose the sky and city differently?", then "sounds like we need local tonemapping."
+
+**Decision.** Each pixel is turned up or down by how bright its surroundings are; what it differs from them by is kept.
+
+- *The surroundings* are a bilateral grid: 40 x 24 tiles and 32 brightnesses, filled from the drawn scene and blurred. Walls average
+  with walls and sky with sky, so no glow runs along a roofline. Cutting the sky out by depth instead would leave an edge, and
+  reflections and haze that do not match the sky.
+- *The amounts:* dark parts go 45% of the way to mid grey, bright ones 12%, neither by more than 1.4 stops. At 30% and more the
+  clouds went grey.
+- *By day only,* fading out with the sun: a night's dark is meant.
+- *After the eye, before the film curve.* About 0.35 ms on an M3.
+
+**Not done.** Vulkan: the rule is shared, the passes are not written. The picture is still sent to the screen as an ordinary one, not HDR.
+`RT_LOCAL_EXPOSURE=0` is the A/B; `RT_LOCAL_AMOUNT=bright,dark,most` tunes it.

@@ -197,6 +197,7 @@ fragment float4 fragmentComposite(
     depth2d<float> depthTex [[texture(3)]],
     texture2d<float> normalTexture [[texture(4)]],
     texture2d<float> bloomTexture [[texture(5)]],
+    texture3d<float> localGrid [[texture(6)]],
     constant CameraUniforms& camera [[buffer(0)]],
     constant CompositeUniforms& params [[buffer(1)]],
     device const LightUniforms& lightData [[buffer(4)]],
@@ -302,6 +303,8 @@ fragment float4 fragmentComposite(
 
         hdrColor = hdr.rgb;
     }
+    // LOCAL EXPOSURE (ADR-0812): by the scene as the grid counted it, before the water and the lens have their part
+    const float local = params.localExposure.w > 0.5 ? localExposureGain(localGrid, in.uv, hdrColor, params.localExposure.xyz) : 1.0;
     if (params.underwater.x > 0.5) {
         // the water ripples what is seen through it: a gentle wobble of the lookup
         const float2 wobble = 0.0015 * float2(sin(in.uv.y * 40.0 + params.underwater.w * 1.7),
@@ -322,7 +325,7 @@ fragment float4 fragmentComposite(
     // What is left of the camera's exposure: the scene passes draw with it
     // already in (LightUniforms::preExposure, ADR-0366), so this is 1 unless
     // RT_PREEXPOSE=0 leaves it all to here, before tone mapping.
-    hdrColor *= lightData.exposure;
+    hdrColor *= lightData.exposure * local;
 
     // Color grade (the "Look": contrast + saturation) in scene-linear, then the
     // tone map / view transform. Both stages run before the display encode, which
