@@ -223,6 +223,26 @@ TEST_CASE(a_kit_drawn_as_made_stands_whole_at_its_own_height) {
     CHECK(parts == made.size());
     CHECK(bodies == 1);
 
+    // the manifest's own amounts take the place of the file's, on the material they name and no other, and are drawn
+    const std::string coated = made.front().material.name;
+    const float wasRough = made.front().material.roughness;
+    std::ofstream(dir + "/character.lua")
+        << "character = { rig = 'ours', bodies = { adult = 'one.glb' }, as_made = true,\n"
+        << "  materials = { ['" << coated << "'] = { coat = 0.5, coat_roughness = 0.25, not_one = 3 }, ['no such'] = { coat = 1 } } }";
+    const anim::CharacterKit lacquered = anim::loadCharacterKitFrom(dir);
+    CHECK(lacquered.valid());
+    if (!lacquered.valid()) return;
+    for (const anim::SkinnedMesh& m : lacquered.bodies.at("adult").model.meshes) {
+        CHECK_APPROX(m.material.clearCoat, m.material.name == coated ? 0.5 : 0.0, 1e-6);
+        CHECK_APPROX(m.material.clearCoatRoughness, m.material.name == coated ? 0.25 : 0.0, 1e-6);
+    }
+    CHECK_APPROX(lacquered.bodies.at("adult").model.meshes.front().material.roughness, wasRough, 1e-6);
+    World shown;
+    CHECK(spawnCharacter(shown, *renderer, assets, spec, at, why));
+    size_t coats = 0;
+    shown.each<Renderable>([&](Entity, Renderable& r) { coats += r.material.clearCoat == 0.5f && r.material.clearCoatRoughness == 0.25f; });
+    CHECK(coats > 0);
+
     // what is not there says so, and leaves nothing behind
     World empty;
     spec.clip = "no_such_clip";

@@ -41,7 +41,7 @@ Catherine's Blender master had no UV map or pictures. `~/Blender/Catherine/maste
 ## The steps
 
 Each is checked on its own before the next. **Steps 1 to 3 are built (2026-12-29):** she stands in the scene, whole and
-textured, in the editor. Next is step 4.
+textured, in the editor. **Step 4 has its first effect,** the clear coat and its reflections; the hair is next, then the skin.
 
 To see her: `./build-viewer/editor_app assets/levels/labs/character_lab.json`. The physical sky runs in Play only; while
 editing, the editor shows its own still sky. In Play, `F` frees the camera. If the view spins by itself in Play, macOS is
@@ -85,6 +85,18 @@ them, written once in the shared lighting code, with each material choosing its 
   (`raytrace` in `assets/scripts/lights.lua`). Measured from her pictures: gold 0.24 and black patent 0.15 qualify as they are,
   eyes are right at 0.30, and leather (0.40) does not. A clear coat is smoother than what it covers, so the rays must be
   sent by the coat's roughness, which is part of the clear coat's work.
+- **The clear coat is built (Metal, 2026-12-29).** Any glTF model's coat is read from its file (`KHR_materials_clearcoat`); a
+  character's `materials` table can set another. Hers sets the phone app's half coat of roughness 0.25 on the dress and
+  leather and none on the hair; the visor's and the eyes' full coats come with the file. A coated pixel's one ray is its
+  coat's. At 0.25 the rays give only a small part of the leather's reflection, because they fade out toward 0.3; at the 0.12
+  her Blender file has, they give more and the shine is tighter. The gold, at 0.24, gets little from them for the same reason.
+- **Bounced light (GI) is on in her scene (2026-12-29),** from light probes half a metre apart instead of a street's 2.5 m. It
+  first did nothing: rays pick what they meet by draw class, and a level's plain boxes had none, so her floor was in no
+  reflection and bounced no light. The level loader now gives every plain shape a class. On a grey floor under open sky the
+  effect is slight; beside a sunlit wall it is plain to see.
+- **Her hair cannot use the picture's own direction.** Its pieces are packed into one picture at all angles, so a highlight
+  stretched along the picture's axis (as the phone app does it) would run the wrong way on about a quarter to a third of it.
+  The painted strands are clear on nine tenths of it, so the export is to work out their direction and store it.
 - **The amounts are data**, by material, in the character's own file; no shader or C++ names "skin" or "Catherine". The
   material flags are full (all 32 used), so the amounts travel with the per-draw settings (`DrawUniforms`).
 - **Metal first**, written by hand as decided on 2026-12-22. Vulkan and the web draw the plain material until they are ported.
@@ -93,7 +105,7 @@ them, written once in the shared lighting code, with each material choosing its 
 Afterwards, not part of this: driving her (walk, run, sit), and the animation studio (posing with IK and
 FK, look-at for head and eyes, recording in layers).
 
-## Assumed unless Glenn says otherwise
+## What stays out of git
 
-- **Her model and the song stay out of git.** The script writes them to a git-ignored folder. Without them the scene still
+- **Her model (Glenn's decision, 2026-12-29) and, assumed the same, the song.** The script writes them to a git-ignored folder. Without them the scene still
   opens, with a log line saying what is missing.

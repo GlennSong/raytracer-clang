@@ -1718,9 +1718,12 @@ static void loadEntities(const json& entities, const json& root, World& world,
         } else {
             r.mesh = getOrCreateMesh(shape, sizeJ, assets);
         }
-        world.add<Renderable>(e, r);
-
         addPhysics(e, ent, shape, world);
+        // What rays may meet goes by class (lights.lua raytrace.hits): with none, a floor or a wall was missing from every
+        // reflection and bounced no light
+        const RigidBody* body = world.get<RigidBody>(e);
+        r.drawClass = body && body->motion != BodyMotion::Static ? DrawClass::SimBody : DrawClass::Structure;
+        world.add<Renderable>(e, r);
     }
 
     // Levels authored before stable ids (or with gaps) get them now, so the

@@ -78,7 +78,9 @@ struct TempSkinGltf {
     "attributes": {"POSITION": 0, "NORMAL": 1, "JOINTS_0": 2, "WEIGHTS_0": 3, "TEXCOORD_0": 6},
     "indices": 4, "material": 0
   }]}],
+  "extensionsUsed": ["KHR_materials_clearcoat"],
   "materials": [{"name": "patent", "doubleSided": true, "normalTexture": {"index": 1},
+    "extensions": {"KHR_materials_clearcoat": {"clearcoatFactor": 1, "clearcoatRoughnessFactor": 0.0625}},
     "pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.25, 1, 1], "metallicFactor": 0.75, "roughnessFactor": 0.125,
                              "baseColorTexture": {"index": 0}}}],
   "textures": [{"source": 0}, {"source": 0}],
@@ -199,6 +201,8 @@ TEST_CASE(skin_import_keeps_the_uv_map_the_material_and_its_pictures) {
     CHECK_APPROX(mesh.material.baseColor.y, 0.25, 1e-6);
     CHECK_APPROX(mesh.material.metallic, 0.75, 1e-6);
     CHECK_APPROX(mesh.material.roughness, 0.125, 1e-6);
+    CHECK_APPROX(mesh.material.clearCoat, 1.0, 1e-6);   // (a whole number in the file: read all the same)
+    CHECK_APPROX(mesh.material.clearCoatRoughness, 0.0625, 1e-6);
     // the colour is the material's alone: painted on the points too, the renderer would multiply it in twice
     CHECK_APPROX(mesh.bind.vertices[0].color.y, 1.0, 1e-6);
     CHECK(mesh.material.baseColorTex.valid());

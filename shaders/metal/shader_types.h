@@ -141,7 +141,8 @@ struct DrawUniforms {
     simd_float4 grassThin;   // FLAG_GRASS: xy the thinning band, z the share kept past it, w how much those grow
     simd_float4 featureMap;       // x triplanarScale (m), y variation, z topAmount, w topThreshold; each off at 0
     simd_float4 featureTop;       // rgb topColor, w topNoiseScale (m)
-    simd_float4 featureStrength;  // x normalStrength; y the layered ground's: the sea's level over it (-1e30: no sea)
+    simd_float4 featureStrength;  // x normalStrength; y the layered ground's: the sea's level over it (-1e30: no sea);
+                                  // z a clear coat's amount (0: none), w its roughness
     // The sea's rings (FLAG_CAMERA_GRID; all zero for anything else). Its maps ride the material's texture slots: the
     // sea map in the occlusion's, the open ocean's in the metallic-roughness', the sea's state in the emissive.
     simd_float4 seaRings;    // x ring 0's cell (m), y its half-width in cells, z how many rings, w 1: the state map is in

@@ -32,6 +32,7 @@ struct CpuMaterial {
     Vec3 baseColor{1, 1, 1};
     float metallic = 1.0f, roughness = 1.0f, opacity = 1.0f;
     Vec3 emission{0, 0, 0};
+    float clearCoat = 0.0f, clearCoatRoughness = 0.0f;   // (glTF's KHR_materials_clearcoat; its pictures are not read)
     CpuImage baseColorTex, normalTex, metallicRoughnessTex, aoTex, emissiveTex;
     // What the file says about the material itself, for a reader that keeps materials apart (a model's table):
     std::string name;

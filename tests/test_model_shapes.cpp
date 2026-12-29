@@ -249,6 +249,36 @@ TEST_CASE(a_recipe_gives_a_model_collision_shapes) {
     }
 }
 
+// Rays pick what they meet by class (lights.lua raytrace.hits): a level's plain floor and walls had none, so they were in
+// no reflection and bounced no light onto what stood beside them.
+TEST_CASE(a_levels_plain_shapes_have_a_class_that_rays_meet) {
+    const TmpFile level("test_model_shapes_plain_tmp.json", R"({
+      "version": 1,
+      "entities": [
+        { "id": 1, "name": "floor", "shape": "box", "size": [10, 1, 10], "physics": { "motion": "static" } },
+        { "id": 2, "name": "backdrop", "shape": "box", "size": [10, 5, 1] },
+        { "id": 3, "name": "ball", "shape": "sphere", "size": [1, 0, 0], "physics": { "motion": "dynamic" } }
+      ]
+    })");
+    const TmpFile sidecar("test_model_shapes_plain_tmp.json.cameras.json", "");
+
+    std::unique_ptr<Renderer> renderer = Renderer::create();
+    RendererMeshUploader uploader(*renderer);
+    AssetManager assets(uploader);
+    World world;
+    RenderView view;
+    CHECK(LevelLoader::load(level.path, world, *renderer, view, assets, false));
+    int still = 0, moving = 0;
+    world.each<SourceSpec, Renderable>([&](Entity, SourceSpec& s, Renderable& r) {
+        const bool ball = s.id == 3;
+        ++(ball ? moving : still);
+        CHECK(r.drawClass == (ball ? DrawClass::SimBody : DrawClass::Structure));
+    });
+    CHECK(still == 2 && moving == 1);
+    world.destroyAll();
+    assets.clear();
+}
+
 TEST_CASE(the_game_stands_a_shape_where_its_node_stands) {
     const TmpFile recipe("test_model_shapes_tmp.lua", R"LUA(
         local m = model.new()

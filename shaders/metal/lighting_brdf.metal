@@ -107,10 +107,21 @@ float3 roomBounce(GPUClusterLight lamp, float3 worldPos) {
            roomLightInside(lamp, worldPos);
 }
 
+// A CLEAR COAT over a surface: a thin smooth layer, as lacquer is, with a normal and a roughness of its own. It mirrors 4 %
+// head-on and all of it at a grazing angle, and what is under it gets the light that is left.
+struct Coat {
+    float amount = 0.0;   // 0: none, and nothing below is worked out
+    float rough = 1.0;
+    float3 normal = float3(0.0);
+    float NdotV = 1.0;
+    float mirrors(float cosTheta) const { return amount * fresnelSchlick(cosTheta, 0.04); }
+};
+
 // The surface being lit, as every light sees it
 struct LitPoint {
     float3 worldPos, normal, viewDir, albedo, f0;
     float metallic, a2, NdotV, shine;
+    Coat coat;
 };
 
 // Light arriving from L, `radiance` its colour times how much of it gets here: GGX specular and Lambert diffuse
@@ -121,7 +132,13 @@ float3 shadeFrom(LitPoint p, float3 L, float3 radiance) {
     const float3 specular = distributionGGX(max(dot(p.normal, H), 0.0), p.a2) * visibilitySmithGGX(p.NdotV, NdotL, p.a2) * F * p.shine;
     // Energy balance: light reflected specularly (F) doesn't also diffuse.
     const float3 diffuse = (1.0 - F) * (1.0 - p.metallic) * p.albedo * (1.0 / M_PI_F);
-    return (diffuse + specular) * radiance * NdotL;
+    const float3 lit = (diffuse + specular) * radiance * NdotL;
+    if (p.coat.amount <= 0.0) return lit;
+    const float mirrored = p.coat.mirrors(max(dot(p.viewDir, H), 0.0));
+    const float ca = max(p.coat.rough * p.coat.rough, 0.002), coatNdotL = max(dot(p.coat.normal, L), 0.0);
+    const float glint = distributionGGX(max(dot(p.coat.normal, H), 0.0), ca * ca) *
+                        visibilitySmithGGX(p.coat.NdotV, coatNdotL, ca * ca) * coatNdotL * p.shine;
+    return lit * (1.0 - mirrored) + radiance * (mirrored * glint);
 }
 
 // One lamp's light on the surface: its falloff, a spot's cone, a room light's box
@@ -146,11 +163,11 @@ float3 shadeLamp(LitPoint p, GPUClusterLight lamp, float nearest) {
 float3 evaluateLighting(float3 worldPos, float3 normal, float3 viewDir,
                          float3 albedo, float metallic, float roughness,
                          float3 f0, device const LightUniforms& lightData, LampLists lamps,
-                         float3 directShadow, float bounceShare) {
+                         float3 directShadow, float bounceShare, Coat coat = Coat{}) {
     // Alpha floor keeps the GGX highlight finite on perfectly smooth surfaces.
     const float a = max(roughness * roughness, 0.002);
     const LitPoint p = {worldPos, normal, viewDir, albedo, f0, metallic, a * a, max(dot(normal, viewDir), 1e-4),
-                        lamps.matte ? 0.0 : 1.0};
+                        lamps.matte ? 0.0 : 1.0, coat};
     float3 light = float3(0.0), bounce = float3(0.0);
 
     uint first, count;

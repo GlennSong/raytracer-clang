@@ -246,6 +246,15 @@ bool readGltfPrimitive(const tinygltf::Model& model, const tinygltf::Primitive& 
                                         gmat.emissiveFactor[1],
                                         gmat.emissiveFactor[2]);
                 }
+                const tinygltf::ExtensionMap::const_iterator coat = gmat.extensions.find("KHR_materials_clearcoat");
+                if (coat != gmat.extensions.end()) {
+                    const auto number = [&](const char* key) {   // (left out: 0, as the extension says)
+                        const tinygltf::Value& v = coat->second.Get(key);
+                        return v.IsNumber() ? static_cast<float>(v.GetNumberAsDouble()) : 0.0f;
+                    };
+                    mat.clearCoat = number("clearcoatFactor");
+                    mat.clearCoatRoughness = number("clearcoatRoughnessFactor");
+                }
 
                 mat.baseColorTex = extractGltfImage(model, pbr.baseColorTexture.index, images);
                 mat.metallicRoughnessTex =
@@ -389,6 +398,8 @@ RenderMaterial ModelImporter::uploadMaterial(const CpuMaterial& from, Renderer& 
     mat.metallic = from.metallic;
     mat.roughness = from.roughness;
     mat.emission = from.emission;
+    mat.clearCoat = from.clearCoat;
+    mat.clearCoatRoughness = from.clearCoatRoughness;
     mat.albedoMap = upload(from.baseColorTex);
     mat.metallicRoughnessMap = upload(from.metallicRoughnessTex);
     mat.normalMap = upload(from.normalTex);

@@ -239,6 +239,10 @@ struct RenderMaterial {
     // height) -- moss, snow, dust, sand. `topAmount` 0 = off.
     float topAmount = 0.0f, topThreshold = 0.55f, topNoiseScale = 1.5f;
     Vec3 topColor{0.045, 0.10, 0.02};
+    // Clear coat: a thin smooth layer over the surface, as lacquer on wood or the wet front of an eye. `clearCoat` is how
+    // much of it there is (0 none .. 1 all over), with a roughness of its own; it follows the mesh, not the normal map
+    // under it. Metal only so far: Vulkan and WebGPU draw what is under it.
+    float clearCoat = 0.0f, clearCoatRoughness = 0.0f;
 
     // World-space procedural surface library (applySurface in surfaces.metal /
     // scene.cpp): an analytic material — brick, concrete, roof tiles, asphalt,

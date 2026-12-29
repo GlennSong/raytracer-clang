@@ -12,6 +12,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <sstream>
 
@@ -80,6 +81,33 @@ std::map<std::string, std::string> stringMap(lua_State* L, int idx) {
     return out;
 }
 
+// The numbers a manifest may set on a material (character.lua `materials`)
+struct MaterialNumber {
+    const char* name;
+    float CpuMaterial::*field;
+};
+constexpr MaterialNumber kMaterialNumbers[] = {
+    {"roughness", &CpuMaterial::roughness},   // (times the picture's, where the material has one)
+    {"metallic", &CpuMaterial::metallic},     // (the same)
+    {"coat", &CpuMaterial::clearCoat},
+    {"coat_roughness", &CpuMaterial::clearCoatRoughness},
+};
+
+void applyMaterials(const CharacterKit& kit, const std::string& body, SkinnedModel& model) {
+    for (const std::pair<const std::string, std::map<std::string, float>>& row : kit.materials) {
+        bool worn = false;
+        for (SkinnedMesh& mesh : model.meshes) {
+            if (mesh.material.name != row.first) continue;
+            worn = true;
+            for (const MaterialNumber& n : kMaterialNumbers) {
+                const std::map<std::string, float>::const_iterator v = row.second.find(n.name);
+                if (v != row.second.end()) mesh.material.*n.field = v->second;
+            }
+        }
+        if (!worn) LOG_WARN << "[characters] " << kit.dir << ": body '" << body << "' has no material '" << row.first << "'";
+    }
+}
+
 bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::string, std::string>& files,
                   std::string& err) {
     ScriptVM vm;
@@ -105,6 +133,28 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
     lua_pop(L, 1);
     lua_getfield(L, -1, "height");
     kit.height = lua_isnumber(L, -1) ? static_cast<Real>(lua_tonumber(L, -1)) : Real(0);
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "materials");   // materials = { ["Leather"] = { coat = 0.5, coat_roughness = 0.25 } }
+    if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            if (lua_type(L, -2) == LUA_TSTRING && lua_istable(L, -1)) {
+                const std::string name = lua_tostring(L, -2);
+                lua_pushnil(L);
+                while (lua_next(L, -2)) {
+                    const std::string key = lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : "";
+                    const bool known = std::any_of(std::begin(kMaterialNumbers), std::end(kMaterialNumbers),
+                                                   [&](const MaterialNumber& n) { return key == n.name; });
+                    if (known && lua_type(L, -1) == LUA_TNUMBER)
+                        kit.materials[name][key] = static_cast<float>(lua_tonumber(L, -1));
+                    else
+                        LOG_WARN << "[characters] " << kit.dir << ": material '" << name << "': '" << key << "' is not a number it can set";
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
     lua_pop(L, 1);
     lua_getfield(L, -1, "bodies");
     files = stringMap(L, -1);
@@ -262,6 +312,7 @@ CharacterKit loadCharacterKitFrom(const std::string& dir) {
             LOG_WARN << "[characters] " << dir << ": body '" << body << "' lacks roles: " << list;
             continue;
         }
+        applyMaterials(kit, body, b.model);
         kit.bodies[body] = std::move(b);
     }
     if (kit.bodies.empty()) {

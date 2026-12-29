@@ -594,11 +594,42 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     const float3 openSpecular = envSpecular;   // (a pane's: what occludes at its pixel is what stands behind it)
     envSpecular *= specularVisibility;
 
+    // THE CLEAR COAT (Coat, lighting_brdf.metal). It lies on the mesh and not on the relief under it, and its highlight is
+    // widened by how much the mesh turns within the pixel, as the surface's own is above.
+    Coat coat;
+    float3 coatSky = float3(0.0);   // what it mirrors of the surroundings
+    if (draw.featureStrength.z > 0.0) {
+        const float3 nDx = dfdx(meshNormal), nDy = dfdy(meshNormal);
+        const float ca = draw.featureStrength.w * draw.featureStrength.w;
+        coat.amount = draw.featureStrength.z;
+        coat.rough = clamp(sqrt(sqrt(ca * ca + min(0.5 * (dot(nDx, nDx) + dot(nDy, nDy)), 0.25))), 0.04, 1.0);
+        coat.normal = meshNormal;
+        coat.NdotV = max(dot(meshNormal, viewDir), 1e-4);
+        const float3 mirrored = reflect(-viewDir, coat.normal);
+        const float2 brdf = brdfLUT.sample(envSampler, float2(coat.NdotV, coat.rough)).rg;
+        coatSky = indoors ? envDiffuse
+                          : envPrefilteredRadiance(mirrored, coat.normal, coat.rough, env, prefilteredEnv, envSampler, lightData);
+        if (physical) coatSky = street.reflection(geom.worldPosition, mirrored, coat.rough, coatSky, indoors);
+        coatSky *= coat.amount * (0.04 * brdf.x + brdf.y) * specularOcclusion(coat.NdotV, occlusion, coat.rough);
+    }
+
     // NEAR THE CAMERA THE RAYS ANSWER (ADR-0376, ray_reflect.metal): their share of the sky's reflection goes out here, and
     // its weight into the G-buffer, for them to put back. Not on what they never see: glass, a sprite.
     float rayWeight = 0.0, skyShare = 1.0;
-    if (camera.rays.w > 0.0 && physical && rough <= camera.rays.z && (mat.opacity > 0.999 || isSea || isRiver) &&
-        !(mat.flags & MaterialFlag_AlphaFromMap)) {
+    const bool raysSee = camera.rays.w > 0.0 && physical && (mat.opacity > 0.999 || isSea || isRiver) &&
+                         !(mat.flags & MaterialFlag_AlphaFromMap);
+    // (a pixel sends one ray: a coated one's is its coat's, which is the sharper reflection)
+    bool coatRay = false;
+    if (raysSee && coat.amount > 0.0) {
+        const float share = coat.rough <= camera.rays.z
+                                ? rayShare(camera, distance(geom.worldPosition, camera.cameraPosition), coat.rough) : 0.0;
+        if (share > 0.0) {
+            const float2 brdf = brdfLUT.sample(envSampler, float2(coat.NdotV, coat.rough)).rg;
+            rayWeight = coat.amount * (0.04 * brdf.x + brdf.y) * specularOcclusion(coat.NdotV, occlusion, coat.rough);
+            coatSky *= 1.0 - share;
+            coatRay = true;
+        }
+    } else if (raysSee && rough <= camera.rays.z) {
         const float share = rayShare(camera, distance(geom.worldPosition, camera.cameraPosition), rough);
         if (share > 0.0) {
             const float2 brdf = brdfLUT.sample(envSampler, float2(NdotV, rough)).rg;
@@ -625,7 +656,8 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     float3 directLight = evaluateLighting(geom.worldPosition, normal, viewDir,
                                            albedo, mtl, rough,
                                            f0, lightData, lamps, directShadow,
-                                           (mat.flags & MaterialFlag_Indoor) ? (1.0 - giCoverage) * dot(diffuseVisibility, float3(0.2126, 0.7152, 0.0722)) : 0.0);
+                                           (mat.flags & MaterialFlag_Indoor) ? (1.0 - giCoverage) * dot(diffuseVisibility, float3(0.2126, 0.7152, 0.0722)) : 0.0,
+                                           coat);
 
     // SUN THROUGH BLADES AND LEAVES, the cheap stand-in for subsurface scattering: strongest looking toward the sun,
     // only where it reaches, warmer than the leaf; for grass more at the thin tips (v runs 0 root .. 1 tip). Leaves
@@ -651,6 +683,12 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     float3 ambientDiffuse = albedo * envDiffuse * lightData.ambientTint
                           * lightData.ambientMultiplier * (1.0 - mtl) * diffuseVisibility
                           * (1.0 - fresnelSchlickRoughness(max(NdotV, 1e-4), f0, rough));
+    // (under a coat, what the coat lets through, and the coat's own reflection on top)
+    if (coat.amount > 0.0) {
+        const float through = 1.0 - coat.mirrors(coat.NdotV);
+        ambientDiffuse *= through;
+        envSpecular = envSpecular * through + coatSky;
+    }
     // (a glow's emission brought into the physical sky's units, ADR-0369; 1 under any other sky)
     float3 color = emit * lightData.skyPhysical3.y + directLight
                  + (ambientDiffuse + envSpecular) * ambientShadow;
@@ -821,6 +859,6 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // where a half float is fine. What is left of it, none by default, is the composite's.
     GBufferOut out;
     out.color = float4(color * lightData.preExposure, alpha);
-    out.gbuffer = gbufEncode(normal, rough, rayWeight, indoors);
+    out.gbuffer = gbufEncode(coatRay ? coat.normal : normal, coatRay ? coat.rough : rough, rayWeight, indoors);
     return out;
 }

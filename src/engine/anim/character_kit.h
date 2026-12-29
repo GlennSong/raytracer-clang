@@ -40,6 +40,9 @@ struct CharacterKit {
     // the body is drawn, in the file's own materials and pictures, and the outfits and palettes below are empty.
     bool asMade = false;
     Real height = 0;                               // how tall it stands in the world (m); 0: the file's own size
+    // `materials` in the manifest: numbers that take the place of the file's own, by the material's name in the file.
+    // Put into the bodies' meshes as they load, so whoever draws them reads one material.
+    std::map<std::string, std::map<std::string, float>> materials;   // "Leather" -> "coat" -> 0.5
     std::map<std::string, Body> bodies;            // "adult" -> its rig, meshes, clips
     std::map<std::string, std::string> clipNames;  // engine clip -> the file's animation
     // LOOPS ON THE SPOT by what the person is doing ("wait": stood still a while, alone): each the same length,

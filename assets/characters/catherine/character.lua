@@ -9,4 +9,12 @@ character = {
   as_made = true,                 -- every mesh, in the file's own materials and pictures
   height = 1.911,                 -- m, to the top of her cap: 6'0" of her and 4.5 % of cap, as the phone app has her
   clips = { stand = "stand" },
+  -- What is changed from the file, by its material's name. `coat` is a clear coat, 0 none to 1 all over, with a roughness
+  -- of its own; `roughness` multiplies the picture's. The phone app's amounts (Finish.swift). Not here: the visor's
+  -- patent and her eyes, whose full coats come with the file.
+  materials = {
+    ["Phone dress"] = { roughness = 0.8, coat = 0.5, coat_roughness = 0.25 },
+    ["Phone leather"] = { roughness = 0.8, coat = 0.5, coat_roughness = 0.25 },
+    ["Phone hair"] = { coat = 0 },
+  },
 }
