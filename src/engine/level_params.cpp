@@ -250,6 +250,7 @@ TerrainParams readTerrainParams(const json& t) {
                         course.width1 = c["width"][1].get<double>();
                     }
                     course.meander = c.value("meander", course.meander);
+                    course.rises = c.value("rises", course.rises);
                     hp.courses.push_back(std::move(course));
                 }
             hp.lakeMinDepth = r.value("lakeMinDepth", hp.lakeMinDepth);

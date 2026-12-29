@@ -55,7 +55,9 @@ struct HydroParams {
     // AUTHORED COURSES (ADR-0104): rivers a level lays down through waypoints -- a source up in the
     // range, a gap between two towns, the sea -- widening from width0 to width1, with a gentle meander
     // (metres) between the waypoints. Levels and depth as for any river.
-    struct Course { std::vector<Vec2> points; double width0 = 12.0, width1 = 40.0, meander = 14.0; };
+    // `rises` (m along the waypoints, ADR-0803): the river's source, part way along the course -- no water before it, a
+    // stream widening over the first kRiseLength past it; its path and width further down are the whole course's.
+    struct Course { std::vector<Vec2> points; double width0 = 12.0, width1 = 40.0, meander = 14.0, rises = 0.0; };
     std::vector<Course> courses;
 };
 
@@ -68,7 +70,7 @@ struct RiverNode {
 };
 struct River {
     std::vector<RiverNode> nodes; bool mouth = false; int intoLake = -1;
-    bool authored = false; double width0 = 0.0, width1 = 0.0;   // an authored course: its width, source to mouth
+    bool authored = false; double width0 = 0.0, width1 = 0.0, rises = 0.0, length = 0.0;   // an authored course: its width, source to mouth
     // A sea mouth's channel carried on across the shelf (from the mouth node): kept APART from `nodes` --
     // only the carve and the ocean's extent see it; the planner, the water surface and the maps see the
     // river ending where it did (put in `nodes`, it re-cut Saltwood's coastal blocks)

@@ -5,7 +5,9 @@
 #include "../src/engine/level_params.h"
 #include "../src/engine/procgen/terrain.h"
 #include "../src/engine/procgen/noise.h"
+#include "../src/engine/procgen/hydrology.h"
 
+#include <cmath>
 #include <fstream>
 #include <nlohmann/json.hpp>
 
@@ -92,4 +94,54 @@ TEST_CASE(the_seabed_is_a_shelf_a_slope_and_an_ocean_with_bars_and_reefs) {
             if (o > S.reefFrom + 150 && o < S.reefTo - 300 && terrainBaseHeight(p, noise, x, z) > -S.reefTop - 1.5) ++reef;
         }
     CHECK(reef > 20);
+}
+
+// AN ISLAND ON A SEA THAT IS NOT AT 0 (ADR-0803; ci_town's is at -8 m): it stands on its level's own sea, is under water all
+// round, and well inside it the ground is the plain relief, which is what keeps a town where it was
+namespace {
+nlohmann::json readJson(const std::string& path) {
+    std::ifstream f(std::string(RT_SOURCE_DIR) + path);
+    return nlohmann::json::parse(f);
+}
+nlohmann::json ciTownGround() { return readJson("/assets/lanelab/planned/ci_town_lanelab.json")["terrain"]["base"]; }
+}  // namespace
+
+TEST_CASE(an_island_stands_on_its_levels_own_sea) {
+    nlohmann::json t = ciTownGround(), bare = t;
+    bare.erase("island");
+    const TerrainParams isle = readTerrainParams(t), plain = readTerrainParams(bare);
+    const Noise noise(t.value("seed", 0u));
+    CHECK(isle.island.on && isle.seaLevel < -1.0);
+    for (double a = 0.0; a < 6.283; a += 0.05) {
+        for (double r = 0.0; r <= 500.0; r += 50.0) {   // the town, inside its ring
+            const double x = r * std::cos(a), z = r * std::sin(a);
+            CHECK(std::fabs(terrainBaseHeight(isle, noise, x, z) - terrainBaseHeight(plain, noise, x, z)) < 0.01);
+        }
+        const double half = isle.size * 0.5;   // nowhere does the land reach the edge of the ground
+        CHECK(terrainBaseHeight(isle, noise, half * std::cos(a), half * std::sin(a)) < isle.seaLevel);
+    }
+}
+
+// the city's ground grid is built from the road file's copy of the ground, the country round it from the level's: were they
+// two grounds, the mountain would stand on one side of the seam only
+TEST_CASE(ci_towns_road_file_and_level_stand_on_one_ground) {
+    const nlohmann::json level = readJson("/assets/levels/tests/ci_town.json"), roads = ciTownGround();
+    for (const auto& [key, value] : roads.items()) {
+        if (key == "cdlod") continue;   // (how it is drawn)
+        CHECK((key == "seaLevel" ? level["water"][key] : level["terrain"][key]) == value);
+    }
+}
+
+TEST_CASE(a_river_that_rises_part_way_keeps_its_course) {
+    nlohmann::json t = ciTownGround(), whole = t;
+    whole["rivers"]["courses"][0].erase("rises");
+    const auto part = readTerrainParams(t).hydro, all = readTerrainParams(whole).hydro;
+    CHECK(part && all && part->rivers().size() == 1 && all->rivers().size() == 1);
+    const River &p = part->rivers()[0], &a = all->rivers()[0];
+    CHECK(p.nodes.size() < a.nodes.size() && p.nodes.front().width < 3.0);   // a stream at its source
+    const std::size_t skip = a.nodes.size() - p.nodes.size();
+    for (std::size_t k = p.nodes.size() / 2; k < p.nodes.size(); ++k) {
+        CHECK((p.nodes[k].p - a.nodes[skip + k].p).length() < 1e-6);
+        CHECK(std::fabs(p.nodes[k].width - a.nodes[skip + k].width) < 1e-6);
+    }
 }

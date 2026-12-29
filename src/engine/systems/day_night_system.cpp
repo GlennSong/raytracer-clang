@@ -907,9 +907,9 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
             target = std::min(target, kHighlightCeiling / std::max(std::exp2(static_cast<double>(highLog2)), 1e-12) * bias);
         // ...AND A CITY SEEN FROM OUTSIDE IT AT NIGHT (ADR-0802): its lights are a sliver of a dark picture, so the 3% never
         // met them and the eye opened for the fields, four stops past the same city's streets. The smaller the share, the
-        // further over white it may stand (kFewer): no step where the lights shrink past any one share. A lamp's
+        // further over white it may stand (kFewer; at 1 the light past white in the whole picture is the same for any share): no step where the lights shrink past any one share. A lamp's
         // own glare counts as a lit window's (kLitNits): it clips in any photograph, and is not to darken its street.
-        constexpr double kLitNits = 25.0, kFewer = 0.75;
+        constexpr double kLitNits = 25.0, kFewer = 1.0;
         std::array<float, LuminanceMeter::LIGHT_SHARES.size()> lightsLog2{};
         static const bool fewLightsOff = [] { const char* e = std::getenv("RT_EYE_LIGHTS"); return e && e[0] == '0'; }();   // (the A/B)
         if (night > 0.0 && !fewLightsOff && !lit.viewerBoxValid && ctx.renderer.measuredSceneLights(lightsLog2))

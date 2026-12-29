@@ -14,6 +14,8 @@
 namespace engine {
 
 namespace {
+// (m) a river that rises on its course (ADR-0803): the stream at its source, and how far it takes to reach its width
+constexpr double kSourceWidth = 1.5, kRiseLength = 220.0;
 double clampd(double x, double a, double b) { return x < a ? a : (x > b ? b : x); }
 RiverNode lerpNode(const RiverNode& a, const RiverNode& b, double t) {
     RiverNode r;
@@ -177,6 +179,8 @@ std::shared_ptr<const Hydrology> Hydrology::build(const std::function<double(dou
         r.width1 = course.width1;
         double total = 0.0;
         for (std::size_t k = 0; k + 1 < course.points.size(); ++k) total += (course.points[k + 1] - course.points[k]).length();
+        r.rises = course.rises;
+        r.length = total;
         double along = 0.0;
         for (std::size_t k = 0; k + 1 < course.points.size(); ++k) {
             const Vec2 a = course.points[k], b = course.points[k + 1];
@@ -185,6 +189,7 @@ std::shared_ptr<const Hydrology> Hydrology::build(const std::function<double(dou
             const Vec2 side = L > 1e-9 ? perp((b - a) / L) : Vec2(1, 0);
             for (int j = 0; j < m; ++j) {
                 const double t = static_cast<double>(j) / m, s0 = along + L * t;
+                if (s0 < course.rises) continue;   // (above its source)
                 // a meander: two slow waves, fading to nothing at the waypoints (they are where it goes)
                 const double fadeW = std::sin(3.14159265358979 * t);
                 const double wob = course.meander * fadeW * (std::sin(s0 / 170.0 + 1.3) + 0.5 * std::sin(s0 / 61.0 + 4.1));
@@ -225,6 +230,10 @@ std::shared_ptr<const Hydrology> Hydrology::build(const std::function<double(dou
             RiverNode& nd = r.nodes[k];
             if (r.authored) {
                 nd.width = r.width0 + (r.width1 - r.width0) * clampd(nd.area, 0.0, 1.0);
+                if (r.rises > 0.0) {   // from a stream at its source to its course's width
+                    const double t = clampd((nd.area * r.length - r.rises) / kRiseLength, 0.0, 1.0);
+                    nd.width = kSourceWidth + (nd.width - kSourceWidth) * t * t * (3.0 - 2.0 * t);
+                }
                 nd.depth = clampd(0.8 + 0.08 * nd.width, p.depthMin, p.depthMax);
             } else {
                 const double sq = std::sqrt(nd.area);

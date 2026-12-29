@@ -34506,7 +34506,8 @@ sky". Three causes, none of them the buildings.
 - *The eye counts small lights.* The highlight rule (ADR-0378) looks at the brightest 3% of the frame. A city from outside it is
   less than that, so the eye opened for the dark fields, about four stops past the same city's streets. The meter now also reads
   the brightest 1%, 0.3%, 0.1% and 0.03% (`LuminanceMeter::LIGHT_SHARES`). The smaller the share, the further over white it may
-  stand, on one curve, so nothing jumps as the lights shrink. A light counts as no brighter than a lit window (25 cd/m^2), or one
+  stand, on one curve, so nothing jumps as the lights shrink. (First cut with a gentler curve, which left a city 3 km off in a black
+  picture with no sea; now the light past white in the whole picture is the same whatever the share.) A light counts as no brighter than a lit window (25 cd/m^2), or one
   lamp would darken its street. Night and outdoors only. `RT_EYE_LIGHTS=0` turns it off to compare.
 - *A far lamp is a point.* A street lamp's far sprite grew 9 m a kilometre and a roof beacon's 12.5 m. Both now keep a few pixels'
   width, and a street lamp's shines about as much light as the lamp. They reach 3.6 km, not 1.8, and shrink away over the last quarter.
@@ -34518,3 +34519,30 @@ and the sky is dark, with stars.
 
 **Not done.** Vulkan's half (`measuredSceneLights`) is neither compiled nor run. The cost of the longer lamp reach on an island is not
 measured. `ci_town`'s land still ends in the air on its sides without sea.
+
+---
+
+## ADR-0803 — ci_town is a small island, with a mountain and wild flowers
+
+**Context.** `ci_town`'s ground was a 3.2 km square with sea on its east side only: elsewhere the land ended in the air, and at
+night the picture could not be judged. Glenn: "Maybe ci_town should be on a tiny island", then the grass and flowers "just so we can
+test them", and "a mountain too. Not a big one."
+
+**Decision.**
+
+- *The island block (ADR-0105) stands on its level's own sea.* It took the sea to be at 0; `ci_town`'s is at -8 m. Every other
+  island level's sea is at 0, so none of them moves. The planner hands the world's `seaLevel` to the road file's ground.
+- *The town does not move.* The outline (about 2.7 km by 3.2) is wide enough that the ground inside is the plain relief: every
+  road point is where it was, and Southby within 1 mm. The ocean beyond is ADR-0631's, without its reefs, which showed as
+  20 m blocks from the air.
+- *A river may rise part way along its course* (`rises`, metres). The old course came in from the west edge, which is now sea.
+  Started at a new first point it would have meandered differently through the town, off its bridges.
+- *One mountain*, 133 m, in the empty west (`rangeSpine`, `mountainAlongRange`): nothing 430 m from its spine is touched. The
+  river rises at its foot.
+- *The big island's heath, tall grass, reeds and three flower layers*, as they are there.
+
+**Tests.** The island stands on its level's sea; the road file's ground and the level's are one ground (a slip while making this left
+the mountain out near the town); the river keeps its course.
+
+**Not done.** The island is mostly open grass: `ci_town`'s wood is kept small for its load time. The load time with the added layers
+has not been measured on a CI runner.

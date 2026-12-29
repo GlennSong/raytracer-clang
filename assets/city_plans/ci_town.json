@@ -1,5 +1,5 @@
 {
-  "_comment": "CI TOWN (ADR-0601, #371; ADR-0670): the CI's city. Small so it loads in about a minute cold on a GitHub runner, current (grown by today's planner, `city_plan scene`; its road file laid by `city_plan controls`, `lanes_tool layout` and `lanes_tool buslines`), and with the island's features at a town's size, so no case needs island_8_nature: a coast (the ground tilts east to a sea at -8 m, about 1.1 km out, past the ring), one river across the town to the sea, the ring freeway with one spur to a second small town, Southby, the rail loop inside the ring (`city_plan island-rail`, two stations), town and regional bus lines (`lanes_tool buslines --towns --regional`), and the level's forest block. Built into assets/lanelab/planned/ci_town_lanelab.json; the level's terrain and water blocks come from `city_plan level-world` on this brief.",
+  "_comment": "CI TOWN (ADR-0601, #371; ADR-0670): the CI's city. Small so it loads in about a minute cold on a GitHub runner, current (grown by today's planner, `city_plan scene`; its road file laid by `city_plan controls`, `lanes_tool layout` and `lanes_tool buslines`), and with the island's features at a town's size, so no case needs island_8_nature: a coast all round (a small island in a sea at -8 m, about 2.7 km by 3.2, its shore 0.4 to 1 km past the ring; ADR-0803), one river that rises in its west and crosses the town to the sea, the ring freeway with one spur to a second small town, Southby, the rail loop inside the ring (`city_plan island-rail`, two stations), town and regional bus lines (`lanes_tool buslines --towns --regional`), and the level's forest block. Built into assets/lanelab/planned/ci_town_lanelab.json; the level's terrain and water blocks come from `city_plan level-world` on this brief.",
   "name": "ci_town",
   "center": [
     0.0,
@@ -45,10 +45,10 @@
     "sidewalk": 5.0
   },
   "world": {
-    "_comment": "A gentle rolling shelf, tilted a little east, no mountains, no erosion bake: the ground costs seconds, not minutes.",
+    "_comment": "A gentle rolling island, tilted a little east, with one small mountain (about 130 m, `rangeSpine`) in its empty west, where the river rises; no erosion bake: the ground costs seconds, not minutes. The ground under the town and Southby is the plain relief: the mountain ends at `rangeWidth` from its spine and the coast is far enough out.",
     "base": {
       "cdlod": {
-        "worldHalf": 1600
+        "worldHalf": 2400
       },
       "erode": false,
       "heightScale": 3.0,
@@ -62,9 +62,9 @@
       },
       "noiseScale": 0.003,
       "octaves": 4,
-      "resolution": 400,
+      "resolution": 600,
       "seed": 371,
-      "size": 3200,
+      "size": 4800,
       "tiltX": -0.007,
       "warp": 0.2,
       "groundCover": {
@@ -85,7 +85,7 @@
           0.1,
           0.04
         ],
-        "mountainHeight": 300,
+        "mountainHeight": 160,
         "rock": [
           0.15,
           0.14,
@@ -94,7 +94,17 @@
         "rockSlopeDeg": 42,
         "seed": 5,
         "snowHeight": 720,
-        "uplandHeight": 90
+        "uplandHeight": 45,
+        "heath": {
+          "color": [
+            0.11,
+            0.045,
+            0.02
+          ],
+          "from": 0.5,
+          "patches": 0.45,
+          "scale": 220
+        }
       },
       "rivers": {
         "region": 3600,
@@ -106,7 +116,7 @@
         "incisionMax": 4.0,
         "courses": [
           {
-            "_comment": "One river from the west across the town, north of the centre, to the sea in the east.",
+            "_comment": "One river, risen in the west of the island (`rises`, metres along the course), across the town, north of the centre, to the sea in the east.",
             "points": [
               [
                 -1500,
@@ -140,10 +150,47 @@
             "width": [
               20,
               90
-            ]
+            ],
+            "rises": 560
           }
         ]
-      }
+      },
+      "island": {
+        "center": [
+          -210,
+          310
+        ],
+        "radius": 1320,
+        "aspect": 1.25,
+        "angle": 90,
+        "coastNoise": 0.45,
+        "coastScale": 0.0014,
+        "plainHeight": 8,
+        "shelfDepth": 45,
+        "seabed": {
+          "shelfWidth": 1500,
+          "barHeight": 1.5,
+          "reefCover": 0
+        }
+      },
+      "mountainHeight": 135,
+      "mountainScale": 0.0016,
+      "mountainAlongRange": true,
+      "rangeSpine": [
+        [
+          -1130,
+          -230
+        ],
+        [
+          -1060,
+          -90
+        ],
+        [
+          -1000,
+          60
+        ]
+      ],
+      "rangeWidth": 430
     },
     "grid": 1450,
     "land": {

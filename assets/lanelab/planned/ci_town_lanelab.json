@@ -42018,7 +42018,7 @@
  "terrain": {
   "base": {
    "cdlod": {
-    "worldHalf": 1600
+    "worldHalf": 2400
    },
    "erode": false,
    "groundCover": {
@@ -42039,7 +42039,17 @@
      0.1,
      0.04
     ],
-    "mountainHeight": 300,
+    "heath": {
+     "color": [
+      0.11,
+      0.045,
+      0.02
+     ],
+     "from": 0.5,
+     "patches": 0.45,
+     "scale": 220
+    },
+    "mountainHeight": 160,
     "rock": [
      0.15,
      0.14,
@@ -42048,9 +42058,27 @@
     "rockSlopeDeg": 42,
     "seed": 5,
     "snowHeight": 720,
-    "uplandHeight": 90
+    "uplandHeight": 45
    },
    "heightScale": 3.0,
+   "island": {
+    "angle": 90,
+    "aspect": 1.25,
+    "center": [
+     -210,
+     310
+    ],
+    "coastNoise": 0.45,
+    "coastScale": 0.0014,
+    "plainHeight": 8,
+    "radius": 1320,
+    "seabed": {
+     "barHeight": 1.5,
+     "reefCover": 0,
+     "shelfWidth": 1500
+    },
+    "shelfDepth": 45
+   },
    "material": {
     "albedo": [
      1.0,
@@ -42059,16 +42087,34 @@
     ],
     "roughness": 1.0
    },
+   "mountainAlongRange": true,
+   "mountainHeight": 135,
+   "mountainScale": 0.0016,
    "noiseScale": 0.003,
    "octaves": 4,
-   "resolution": 400,
+   "rangeSpine": [
+    [
+     -1130,
+     -230
+    ],
+    [
+     -1060,
+     -90
+    ],
+    [
+     -1000,
+     60
+    ]
+   ],
+   "rangeWidth": 430,
+   "resolution": 600,
    "rivers": {
     "auto": false,
     "bankSteep": 4.0,
     "cell": 16,
     "courses": [
      {
-      "_comment": "One river from the west across the town, north of the centre, to the sea in the east.",
+      "_comment": "One river, risen in the west of the island (`rises`, metres along the course), across the town, north of the centre, to the sea in the east.",
       "points": [
        [
         -1500,
@@ -42099,6 +42145,7 @@
         100
        ]
       ],
+      "rises": 560,
       "width": [
        20,
        90
@@ -42110,8 +42157,9 @@
     "lakeMinArea": 1000000000000.0,
     "region": 3600
    },
+   "seaLevel": -8.0,
    "seed": 371,
-   "size": 3200,
+   "size": 4800,
    "tiltX": -0.007,
    "warp": 0.2
   },

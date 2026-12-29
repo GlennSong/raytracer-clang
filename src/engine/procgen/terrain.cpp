@@ -850,13 +850,14 @@ double terrainBaseHeight(const TerrainParams& params, const Noise& noise,
         const double relief = reliefHeight(params, noise, worldX, worldZ);
         const TerrainParams::Island& I = params.island;
         const double land = islandLand(params, noise, worldX, worldZ);
+        const double sea = params.seaLevel > -1e29 ? params.seaLevel : 0.0;   // the island stands on its level's own sea (ADR-0803)
         if (land <= 0.0) {   // the sea: a shelf falling away from the coast
             if (I.seabed.on)   // ...a real one (ADR-0631)
-                return seabedHeight(I, noise, islandOffshore(params, noise, worldX, worldZ), worldX, worldZ) - 0.6 +
+                return sea + seabedHeight(I, noise, islandOffshore(params, noise, worldX, worldZ), worldX, worldZ) - 0.6 +
                        0.6 * noise.noise2(worldX * 0.01, worldZ * 0.01);
-            return -I.shelfDepth * smoothstep(0.0, 0.12, -land) - 0.6 + 0.6 * noise.noise2(worldX * 0.01, worldZ * 0.01);
+            return sea - I.shelfDepth * smoothstep(0.0, 0.12, -land) - 0.6 + 0.6 * noise.noise2(worldX * 0.01, worldZ * 0.01);
         }
-        double h = I.plainHeight * smoothstep(0.0, 0.16, land) + relief * smoothstep(0.02, 0.32, land);
+        double h = sea + I.plainHeight * smoothstep(0.0, 0.16, land) + relief * smoothstep(0.02, 0.32, land);
         if (I.cliffHeight > 0.0) {   // the cliff coast: a plateau right to the edge, then the drop
             double ang = std::atan2(worldZ - I.cz, worldX - I.cx) * 180.0 / 3.14159265358979;
             double from = I.cliffFromDeg, to = I.cliffToDeg;

@@ -289,6 +289,7 @@ nlohmann::json sceneTerrain(const Brief& b) {
         // the world underneath, the same block the level renders beyond this grid, and the hills
         // laid over it inside the city only — faded out before the grid's edge, calmed toward the coast
         terrain["base"] = world.at("base");
+        if (world.contains("seaLevel") && !terrain["base"].contains("seaLevel")) terrain["base"]["seaLevel"] = world["seaLevel"];   // the level's own (ADR-0803)
         const json fade = world.value("reliefFade", json::array({b.size * 0.5, half - 100}));
         terrain["relief_fade"] = {{"centre", {b.center.x, b.center.y}}, {"r0", fade[0]}, {"r1", fade[1]}};
         if (world.contains("calm")) terrain["relief_calm"] = world["calm"];
