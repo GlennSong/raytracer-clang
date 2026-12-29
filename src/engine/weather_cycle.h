@@ -58,6 +58,8 @@ struct WeatherTargets {
     // THE FRONT's DECK (ADR-0637): the least cloud the simulation keeps over land and sea alike, at any hour -- a
     // storm is a front, not an afternoon's convection (0: none, the cloud the air makes)
     float deck = 0.0f;
+    // ...and THE MOST it lets form, whatever the land and the air would make (ADR-0809): a clear state's 0, so clear is clear
+    float mostCloud = 1.0f;
     // THE RAIN (ADR-0611, sky/weather_sim.h): mm an hour where the simulation's cloud is whole, and the cloud a cell
     // must have before any falls (fair's: none)
     float rainRate = 0.0f, rainCover = 0.8f;
@@ -149,8 +151,13 @@ inline float skyWander(uint32_t seed, uint32_t kind, double hours) {
     const auto roll = [&](uint32_t s) { return static_cast<float>(weatherHash(seed + kind, s) >> 8) / 16777216.0f; };
     return roll(step) + (roll(step + 1u) - roll(step)) * ease;
 }
+// ONE KIND LEADS (ADR-0809): the ripples stand only as far as the hairs stand back, so a sky is a mackerel sky or a sky of
+// wisps and passes from one to the other, never both at their fullest
 inline HighClouds highCloudPick(uint32_t seed, double hours) {
-    return {skyWander(seed, 0xC1D0u, hours), skyWander(seed, 0xC1D1u, hours), skyWander(seed, 0xC1D2u, hours)};
+    constexpr float kRipplesWhole = 0.3f, kRipplesGone = 0.6f;   // the hairs' standing
+    const float cirrus = skyWander(seed, 0xC1D0u, hours);
+    const float room = std::min(1.0f, std::max(0.0f, (kRipplesGone - cirrus) / (kRipplesGone - kRipplesWhole)));
+    return {cirrus, skyWander(seed, 0xC1D1u, hours), skyWander(seed, 0xC1D2u, hours) * room};
 }
 // ...and the mist, squared: most mornings have a little, now and then one has a lot
 inline float mistPick(uint32_t seed, double hours) {
@@ -265,6 +272,7 @@ struct WeatherCycle {
     float rainRate = 0.0f, rainCover = 0.8f;
     float lightningPerMin = 0.0f;
     float deck = 0.0f;   // (ADR-0637)
+    float mostCloud = 1.0f;   // (ADR-0809)
     float mist = 0.0f;   // (ADR-0798)
     HighClouds high;                             // (ADR-0797) eased like the rest: in well before a front has crossed
     HighClouds highPick{0.5f, 0.5f, 0.5f};       // the hour's (highCloudPick), set by whoever keeps the clock
@@ -301,6 +309,7 @@ struct WeatherCycle {
         rainCover += (t.rainCover - rainCover) * a;
         lightningPerMin += (t.lightningPerMin - lightningPerMin) * a;
         deck += (t.deck - deck) * a;
+        mostCloud += (t.mostCloud - mostCloud) * a;
         mist += (t.mistLeast + (t.mistMost - t.mistLeast) * mistPick - mist) * a;
         high = highCloudsBetween(high, highCloudsBetween(t.highLeast, t.highMost, highPick), {a, a, a});
     }
@@ -314,6 +323,7 @@ struct WeatherCycle {
         t.rainRate = rainRate; t.rainCover = rainCover;
         t.lightningPerMin = lightningPerMin;
         t.deck = deck;
+        t.mostCloud = mostCloud;
         t.mistLeast = t.mistMost = mist;
         t.highLeast = t.highMost = high;
         return t;
@@ -342,6 +352,7 @@ struct WeatherCycle {
         rainCover = t.rainCover;
         lightningPerMin = t.lightningPerMin;
         deck = t.deck;
+        mostCloud = t.mostCloud;
         mist = t.mistLeast + (t.mistMost - t.mistLeast) * mistPick;
         high = highCloudsBetween(t.highLeast, t.highMost, highPick);
     }

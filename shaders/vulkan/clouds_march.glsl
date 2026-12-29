@@ -286,7 +286,7 @@ vec4 clHighClouds(vec3 camPos, vec3 dir, vec3 sunDir) {
 
     // CIRRUS: at a patch's edge only its strongest hairs stand, so it frays; deeper in the fainter ones join
     const float tuft = clHighDepth(u.high.x, air, 0.55);
-    const float hairs = tuft <= 0.0 ? 0.0 : smoothstep(0.0, 1.0, pattern.r * 1.15 - 0.4 * (1.0 - tuft)) * smoothstep(0.0, 0.5, tuft);
+    const float hairs = tuft <= 0.0 ? 0.0 : smoothstep(0.0, 1.0, pattern.r * 0.95 - 0.4 * (1.0 - tuft)) * smoothstep(0.0, 0.5, tuft);
     // RIPPLES: where the air is drier than the hairs' (they are a different cloud, seldom in one place)
     const float shoal = clHighDepth(u.high.z, 1.0 - air, 0.4);
     float grains = 0.0, relief = 0.0;
@@ -302,7 +302,7 @@ vec4 clHighClouds(vec3 camPos, vec3 dir, vec3 sunDir) {
     const float sheet = u.high.y <= 0.0 ? 0.0 : smoothstep(0.0, 1.0, 1.5 * u.high.y - 0.2 * (1.0 - air)) * (0.7 + 0.3 * pattern.b);
 
     // (each lets through what the others leave)
-    const float kHairs = 0.55, kGrains = 0.45, kSheet = 0.4;   // the most each hides of the sky
+    const float kHairs = 0.55, kGrains = 0.30, kSheet = 0.4;   // the most each hides of the sky
     const float alpha = (1.0 - (1.0 - kHairs * hairs) * (1.0 - kGrains * grains) * (1.0 - kSheet * sheet)) * fade;
 
     // THE LIGHT: the ice scatters the sun forward, and through a veil its crystals ring the sun at 22 degrees -- a sharp

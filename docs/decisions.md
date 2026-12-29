@@ -34720,3 +34720,18 @@ away, and a lattice tower's bracing does not shade the wall behind it.
 **Not done.** Vulkan reads the same flags and gets all of this, but none of it has been run there.
 
 ---
+
+## ADR-0809 — Clear means no clouds, and the high clouds are haze with threads in it
+
+**Context.** Glenn: "I would want clear to be non clouds. Also I'm not sure if I'm a fan of how those clouds are currently made,"
+of the high clouds of ADR-0797. The cirrus was long strokes on an empty sky, like brushwork; the ripples were rows of round dots.
+
+**Decision.**
+
+- *Clear has none*, high or low. A weather already named the least cloud the simulation keeps (`deck`, ADR-0637); it now
+  names the most as well (`most_cloud`), and clear's is 0. Drying the air instead was tried: a steep peak
+  in the wind made a cloud down to a desert's humidity. Tests hold both.
+- *Cirrus starts from a soft body* and is then drawn through with threads along the wind and torn a little every way. Threads
+  alone looked like combed hair. *Ripples* are soft grains crossed by waves, in torn sheets. All in `high_cloud_noise.h`; the
+  cache tag is v3. The march is as it was, so it costs the same.
+- *One kind leads.* `highCloudPick` holds the ripples back as the hairs come in, so a day is not a sample of every kind.

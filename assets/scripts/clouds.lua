@@ -46,6 +46,7 @@
 --                  hour, its air saturated (it rains from it) -- a storm is a front, not an afternoon's convection
 --                  (0: none). Where a raining state's cloud is thick (wetness.lua rain.thick_cloud) the map lays one
 --                  closed low base under it: nimbostratus where the air is steady, cumulonimbus where it convects
+--   most_cloud     the most cloud, 0..1, the simulation lets form anywhere (ADR-0809): clear's 0
 ---   cirrus, veil, ripples   THE HIGH CLOUDS (ADR-0797), { least, most }: the share of the sky under each kind, moving
 ---                  slowly between the two by the hour. cirrus: hairs of ice drawn out by the wind; veil: a milky sheet
 ---                  with a halo round the sun (it thickens ahead of a front: these change in under a minute, a front
@@ -61,22 +62,22 @@ return {
   size_skew = 2.2,
   map = { extent = 80000, size = 1024, rebuild_m = 8000 },
   weathers = {
-    -- a clear day is a few small puffs at most (Glenn, 2026-09-14: "can we see different weather?"), a light breeze
-    clear = { coverage = 0.04, density = 0.25, scale = 0.90, sun = 1.00, ambient = 1.00, shadow_soften = 0.00,
+    -- a clear day has no clouds at all (Glenn, 2026-12-29: "I would want clear to be non clouds"), a light breeze
+    clear = { coverage = 0.00, density = 0.25, scale = 0.90, sun = 1.00, ambient = 1.00, shadow_soften = 0.00,
               types = { 0.62, 0.70 }, wind = 3.0, gust = 0.20,
               humidity = 0.74, inversion = 1600, convection = 0.6, lift = -0.10, rain = 0.0, rain_cover = 0.9,
-              lightning = 0, deck = 0, mist = { 0.002, 0.05 }, cirrus = { 0.05, 0.45 }, veil = { 0.00, 0.10 }, ripples = { 0.00, 0.25 } },
+              lightning = 0, deck = 0, most_cloud = 0, mist = { 0.002, 0.05 }, cirrus = { 0, 0 }, veil = { 0, 0 }, ripples = { 0, 0 } },
     -- the everyday sky: a fifth of it under fair-weather cumulus, a little stratocumulus, a moderate breeze
     fair = { coverage = 0.22, density = 0.45, scale = 1.10, sun = 1.00, ambient = 1.05, shadow_soften = 0.08,
              types = { 0.47, 0.75 }, wind = 6.0, gust = 0.35,
              humidity = 0.80, inversion = 2000, convection = 1.0, lift = 0.0, rain = 0.0, rain_cover = 0.9,
-             lightning = 0, deck = 0, mist = { 0.004, 0.12 }, cirrus = { 0.15, 0.65 }, veil = { 0.00, 0.35 }, ripples = { 0.00, 0.55 } },
+             lightning = 0, deck = 0, most_cloud = 1, mist = { 0.004, 0.12 }, cirrus = { 0.05, 0.65 }, veil = { 0.00, 0.35 }, ripples = { 0.00, 0.55 } },
     -- a stratus deck closing over (stratocumulus breaking it), a fresh wind
     overcast = { coverage = 0.90, density = 0.60, scale = 1.90, sun = 0.55, ambient = 1.35, shadow_soften = 0.60,
                  types = { 0.00, 0.40 }, wind = 9.0, gust = 0.40,
                  humidity = 0.92, inversion = 2500, convection = 0.3, lift = 0.35, rain = 1.5, rain_cover = 0.75,
                  cirrus = { 0.20, 0.50 }, veil = { 0.70, 1.00 }, ripples = { 0.00, 0.30 },
-                 lightning = 0, deck = 0.88, mist = { 0.02, 0.06 } },   -- (a grey sheet by definition, at any hour: ADR-0637)
+                 lightning = 0, deck = 0.88, most_cloud = 1, mist = { 0.02, 0.06 } },   -- (a grey sheet by definition, at any hour: ADR-0637)
     -- towers among cumulus, a gale gusting ("most of the time the clouds shouldn't be that dramatic unless there's
     -- a storm")
     -- (its types span the whole axis, ADR-0634: where the air is steady its cloud is the closed nimbostratus deck rain
@@ -84,7 +85,7 @@ return {
     storm = { coverage = 0.92, density = 1.00, scale = 1.60, sun = 0.28, ambient = 1.45, shadow_soften = 0.85,
               types = { 0.00, 1.00 }, wind = 16.0, gust = 0.70,
               humidity = 0.95, inversion = 9000, convection = 1.6, lift = 0.20, rain = 10.0, rain_cover = 0.6,
-              lightning = 4, deck = 0.92, mist = { 0.03, 0.05 }, cirrus = { 0.30, 0.60 }, veil = { 0.90, 1.00 }, ripples = { 0.00, 0.00 } },
+              lightning = 4, deck = 0.92, most_cloud = 1, mist = { 0.03, 0.05 }, cirrus = { 0.30, 0.60 }, veil = { 0.90, 1.00 }, ripples = { 0.00, 0.00 } },
   },
   -- LIGHTNING (ADR-0635): how a storm's strikes look and sound. A state's `lightning` is strikes a minute round the
   -- camera [~ a thunderstorm's cloud-to-ground rate within 10 km: a few a minute at its height]; none in plain rain.

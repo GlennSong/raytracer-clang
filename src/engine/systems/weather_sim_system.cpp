@@ -58,6 +58,7 @@ WeatherSimInputs inputsNow(FrameContext& ctx) {
         in.weather.rainRate = now.live.rainRate;
         in.weather.rainCover = now.live.rainCover;
         in.weather.deck = now.live.deck;
+        in.weather.mostCloud = now.live.mostCloud;
         in.air = now.air;   // (the drying's warmth, ADR-0613)
     });
     in.drying = wetDrying();
@@ -320,6 +321,7 @@ void WeatherSimSystem::update(FrameContext& ctx) {
             in.weather.rainRate = t.rainRate;
             in.weather.rainCover = t.rainCover;
             in.weather.deck = t.deck;
+            in.weather.mostCloud = t.mostCloud;
         }
         if (rainFed_ >= 0.0f) in.weather.rainRate = std::min(in.weather.rainRate, std::max(rainFed_, 0.0f));
         frontWindX_ = in.windX;
