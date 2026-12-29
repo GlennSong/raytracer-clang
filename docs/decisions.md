@@ -34735,3 +34735,27 @@ of the high clouds of ADR-0797. The cirrus was long strokes on an empty sky, lik
   alone looked like combed hair. *Ripples* are soft grains crossed by waves, in torn sheets. All in `high_cloud_noise.h`; the
   cache tag is v3. The march is as it was, so it costs the same.
 - *One kind leads.* `highCloudPick` holds the ripples back as the hairs come in, so a day is not a sample of every kind.
+
+## ADR-0810 — Fair-weather clouds with round, white tops and hanging bases
+
+**Status:** Accepted for a look in the engine (2026-12-29), Metal only so far. Glenn asked whether the puffy clouds hold up from
+above; flown over, their tops were rubble (small hard lumps), grey in full sun, over flat grey undersides with loose crumbs round them.
+
+- *Great billows on small clouds too.* They came in only from 1500 m of height, so a fair-weather cloud was made of the small
+  ones alone. They start at 200 m now and are whole at 2200 m.
+- *Bodies hold together.* The billows may take 0.85 of a body, not 0.95: fewer crumbs broken off at its rim.
+- *Domes above, rags below.* The finest erosion takes up to 45% less from a cloud's top than from its foot.
+- *The foot hangs unevenly,* lifted up to 450 m between the great lumps, and never more than 0.45 of the cloud's height. As a
+  share of the height alone, a storm stood on legs three kilometres long.
+- *Whiter in the sun.* The many-times-scattered sunlight is 0.7 of the straight light (it was 0.4) and falls with a
+  coefficient of 0.23 (0.3), so thin places in an underside are lighter than thick ones. A storm's underside is a little lighter too.
+- *Not all one size* (Glenn: "the puffs all look about the same size though?"). The lumps came in the same two sizes, mixed alike
+  everywhere. A slow noise (`calm`) now passes from broad smooth domes, twice as wide as before, to crowded small puffs with
+  more torn edges. In `clouds.lua` a cumulus is 180 to 2300 m half across (250 to 1300) and drawn more skewed to the small
+  (`size_skew` 3.2, was 2.2): a few big clouds, many tiny ones, and more open sky between.
+
+The rest is in `clouds_march.glsl`, which both renderers read.
+
+**The cost.** In `ci_town` from the street, 13 to 16 ms for the cloud pass against 11 to 15 before, on a Mac busy with other work: no
+difference that can be told from the noise. Reading one size of dome in the light's marches, and fewer small billows there, gained
+nothing that could be measured, so it was left out.

@@ -59,7 +59,7 @@ return {
   shape_scale = 3.0,
   shadow = 0.85,
   organisation = 1.0,
-  size_skew = 2.2,
+  size_skew = 3.2,
   map = { extent = 80000, size = 1024, rebuild_m = 8000 },
   weathers = {
     -- a clear day has no clouds at all (Glenn, 2026-12-29: "I would want clear to be non clouds"), a light breeze
@@ -121,7 +121,7 @@ return {
     -- fair-weather cumulus: flat bases at ~1.2 km, the small ones shallow (humilis), the big ones a kilometre deep;
     -- full only low down, thinning over most of its height, so it domes (with the footprint narrowing as it rises)
     { name = "cumulus", base = 1200, top = 2700, profile = { 0.00, 0.22, 0.30, 1.00 }, density = 1.00, erosion = 1.00,
-      anvil = 0.0, radius = { 250, 1300 }, aspect = 1.25, low = 0.3 },
+      anvil = 0.0, radius = { 180, 2300 }, aspect = 1.25, low = 0.3 },
     { name = "cumulonimbus", base = 900, top = 9000, profile = { 0.00, 0.10, 0.30, 1.00 }, density = 1.60,
       erosion = 0.45, anvil = 1.0, radius = { 2500, 6000 }, aspect = 1.1, low = 0.6 },
   },

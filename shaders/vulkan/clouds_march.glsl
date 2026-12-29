@@ -104,6 +104,8 @@ float clLocalCoverage(float weather) {
 const vec2 kRagged = vec2(0.2, 0.8);
 const float kCrumbScale = 5.0;       // the smaller lumps' lookup, and their part
 const float kCrumbShare = 0.3;
+// How much less the finest erosion takes from a cloud's top than from its foot: domes above, rags below (ADR-0810)
+const float kDomeSmooth = 0.45;
 float clErosion(vec3 q, float hf, float fine) {
     const vec3 dq = q + clWind() * (0.08 * u.params.z) + vec3(0.0, 0.002 * u.skyAmbient.w * u.params.z, 0.0);
     const vec3 wv = textureLod(detailNoise, dq * 0.5 + vec3(0.31, 0.17, 0.53), 0.0).rgb;
@@ -117,7 +119,7 @@ float clErosion(vec3 q, float hf, float fine) {
         const float lump = smoothstep(kRagged.x, kRagged.y, fbm + crumbs * kCrumbShare * fine);
         erode += mix(lump, 1.0 - lump, clamp(hf * 10.0, 0.0, 1.0)) * fine;
     }
-    return erode;
+    return erode * (1.0 - kDomeSmooth * smoothstep(0.15, 0.6, hf));
 }
 
 // The billows at `q`: perlin-worley, shaped by the finer Worleys beside it. 0 the hollows .. 1 the lumps' hearts
@@ -127,16 +129,27 @@ float clBillows(vec3 q) {
 }
 
 // How deep the billows cut into a cell's body (the share of it they may take), and how fast it is whole past its face
-const float kBillowDepth = 0.95;
+const float kBillowDepth = 0.85;
+// How far a cloud's foot is lifted between the lumps that hang from it: metres, and at most this
+// share of its height (a share alone stood a storm on legs three kilometres long)
+const float kFootLift = 450.0;
+const float kFootShare = 0.45;
 const float kBodyRise = 3.0;
 // ...and how deep the finest erosion does
 const float kErodeBody = 2.0;
-// A cell this tall (m) starts to billow at a tower's scale as well, wholly by the second: lumps a few hundred metres
+// A cell this tall (m) starts to billow at a tower's scale as well, wholly by the second (a fair-weather cloud partly:
+// by the small ones alone its top was rubble, ADR-0810): lumps a few hundred metres
 // across on a cloud 8 km high read as gravel stuck to a wall
-const float kTowerFrom = 1500.0;
-const float kTowerFull = 3500.0;
+const float kTowerFrom = 200.0;
+const float kTowerFull = 2200.0;
 const float kTowerShare = 0.75;      // how much of a full tower's shape the great billows are
-const float kTowerScale = 0.28;      // the tower's billows against the small ones (their tile near 7 km)
+// NOT ALL ONE SIZE: a slow noise says where a cloud swells into broad smooth domes and where it is crowded with small
+// puffs, so the lumps' size and how torn they are change from place to place
+const float kCalmFrom = 0.45;
+const float kCalmFull = 0.7;
+const float kCalmScale = 0.045;
+const float kBroadScale = 0.15;
+const float kTowerScale = 0.42;      // the tower's billows against the small ones (their tile near 7 km)
 // How far a tower leans (m, either way), from this height to that, and the noise it leans by: far longer
 // than its billows (at 0.1 it shredded every tower's upper half into popcorn)
 const float kLean = 900.0;
@@ -162,6 +175,7 @@ float clDensity(vec3 p, float fine, float blur) {
     const vec3 q = (p + clWind()) * (u.params.z * max(u.shape.x, 1e-3));
     vec4 shape;
     float d;
+    float torn = 1.0;
     if (clMapOn()) {
         // (a tower LEANS AND BULGES as it rises: high up, the map is read a little to one side, by a slow noise. Read
         // straight down, every nick in the footprint's rim ran the whole height of the cloud as a ridge)
@@ -173,14 +187,22 @@ float clDensity(vec3 p, float fine, float blur) {
         const vec2 H = clCellSpan(m.y, m.z);
         hf = (p.y - H.x) / max(1.0, H.y - H.x);
         if (hf <= 0.0 || hf >= 1.0) return 0.0;
-        shape = clTypeShape(m.y, hf);
+        const float calm = blur >= 1.0 ? 0.5 : smoothstep(kCalmFrom, kCalmFull, textureLod(baseNoise, q * kCalmScale + vec3(0.63, 0.29, 0.11), 0.0).r);
+        const float small = 1.0 - mix(0.5, 1.0, calm) * mix(kTowerShare, 0.9, calm) * smoothstep(kTowerFrom, kTowerFull, H.y - H.x);   // (the small billows' part)
+        const bool great = blur < 1.0 && small < 1.0;
+        float dome = 0.5;
+        if (great) dome = mix(calm < 1.0 ? clBillows(q * kTowerScale + vec3(0.37, 0.11, 0.73)) : 0.0,
+                              calm > 0.0 ? clBillows(q * kBroadScale + vec3(0.71, 0.43, 0.19)) : 0.0, calm);
+        torn = mix(1.25, 0.45, calm);
+        // (THE FOOT hangs in the same great lumps: one height all over, it was a flat grey ceiling)
+        const float lift = min(kFootLift / max(1.0, H.y - H.x), kFootShare) * (1.0 - dome) * (1.0 - hf) * (1.0 - hf);
+        shape = clTypeShape(m.y, max(hf - lift, 0.0));
         const float body = shape.x * min(m.x / kSideShare, 1.0);
         if (body <= 0.0) return 0.0;
-        const float small = 1.0 - kTowerShare * smoothstep(kTowerFrom, kTowerFull, H.y - H.x);   // (the small billows' part)
         // (a tower's shadow needs its great billows only: the small ones at their middle)
-        float billow = blur >= 1.0 || (fine < 0.0 && small <= 1.0 - kTowerShare) ? 0.5 * small : clBillows(q) * small;
+        float billow = blur >= 1.0 || (fine < 0.0 && small <= 1.0 - kTowerShare + 1e-3) ? 0.5 * small : clBillows(q) * small;
         if (blur >= 1.0) billow = 0.5;
-        else if (small < 1.0) billow += clBillows(q * kTowerScale + vec3(0.37, 0.11, 0.73)) * (1.0 - small);
+        else if (great) billow += dome * (1.0 - small);
         billow = mix(billow, 0.5, blur);
         const float cut = (1.0 - billow) * kBillowDepth;
         d = (body - cut) / (1.0 - cut);
@@ -196,7 +218,7 @@ float clDensity(vec3 p, float fine, float blur) {
     const float rise = clMapOn() ? mix(kBodyRise, 1.0, blur) : 1.0;
     // the erosion as a remap, so a thin edge is eaten whole and the heart stays solid
     if (fine >= 0.0) {
-        const float e = clamp(clErosion(q, hf, fine) * u.detail.x * shape.z * (clMapOn() ? kErodeBody : 1.8), 0.0, 0.95);
+        const float e = clamp(clErosion(q, hf, fine) * u.detail.x * shape.z * torn * (clMapOn() ? kErodeBody : 1.8), 0.0, 0.95);
         d = (d - e * (1.0 - clamp(d, 0.0, 1.0))) / (1.0 - e * (1.0 - clamp(d, 0.0, 1.0)));
     }
     // (the skin thins as a square: a rim you can see into, not a shell)
@@ -352,8 +374,9 @@ float clDepthAlong(vec3 p, vec3 dir, float first, float grow, int count, float m
 // 1 / (1 + t * 3/4 (1 - g)) leaves its far side when nothing is absorbed (the two-stream result; a droplet's g is 0.85,
 // so 0.11). It falls slowly and never to nothing, which is what makes a cloud's shaded side grey and its base dark
 // without a black core.
-// (0.3, not the droplets' 0.11: by that a fair-weather cloud, lit through on every side, showed no shade at all)
-const float kDiffuse = 0.3;
+// (0.23, between the droplets' 0.11, by which a fair-weather cloud lit through on every side showed no shade at all, and
+// 0.3, by which its underside was one flat grey: ADR-0810)
+const float kDiffuse = 0.23;
 float clDiffuse(float depth) { return 1.0 / (1.0 + kDiffuse * depth); }
 
 // The sun's march: from this first step (m), each this much longer, so six reach some 1.6 km
@@ -364,7 +387,7 @@ const float kSkyStep = 90.0;
 const float kSkyGrow = 5.0;
 const int kSkySamples = 2;
 // How bright the many-times-scattered sunlight is against the light straight from the sun
-const float kScatteredSun = 0.4;
+const float kScatteredSun = 0.7;
 
 vec3 clLight(vec3 p, vec3 sunDir, float mu, float metre, float jitter) {
     const vec3 sun = u.sunColor.rgb * u.sunColor.w;
