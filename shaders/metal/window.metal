@@ -13,8 +13,7 @@ struct PaneOut {
 // The nearest pane of a pixel stays: what the pixel holds is read back as it is drawn over
 PaneOut paneOf(float4 gbuffer, float depth, float held) {
     if (gbufSpecular(gbuffer) <= 0.0 || depth <= held) discard_fragment();
-    if (!gbufIndoor(gbuffer)) gbuffer.b += 128.0 / 255.0;   // (a ray that meets nothing takes the room's light)
-    return {gbuffer, depth};
+    return {gbufAsRoom(gbuffer), depth};   // (a ray that meets nothing takes the room's light)
 }
 
 fragment PaneOut fragmentWindow(VertexOut in [[stage_in]], constant MaterialUniforms& material [[buffer(3)]], LIT_BINDINGS,

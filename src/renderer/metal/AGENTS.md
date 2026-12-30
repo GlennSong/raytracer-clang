@@ -53,7 +53,7 @@ the whole graph in one command buffer:
    `motionTexture` (RG16Float, how far each pixel moved since last frame). Then **ambient occlusion**
    (`drawAmbientOcclusion`: GTAO → blur → temporal), which the lit pass reads at texture 18.
 4. **Main color pass** — single encoder, MRT into `sceneColorTexture`
-   (RGBA16Float HDR) + `viewNormalTexture` (RGBA8Unorm: `gbuffer.metal`), depth
+   (RGBA16Float HDR) + `viewNormalTexture` (`GBUFFER_FORMAT`: `gbuffer.metal`), depth
    `depthTexture` (**reverse-Z**, far 0, test Greater), kept from the prepass. Sub-stages in order: skybox → what the
    prepass drew (depth Equal, no write) → the rest of the opaque batches and terrain → the holed ones left over (grass,
    far leaves: depth, then lit where Equal) → water → transparent (back-to-front) → overlays → wireframe.
@@ -176,9 +176,10 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   in floats, and a stage reads through `vertexAt`, or `positionAt` where that is all it wants (common.metal). Never index
   the buffer as `Vertex` directly. `RT_VERTEX_FULL=1` keeps every mesh full. `prepareMesh` packs on a worker's thread.
 - **Reflections by rays** (`traceReflections`; ADR-0376): the lit pass takes `rayShare` of the sky's reflection out of a
-  smooth pixel near the camera and writes its weight in the G-buffer's alpha; the rays put exactly that back. So whatever
-  changes `envSpecular` must change `rayWeight` too. `CameraUniforms::rays` carries the rules, w 1 only when they are
-  traced this frame. A hit is shaded from a `RaySurface` an instance, which names its mesh's buffers and its material's
+  smooth pixel near the camera and the rays put exactly that back. The G-buffer says how much the pixel mirrors and in
+  what colour (`mirrors`; read it by `gbufSpecular` and `gbufTint`, never by channel), for the rays and for the screen-space
+  reflections, so whatever changes `envSpecular` must change it too. `CameraUniforms::rays` carries the rules, w 1 only when
+  they are traced this frame. A hit is shaded from a `RaySurface` an instance, which names its mesh's buffers and its material's
   pictures (ADR-0820) by address: `RayScene::bindSurfaces` makes them readable. A material that keeps something else in a
   picture's slot must be left out in `rayPicturesOf`.
 - **Big meshes in pieces** (`mesh_clusters.h`; ADR-0807): `GPUMesh::clusters` are boxed stretches of the index buffer.
@@ -232,7 +233,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   The probe bake is the exception (forward-Z, self-contained).
 - **Winding:** clockwise front faces, back-cull — except the probe bake
   (counterclockwise, see above).
-- **Render-target formats:** scene HDR RGBA16Float; view-normals RGBA8Unorm;
+- **Render-target formats:** scene HDR RGBA16Float; view-normals RGBA16Unorm (`GBUFFER_FORMAT`);
   depth Depth32Float; LDR/drawable BGRA8Unorm; shadow Depth32Float array.
 - **Material texture flags** (bitmask): albedo / metallic-roughness / normal / AO
   / emissive present-bits drive which maps the fragment samples; absent = default

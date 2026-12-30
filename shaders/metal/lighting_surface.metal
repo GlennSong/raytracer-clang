@@ -249,7 +249,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         camera.cameraPosition.y > draw.featureStrength.y + 5.0) {
         GBufferOut hidden;
         hidden.color = float4(0.0, 0.0, 0.0, 1.0);
-        hidden.gbuffer = gbufEncode(geom.worldNormal, 1.0, 0.0, false);
+        hidden.gbuffer = gbufNothing(geom.worldNormal);
         return hidden;
     }
     // WATER (surface_water.metal): the sea reads its depth, its distance to the shore and its state here from its maps;
@@ -649,29 +649,30 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         coatSky *= coat.amount * (0.04 * brdf.x + brdf.y) * specularOcclusion(coat.NdotV, occlusion, coat.rough);
     }
 
-    // NEAR THE CAMERA THE RAYS ANSWER (ADR-0376, ray_reflect.metal): their share of the sky's reflection goes out here, and
-    // its weight into the G-buffer, for them to put back. Not on what they never see: glass, a sprite.
-    float rayWeight = 0.0, skyShare = 1.0;
-    const bool raysSee = camera.rays.w > 0.0 && physical && (mat.opacity > 0.999 || isSea || isRiver) &&
-                         !(mat.flags & MaterialFlag_AlphaFromMap);
-    // (a pixel sends one ray: a coated one's is its coat's, which is the sharper reflection)
-    bool coatRay = false;
-    if (raysSee && coat.amount > 0.0) {
-        const float share = coat.rough <= camera.rays.z
-                                ? rayShare(camera, distance(geom.worldPosition, camera.cameraPosition), coat.rough) : 0.0;
-        if (share > 0.0) {
+    // HOW MUCH THE PIXEL MIRRORS, into the G-buffer for the two passes that find out what (post_ssr.metal on the screen,
+    // ray_reflect.metal by rays). Nothing for what neither may touch: glass, a sprite. (A pixel has one reflection to
+    // give: a coated one's is its coat's, which is the sharper.)
+    float3 mirrors = float3(0.0);   // (in its own colour: gold mirrors in gold)
+    float skyShare = 1.0;
+    const bool coated = coat.amount > 0.0;
+    if ((mat.opacity > 0.999 || isSea || isRiver) && !(mat.flags & MaterialFlag_AlphaFromMap)) {
+        if (coated) {
             const float2 brdf = brdfLUT.sample(envSampler, float2(coat.NdotV, coat.rough)).rg;
-            rayWeight = coat.amount * (0.04 * brdf.x + brdf.y) * specularOcclusion(coat.NdotV, occlusion, coat.rough);
-            coatSky *= 1.0 - share;
-            coatRay = true;
-        }
-    } else if (raysSee && rough <= camera.rays.z) {
-        const float share = rayShare(camera, distance(geom.worldPosition, camera.cameraPosition), rough);
-        if (share > 0.0) {
+            mirrors = float3(coat.amount * (0.04 * brdf.x + brdf.y) * specularOcclusion(coat.NdotV, occlusion, coat.rough));
+        } else {
             const float2 brdf = brdfLUT.sample(envSampler, float2(NdotV, rough)).rg;
-            rayWeight = dot(f0 * brdf.x + brdf.y, float3(0.2126, 0.7152, 0.0722)) * specularVisibility;
-            skyShare = 1.0 - share;
-            envSpecular *= skyShare;
+            mirrors = (f0 * brdf.x + brdf.y) * specularVisibility;
+        }
+        // Near the camera the rays answer (ADR-0376): their share of the sky's reflection goes out here, for them to put back
+        const float mirrorRough = coated ? coat.rough : rough;
+        if (camera.rays.w > 0.0 && physical && mirrorRough <= camera.rays.z) {
+            const float left = 1.0 - rayShare(camera, distance(geom.worldPosition, camera.cameraPosition), mirrorRough);
+            if (coated) {
+                coatSky *= left;
+            } else {
+                skyShare = left;
+                envSpecular *= skyShare;
+            }
         }
     }
 
@@ -881,7 +882,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
             const float share = camera.window.x > 0.0
                                     ? 1.0 - smoothstep(camera.window.x - camera.window.y, camera.window.x, length(toEye))
                                     : 0.0;
-            rayWeight = share > 0.0 ? reflectance.r : 0.0;
+            mirrors = share > 0.0 ? reflectance : float3(0.0);
             if (dot(normal, viewDir) < 0.0) normal = -normal;
             reflected = (1.0 - share) * reflectance * (wallsByDay + roomRadiance(lightData, lamps, geom.worldPosition) +
                                        ceilingPanels(lightData, geom.worldPosition, mirrored) * lightData.skyPhysical3.y);
@@ -895,6 +896,6 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // where a half float is fine. What is left of it, none by default, is the composite's.
     GBufferOut out;
     out.color = float4(color * lightData.preExposure, alpha);
-    out.gbuffer = gbufEncode(coatRay ? coat.normal : normal, coatRay ? coat.rough : rough, rayWeight, indoors);
+    out.gbuffer = gbufEncode(coated ? coat.normal : normal, coated ? coat.rough : rough, mirrors, indoors);
     return out;
 }

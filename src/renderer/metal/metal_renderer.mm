@@ -124,6 +124,9 @@ static constexpr uint32_t SHADOW_MAX_INSTANCES = 16384;
 // frames were seen unfinished while a level loaded on a busy machine).
 static constexpr int MAX_FRAMES_IN_FLIGHT = 3;
 
+// What the lit pass writes beside the colour, and the prepass before it (shaders/metal/gbuffer.metal packs it)
+static constexpr MTLPixelFormat GBUFFER_FORMAT = MTLPixelFormatRGBA16Unorm;
+
 // Where the composited frame goes, and how it reaches the display.
 //
 // This is the ONLY part of the Metal backend that knows what it is presenting
@@ -1872,7 +1875,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     pipelineDesc.vertexFunction = vertexFunc;
     pipelineDesc.fragmentFunction = fragmentFunc;
     pipelineDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
-    pipelineDesc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+    pipelineDesc.colorAttachments[1].pixelFormat = GBUFFER_FORMAT;
     pipelineDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
 
     impl->opaquePipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc
@@ -1933,7 +1936,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
             MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
             d.vertexFunction = [library newFunctionWithName:vertexStage];
             d.fragmentFunction = [library newFunctionWithName:fragmentStage];
-            d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+            d.colorAttachments[0].pixelFormat = GBUFFER_FORMAT;
             d.colorAttachments[1].pixelFormat = MTLPixelFormatRG16Float;
             d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
             NSError* why = nil;
@@ -2002,7 +2005,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     // The viewer's own panes, for the rays (window.metal): which way each faces, and how deep it lies
     {
         MTLRenderPipelineDescriptor* window = [[MTLRenderPipelineDescriptor alloc] init];
-        window.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        window.colorAttachments[0].pixelFormat = GBUFFER_FORMAT;
         window.colorAttachments[1].pixelFormat = MTLPixelFormatR32Float;
         window.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         window.vertexFunction = vertexFunc;
@@ -2022,7 +2025,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         skyDesc.vertexFunction = skyVert;
         skyDesc.fragmentFunction = skyFrag;
         skyDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
-        skyDesc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        skyDesc.colorAttachments[1].pixelFormat = GBUFFER_FORMAT;
         skyDesc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         impl->skyboxPipeline = [impl->device newRenderPipelineStateWithDescriptor:skyDesc
                                                                             error:&error];
@@ -2722,7 +2725,7 @@ void MetalRenderer::resize(int width, int height) {
 
     // View-space normal G-buffer for SSR
     MTLTextureDescriptor* normalDesc = [MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        texture2DDescriptorWithPixelFormat:GBUFFER_FORMAT
                                      width:width
                                     height:height
                                  mipmapped:NO];
@@ -4597,7 +4600,7 @@ bool MetalRenderer::Impl::windowsDue() const {
 
 id<MTLRenderCommandEncoder> MetalRenderer::Impl::windowPass() {
     if (!windowGbuffer) {
-        MTLTextureDescriptor* t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        MTLTextureDescriptor* t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:GBUFFER_FORMAT
                                                                                     width:depthTexture.width
                                                                                    height:depthTexture.height
                                                                                 mipmapped:NO];
@@ -5045,7 +5048,7 @@ void MetalRenderer::Impl::createCrowd(id<MTLLibrary> library) {
         d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         return [device newRenderPipelineStateWithDescriptor:d error:&error];
     };
-    const MTLPixelFormat colour = MTLPixelFormatRGBA16Float, normal = MTLPixelFormatRGBA8Unorm, none = MTLPixelFormatInvalid;
+    const MTLPixelFormat colour = MTLPixelFormatRGBA16Float, normal = GBUFFER_FORMAT, none = MTLPixelFormatInvalid;
     crowd.prepass = pipeline(@"prepassVertexCrowd", @"fragmentPrepass", normal, MTLPixelFormatRG16Float);
     crowd.lit = pipeline(@"vertexCrowd", @"fragmentMainInstancedPrepassed", colour, normal);
     crowd.alone = pipeline(@"vertexCrowd", @"fragmentMainInstanced", colour, normal);
@@ -6272,7 +6275,7 @@ void MetalRenderer::Impl::bakeProbes(Impl* impl, const std::vector<ReflectionPro
 
         // Dummy normal attachment (pipelines now output MRT)
         MTLTextureDescriptor* faceNormalDesc = [MTLTextureDescriptor
-            texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+            texture2DDescriptorWithPixelFormat:GBUFFER_FORMAT
                                          width:size
                                         height:size
                                      mipmapped:NO];

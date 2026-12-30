@@ -121,6 +121,9 @@ them, written once in the shared lighting code, with each material choosing its 
 - **Reflections and bounced light see her pictures (Metal, 2026-12-29).** A ray took a material's one colour, roughness and
   metalness and no picture, and hers are all in pictures, so a mirror beside her showed a statue of bare metal. Now it reads
   the pictures too (ADR-0820). On herself it is a small change: most of the grey on her shoulder is the floor, mirrored.
+- **Her visor and gold are ray traced (Metal, 2026-12-30).** The visor was already. Gold (roughness 0.24) got a tenth of its
+  reflection from the rays, and came out silver where it did, because the engine kept how much a surface mirrors but not in
+  what colour. It keeps both now, for every metal in every scene. Her badge shows in her visor where it should.
 - **The amounts are data**, by material, in the character's own file; no shader or C++ names "skin" or "Catherine". The
   material flags are full (all 32 used), so the amounts travel with the per-draw settings (`DrawUniforms`).
 - **Metal first**, written by hand as decided on 2026-12-22. Vulkan and the web draw the plain material until they are ported.

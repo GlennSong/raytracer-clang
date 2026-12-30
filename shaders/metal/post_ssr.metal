@@ -1,8 +1,10 @@
 // SCREEN-SPACE REFLECTIONS (ADR-0057), half size: the mirrored ray walked through the world in even steps, each held
 // against the depth picture; where it passes behind something, that pixel of the lit scene is what the surface mirrors.
-// rgb it, a how far to believe it, which the composite mixes it in by (times SSRParams::blendStrength). No blur: the ray's
-// crossing is halved down on instead. Near the camera the traced rays take its place (ray_reflect.metal).
-// Follows shaders/vulkan/ssr.frag at 27c00472.
+// rgb it, a how much of it to show: how far to believe it, times how much the surface mirrors. The composite mixes it in by
+// that (times SSRParams::blendStrength). By belief alone, a navy coat that mirrors 4 % took on a tenth of a pale floor,
+// in grey patches that ended where the floor left the screen. No blur: the ray's crossing is halved down on instead. Near
+// the camera the traced rays take its place (ray_reflect.metal).
+// Follows shaders/vulkan/ssr.frag at 27c00472, which still goes by belief alone.
 
 kernel void ssrRayMarch(
     texture2d<float> sceneColor [[texture(0)]],
@@ -37,6 +39,8 @@ kernel void ssrRayMarch(
     const float4 surface = gbuffer.read(uint2(uv * full));
     const float roughness = gbufRoughness(surface);
     if (roughness > params.maxRoughness) return;      // too rough to mirror
+    const float mirrors = gbufSpecular(surface);
+    if (mirrors <= 0.0) return;
 
     const float3 eye = camera.cameraPosition;
     const float3 P = worldAt(uv, depth);
@@ -81,7 +85,7 @@ kernel void ssrRayMarch(
         const float grazing = pow(saturate(1.0 - max(dot(N, -V), 0.0)), 3.0);
         const float belief = edge.x * edge.y * mix(0.2, 1.0, grazing) * (1.0 - smoothstep(0.0, params.maxRoughness, roughness));
         constexpr sampler smooth(filter::linear, address::clamp_to_edge);
-        ssrResult.write(float4(sceneColor.sample(smooth, hit, level(0.0)).rgb, saturate(belief)), gid);
+        ssrResult.write(float4(sceneColor.sample(smooth, hit, level(0.0)).rgb * gbufTint(surface), saturate(belief) * mirrors), gid);
         return;
     }
 }

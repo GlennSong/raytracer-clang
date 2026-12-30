@@ -64,5 +64,5 @@ fragment GBufferOut fragmentProbes(ProbeDisc in [[stage_in]], device const Light
     else if (shown.shaded)
         color = GiProbes{&state, slots, light, reach}.read(light, in.slot, N, GI_LIGHT_TILE).rgb * lightData.ambientTint *
                 lightData.ambientMultiplier * lightData.preExposure;   // (as view 12 shows a surface's)
-    return {float4(color, 1.0), gbufEncode(N, 1.0, 0.0, false)};
+    return {float4(color, 1.0), gbufNothing(N)};
 }

@@ -56,19 +56,28 @@ kernel void rayReflect(
     lamps.nearest = 0.3;   // (a lamp head's size: a hit is lit from no nearer)
     Rain rain = {rainState, rainMap, compare, sampler2D{none}, lightData, lamps, GiProbes{}};
     const RayWorld world = {nearScene, surfaces, lightData, lamps, rain, cloudMap};
+    // (it leaves from a little off the surface, so as not to meet that again: 3 cm from 10 m away, where the depth is no
+    // finer, and close up a few mm, or a badge on a cap's peak would be skipped)
+    const float off = max(0.03 * saturate(camDist / 10.0), 0.001);
     const SceneHit hit = sceneTracer(false, raytracing::triangle_cull_mode::back)
-                             .intersect(raytracing::ray(P + N * 0.03, R, 0.02, camera.rays.x * 2.0), nearScene, RAY_OPAQUE);
+                             .intersect(raytracing::ray(P + N * off, R, off * 0.7, camera.rays.x * 2.0), nearScene, RAY_OPAQUE);
+    // What is further than the near scene, by the probes' picture of it, or the sky
+    const StreetProbes street = {reflectProbes, reflectLight};
+    const auto far = [&](float3 from, float3 dir, float3 n, float rough, bool indoor) {
+        return street.reflection(from, dir, rough, envPrefilteredRadiance(dir, n, rough, env, sky, envSampler, lightData), indoor);
+    };
     float3 light;
     if (hit.type != raytracing::intersection_type::none) {
         const HitSurface h = world.surfaceAt(hit, R, 0.002 + roughness * roughness);   // (about a pixel, and the blur of the mirror)
         light = world.shade(h, R, world.skyFill(h) * lightData.ambientTint * lightData.ambientMultiplier);
+        // A metal has no light of its own but what it mirrors: without that, gold seen in a mirror is black
+        if (h.metallic > 0.0) light += h.albedo * h.metallic * far(h.P, reflect(R, h.N), h.N, h.rough, h.indoor);
         light *= exp(-0.00002 * hit.distance);   // the air between
-    } else {   // past the near scene: the probe's picture of what is further, or the sky
-        const float3 past = envPrefilteredRadiance(R, N, roughness, env, sky, envSampler, lightData);
-        light = StreetProbes{reflectProbes, reflectLight}.reflection(P, R, roughness, past, gbufIndoor(g));
+    } else {
+        light = far(P, R, N, roughness, gbufIndoor(g));
     }
     const float share = rayShare(camera, camDist, roughness);
-    raw.write(float4(light * (gbufSpecular(g) * share * lightData.preExposure), share), at);
+    raw.write(float4(light * gbufTint(g) * (gbufSpecular(g) * share * lightData.preExposure), share), at);
 }
 
 // ONE RAY A PIXEL catches a bright window's edge here and misses it there, so each takes the 5 x 5 round it: by distance,
