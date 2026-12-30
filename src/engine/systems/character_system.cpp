@@ -22,7 +22,31 @@ Real CharacterSystem::since(double time) {
 void CharacterSystem::fixedUpdate(FrameContext& ctx) {
     const Real dt = ctx.clock.fixedStep();
     // (the clock already stands at the end of the last of this frame's steps)
-    if (playing_) moveCapsules(ctx.world, since(ctx.clock.simulatedTime() - (ctx.fixedStepCount - 1 - ctx.fixedStepIndex) * dt), dt);
+    if (!playing_) return;
+    const Real now = since(ctx.clock.simulatedTime() - (ctx.fixedStepCount - 1 - ctx.fixedStepIndex) * dt);
+    moveCapsules(ctx.world, now, dt);
+    moveLoose(ctx.world, now, dt);
+}
+
+void CharacterSystem::moveLoose(World& world, Real seconds, Real dt) {
+    if (physics_ == nullptr) return;
+    PhysicsWorld& physics = physics_->physicsWorld();
+    // Those whose character has gone, or goes as recorded
+    for (size_t i = loose_.size(); i-- > 0;) {
+        PosedCharacter* who = world.get<PosedCharacter>(loose_[i].first);
+        if (who != nullptr && who->loose) continue;
+        if (who != nullptr) who->swings.clear();
+        loose_[i].second.letGo(physics);
+        loose_.erase(loose_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    world.each<PosedCharacter>([&](Entity e, PosedCharacter& who) {
+        if (who.parts == nullptr || who.parts->empty() || !who.loose) return;
+        auto its = std::find_if(loose_.begin(), loose_.end(), [&](const std::pair<Entity, LoosePhysics>& l) { return l.first == e; });
+        if (its == loose_.end()) its = loose_.insert(its, {e, LoosePhysics()});
+        who.live = true;
+        who.ground = groundFor(world, who);
+        its->second.step(physics, who, seconds, dt);
+    });
 }
 
 void CharacterSystem::moveCapsules(World& world, Real seconds, Real dt) {
@@ -61,6 +85,7 @@ void CharacterSystem::render(FrameContext& ctx) {
         who.looksAt.reset();
         if (who.watchesCamera) who.looksAt = ctx.view.camera.position;
         who.ground = groundFor(ctx.world, who);
+        who.between = static_cast<Real>(ctx.interpolation);
         showPose(who, now, ctx.renderer);
         if (showBones_) drawBones(who, ctx.debug);
     });
@@ -86,17 +111,19 @@ std::string CharacterSystem::characterCommand(World& world, const ControlCommand
         const std::vector<std::string> sets(cmd.args.begin() + 2, cmd.args.end());
         world.each<PosedCharacter>([&](Entity, PosedCharacter& who) { found |= playMovement(who, cmd.args[1], sets, now_, playing_); });
         if (!found) return "err character: nobody here has the movement '" + cmd.args[1] + "' for those sets";
-    } else if ((what == "feet" || what == "hands") && cmd.args.size() == 2 && (cmd.args[1] == "on" || cmd.args[1] == "off")) {
-        world.each<PosedCharacter>([&](Entity, PosedCharacter& who) { (what == "feet" ? who.feelsGround : who.holdsOn) = cmd.args[1] == "on"; });
+    } else if ((what == "feet" || what == "hands" || what == "loose") && cmd.args.size() == 2 && (cmd.args[1] == "on" || cmd.args[1] == "off")) {
+        world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
+            (what == "feet" ? who.feelsGround : what == "hands" ? who.holdsOn : who.loose) = cmd.args[1] == "on";
+        });
     } else if (what == "stop" && cmd.args.size() == 1) {
         world.each<PosedCharacter>([&](Entity, PosedCharacter& who) { stopLayers(who, now_, playing_); });
     } else if (!cmd.args.empty()) {
-        return "err usage: character [look camera | look clip | play <movement> [<set> ...] | stop | feet on | feet off | hands on | hands off]";
+        return "err usage: character [look camera | look clip | play <movement> [<set> ...] | stop | feet on | feet off | hands on | hands off | loose on | loose off]";
     }
     std::string out = "ok";
     world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
         out += " " + who.name + ": looks at " + (who.watchesCamera ? "the camera" : "what its clip has");
-        if (who.watchesCamera) out += who.gaze.sees ? " (and sees it)" : " (out of reach)";
+        if (who.watchesCamera) out += who.shown.gaze.sees ? " (and sees it)" : " (out of reach)";
         out += ", plays " + std::to_string(who.plays.size()) + " at once, can play";
         for (const std::pair<const std::string, Movement>& m : *who.movements) out += " " + m.first;
         out += ";";
@@ -141,6 +168,7 @@ void CharacterSystem::drawPanel(FrameContext& ctx) {
             if (playing_) ImGui::Checkbox("Looks at the camera", &who.watchesCamera);
             if (playing_) ImGui::Checkbox("Feet on the ground", &who.feelsGround);
             if (playing_ && !who.holds.empty()) ImGui::Checkbox("Holds on", &who.holdsOn);
+            if (playing_ && who.parts != nullptr && !who.parts->empty()) ImGui::Checkbox("Loose parts swing (off: as recorded)", &who.loose);
             // Each movement: for the whole body, or for the face alone over what the body does
             const bool face = who.sets != nullptr && who.sets->find("face") >= 0;
             for (const std::pair<const std::string, Movement>& m : *who.movements) {

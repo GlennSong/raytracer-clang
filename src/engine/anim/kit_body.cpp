@@ -19,13 +19,6 @@ constexpr Real kStandDrop = 0.06;    // the most the hips come down to put the s
 
 Real clampCos(Real c) { return std::clamp(c, Real(-1), Real(1)); }
 
-int heaviest(const VertexWeights& w) {
-    int best = 0;
-    for (int k = 1; k < 4; ++k)
-        if (w.weights[k] > w.weights[best]) best = k;
-    return w.joints[best];
-}
-
 // The triangles all of whose corners follow one of `keep`, on their own vertices.
 SkinnedMesh cut(const SkinnedMesh& whole, const std::set<int>& keep) {
     SkinnedMesh out;

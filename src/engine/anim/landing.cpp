@@ -37,8 +37,7 @@ BodyShape bodyShape(const RigTable& table, const RoleMap& roles, const Skeleton&
     for (const SkinnedMesh& mesh : meshes) {
         const RenderMesh stood = skinMesh(mesh, skin);
         for (size_t v = 0; v < stood.vertices.size(); ++v) {
-            const VertexWeights& w = mesh.influences[v];
-            const int role = roleOf[w.joints[std::max_element(w.weights, w.weights + 4) - w.weights]];
+            const int role = roleOf[static_cast<size_t>(heaviest(mesh.influences[v]))];
             if (role >= 0) points.push_back({stood.vertices[v].position, role});
         }
     }

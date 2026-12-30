@@ -25,7 +25,7 @@ std::vector<char> sleepingJoints(const PosedCharacter& who) {
 Mat4 stands(const PosedCharacter& who) { return who.at.matrix() * Mat4::scale(who.size, who.size, who.size); }
 
 // The pose stood on the ground there is, and its hands put on what they hold
-void standAndHold(PosedCharacter& who, Real now, anim::Pose& pose) {
+void standAndHold(const PosedCharacter& who, Real now, Settled& settled, anim::Pose& pose) {
     const anim::Skeleton& skeleton = *who.skeleton;
     const anim::LimbRig& limbs = *who.limbs;
     const anim::StanceRules& rules = anim::humanoidRig().stance;
@@ -45,19 +45,22 @@ void standAndHold(PosedCharacter& who, Real now, anim::Pose& pose) {
         }
     }
     const anim::Pose flat = pose;
-    anim::standOn(rules, limbs, skeleton, ground, now, who.stance, pose);
+    anim::standOn(rules, limbs, skeleton, ground, now, settled.stance, pose);
     anim::carrySkirt(limbs, skeleton, flat, pose);
 
-    const Real dt = now - who.heldAt;
-    const bool glides = who.heldAt >= 0 && dt >= 0 && dt < rules.hold;
-    who.heldAt = now;
-    for (PosedCharacter::Hold& hold : who.holds) {
+    const Real dt = now - settled.heldAt;
+    const bool glides = settled.heldAt >= 0 && dt >= 0 && dt < rules.hold;
+    settled.heldAt = now;
+    settled.holding.resize(who.holds.size(), 0);
+    for (size_t h = 0; h < who.holds.size(); ++h) {
         constexpr Real kTakes = 0.96;   // (of the arm's length: nearer than this it takes hold; it lets go when it must)
+        const PosedCharacter::Hold& hold = who.holds[h];
+        Real& weight = settled.holding[h];
         const Vec3 at = toSelf.transformPoint(hold.at), out = upright.rotate(hold.out);
         const Real far = anim::layHand(limbs, limbs.limbs[hold.limb], skeleton, at, out, 0, pose);
-        const Real goal = who.holdsOn && far < (hold.weight > 0 ? Real(1) : kTakes) ? 1 : 0;
-        hold.weight = glides ? std::clamp(goal, hold.weight - dt / rules.hold, hold.weight + dt / rules.hold) : goal;
-        anim::layHand(limbs, limbs.limbs[hold.limb], skeleton, at, out, smoothstep01(hold.weight), pose);
+        const Real goal = who.holdsOn && far < (weight > 0 ? Real(1) : kTakes) ? 1 : 0;
+        weight = glides ? std::clamp(goal, weight - dt / rules.hold, weight + dt / rules.hold) : goal;
+        anim::layHand(limbs, limbs.limbs[hold.limb], skeleton, at, out, smoothstep01(weight), pose);
     }
 }
 
@@ -76,10 +79,97 @@ Real recordedBlinks(const PosedCharacter& who, int lid, Real now) {
 bool still(const PosedCharacter& who, Real now) {
     if (who.shownAt < 0 || who.jumped) return false;
     if (now == who.shownAt) return true;   // (while editing, or paused)
-    if (who.live && who.gazeRig != nullptr) return false;
+    if (who.live && (who.gazeRig != nullptr || !who.swings.empty())) return false;
     return std::all_of(who.plays.begin(), who.plays.end(), [&](const anim::Playing& p) {   // (holding its last pose)
         return p.weight(now) == p.weight(who.shownAt) && p.clip->loopTime(p.into(now)) == p.clip->loopTime(p.into(who.shownAt));
     });
+}
+
+// The body at `now`, all but its loose parts, going on from `settled`
+anim::Pose bodyAt(const PosedCharacter& who, Real now, Settled& settled) {
+    const anim::Skeleton& skeleton = *who.skeleton;
+    const std::vector<char> asleep = sleepingJoints(who);
+
+    // 1. What it plays, and the layers over it
+    anim::Pose pose = anim::playedPose(skeleton, who.plays, now, asleep);
+    if (who.live && who.limbs != nullptr) {
+        // 2. No elbow or knee the wrong way; then feet and hands where they have to be
+        anim::limitFolds(*who.limbs, skeleton, pose, asleep);
+        standAndHold(who, now, settled, pose);
+    }
+    if (who.live && who.gazeRig != nullptr) {
+        const anim::GazeRules& rules = anim::gazeRules();
+        anim::Gaze& gaze = settled.gaze;
+        // 3. Where it looks (and the way back from there, once it no longer does)
+        constexpr Real kBack = 1e-4;   // (radians, and as a share: nobody sees less)
+        const bool away = gaze.attention > kBack || std::abs(gaze.head.side) > kBack || std::abs(gaze.head.up) > kBack;
+        if (who.looksAt) {
+            const Vec3 target = stands(who).inverse().transformPoint(*who.looksAt);
+            anim::lookAt(rules, *who.gazeRig, skeleton, &target, now, gaze, pose, asleep);
+        } else if (away) {
+            anim::lookAt(rules, *who.gazeRig, skeleton, nullptr, now, gaze, pose, asleep);
+        } else {
+            gaze = {};
+        }
+        // 4. Its blinks: a shut eye is shut wherever it points
+        if (!who.gazeRig->lids.empty()) {
+            const Real own = recordedBlinks(who, who.gazeRig->lids.front().joint, now);
+            anim::shutLids(*who.gazeRig, skeleton, anim::blinkAt(rules, now, who.seed) * (1 - own), pose, asleep);
+        }
+    }
+    return pose;
+}
+
+// Whether physics moves that joint: its set is awake
+bool awake(const PosedCharacter& who, int joint) { return who.sets == nullptr || !sleeps(who, who.sets->of[static_cast<size_t>(joint)]); }
+
+// Its nets put where they are held: as they were modelled on the body, a skirt carried by the thighs
+void holdNets(const PosedCharacter& who, anim::Pose& pose) {
+    const anim::Skeleton& skeleton = *who.skeleton;
+    bool skirt = false;
+    for (const anim::SoftNet& net : who.parts->nets)
+        for (const anim::SoftNet::Strand& strand : net.strands)
+            for (const int j : strand.joints) {
+                if (!awake(who, j)) continue;
+                pose.locals[static_cast<size_t>(j)] = skeleton.joint(j).bindLocal;
+                skirt = skirt || (who.limbs != nullptr && std::find(who.limbs->skirt.begin(), who.limbs->skirt.end(), j) != who.limbs->skirt.end());
+            }
+    if (!skirt) return;
+    anim::carrySkirt(*who.limbs, skeleton, anim::Pose::bind(skeleton), pose);
+    for (const anim::SoftNet& net : who.parts->nets) anim::tighten(net, skeleton, pose);
+}
+
+// From where they are held, its nets (and what hangs from it, if `hanging`) moved as far as physics has: `share` of the way
+// from the step before the last to the last
+void drift(const PosedCharacter& who, Real share, bool hanging, anim::Pose& pose) {
+    const anim::Skeleton& skeleton = *who.skeleton;
+    const anim::LooseParts& parts = *who.parts;
+    const auto by = [&](const PosedCharacter::Swing& s) {
+        return PosedCharacter::Drift{s.before.slid + (s.after.slid - s.before.slid) * share, Quat::slerp(s.before.turned, s.after.turned, share)};
+    };
+    const std::vector<Mat4> bones = anim::worldJointMatrices(skeleton, pose);
+    std::vector<Quat> turns = anim::jointTurns(skeleton, pose);
+    std::vector<Vec3> places;
+    for (const Mat4& m : bones) places.push_back(m.transformPoint(Vec3(0, 0, 0)));
+    size_t n = 0;
+    for (const anim::SoftNet& net : parts.nets)
+        for (const anim::SoftNet::Strand& strand : net.strands)
+            for (const int joint : strand.joints) {   // (from the top: one that hangs from another finds that where it now is)
+                const PosedCharacter::Drift to = by(who.swings[n++]);
+                if (!awake(who, joint)) continue;
+                const size_t j = static_cast<size_t>(joint), over = static_cast<size_t>(skeleton.joint(joint).parent);
+                places[j] = places[j] + turns[j].rotate(to.slid);
+                turns[j] = (turns[j] * to.turned).normalized();
+                const Quat back = turns[over].inverse();
+                pose.locals[j].position = back.rotate(places[j] - places[over]);
+                pose.locals[j].orientation = (back * turns[j]).normalized();
+            }
+    for (size_t p = 0; hanging && p < parts.hanging.size(); ++p) {
+        const int joint = parts.hanging[p].joint;
+        if (!awake(who, joint)) continue;
+        Transform& its = pose.locals[static_cast<size_t>(joint)] = skeleton.joint(joint).bindLocal;
+        its.orientation = its.orientation * by(who.swings[n + p]).turned;
+    }
 }
 
 }  // namespace
@@ -126,37 +216,65 @@ bool setAsleep(PosedCharacter& who, const std::string& set, bool asleep) {
 
 const std::vector<Mat4>& poseAt(PosedCharacter& who, Real now) {
     const anim::Skeleton& skeleton = *who.skeleton;
-    const std::vector<char> asleep = sleepingJoints(who);
     anim::dropCovered(who.plays, now);
-
-    // 1. What it plays, and the layers over it
-    anim::Pose pose = anim::playedPose(skeleton, who.plays, now, asleep);
-    if (who.live && who.limbs != nullptr) {
-        // 2. No elbow or knee the wrong way; then feet and hands where they have to be
-        anim::limitFolds(*who.limbs, skeleton, pose, asleep);
-        standAndHold(who, now, pose);
-    }
-    if (who.live && who.gazeRig != nullptr) {
-        const anim::GazeRules& rules = anim::gazeRules();
-        // 3. Where it looks (and the way back from there, once it no longer does)
-        constexpr Real kBack = 1e-4;   // (radians, and as a share: nobody sees less)
-        const bool away = who.gaze.attention > kBack || std::abs(who.gaze.head.side) > kBack || std::abs(who.gaze.head.up) > kBack;
-        if (who.looksAt) {
-            const Vec3 target = stands(who).inverse().transformPoint(*who.looksAt);
-            anim::lookAt(rules, *who.gazeRig, skeleton, &target, now, who.gaze, pose, asleep);
-        } else if (away) {
-            anim::lookAt(rules, *who.gazeRig, skeleton, nullptr, now, who.gaze, pose, asleep);
-        } else {
-            who.gaze = {};
-        }
-        // 4. Its blinks, last: a shut eye is shut wherever it points
-        if (!who.gazeRig->lids.empty()) {
-            const Real own = recordedBlinks(who, who.gazeRig->lids.front().joint, now);
-            anim::shutLids(*who.gazeRig, skeleton, anim::blinkAt(rules, now, who.seed) * (1 - own), pose, asleep);
-        }
+    anim::Pose pose = bodyAt(who, now, who.shown);
+    // 5. What physics moves of it, last: where that hangs is where all the rest has ended up
+    if (who.live && who.loose && !who.swings.empty()) {
+        holdNets(who, pose);
+        drift(who, who.between, true, pose);
     }
     who.bones = anim::worldJointMatrices(skeleton, pose);
     return who.bones;
+}
+
+Holding holdingAt(PosedCharacter& who, Real now) {
+    Holding out;
+    if (who.parts == nullptr) return out;
+    const anim::Skeleton& skeleton = *who.skeleton;
+    const anim::LooseParts& parts = *who.parts;
+    const Mat4 toWorld = stands(who);
+    anim::Pose pose = bodyAt(who, now, who.stepped);
+    holdNets(who, pose);
+    std::vector<Mat4> bones = anim::worldJointMatrices(skeleton, pose);
+    std::vector<Quat> turns = anim::jointTurns(skeleton, pose);
+    const std::vector<Quat> made = anim::jointTurns(skeleton, anim::Pose::bind(skeleton));
+    for (const anim::SoftNet& net : parts.nets) {
+        Holding::Net held;
+        for (const Vec3& knot : anim::netKnots(net, bones)) held.knots.push_back(toWorld.transformPoint(knot));
+        for (const anim::SoftNet::Strand& strand : net.strands)
+            for (const int j : strand.joints) held.turns.push_back(who.at.orientation * turns[static_cast<size_t>(j)]);
+        const int fixed = skeleton.joint(net.strands.front().joints.front()).parent;
+        held.turned = fixed < 0 ? who.at.orientation : who.at.orientation * turns[static_cast<size_t>(fixed)] * made[static_cast<size_t>(fixed)].inverse();
+        out.nets.push_back(std::move(held));
+    }
+    const auto placeOf = [&](int joint) {
+        return Holding::Place{toWorld.transformPoint(anim::BodyPoint{joint, Vec3(0, 0, 0)}.in(bones)), who.at.orientation * turns[static_cast<size_t>(joint)]};
+    };
+    for (const anim::Solid& solid : parts.solids) out.solids.push_back(placeOf(solid.joint));
+
+    for (const anim::HangingBone& part : parts.hanging) pose.locals[static_cast<size_t>(part.joint)] = skeleton.joint(part.joint).bindLocal;
+    if (!who.swings.empty()) drift(who, 1, false, pose);
+    bones = anim::worldJointMatrices(skeleton, pose);
+    turns = anim::jointTurns(skeleton, pose);
+    for (const anim::HangingBone& part : parts.hanging) out.hinges.push_back(placeOf(part.joint));
+    return out;
+}
+
+std::vector<PosedCharacter::Drift> driftsOf(const PosedCharacter& who, size_t net, const Holding::Net& held, const std::vector<Vec3>& now) {
+    const anim::SoftNet& its = who.parts->nets[net];
+    const std::vector<Quat> turned = anim::netTurns(its, held.knots, now);
+    const Real size = who.size * who.at.scale.y;
+    std::vector<PosedCharacter::Drift> out;
+    size_t start = 0;
+    for (const anim::SoftNet::Strand& strand : its.strands) {
+        for (size_t k = 0; k < strand.joints.size(); ++k) {
+            const size_t knot = start + its.first() + k;
+            const Quat was = held.turns[out.size()], back = was.inverse();
+            out.push_back({back.rotate(now[knot] - held.knots[knot]) / size, back * turned[out.size()] * was});
+        }
+        start += its.knots(strand);
+    }
+    return out;
 }
 
 std::vector<float> poseRows(PosedCharacter& who, Real now) {

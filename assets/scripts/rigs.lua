@@ -229,6 +229,15 @@ rigs.limbs = {
   },
 }
 
+-- THE BODY AS SOLID PIECES (ADR-0826, src/engine/anim/loose.h): what hair and skirts lie on and are pushed by. The skin that
+-- goes with each of these joints is one piece, and moves with it. No head: hair is held to it, and lies on it as styled.
+rigs.solids = {
+  humanoid = {
+    "neck", "upper_chest", "shoulder.L", "shoulder.R", "upper_arm.L", "upper_arm.R", "forearm.L", "forearm.R",
+    "hand.L", "hand.R", "hips", "thigh.L", "thigh.R", "shin.L", "shin.R",
+  },
+}
+
 -- Put a kind's joints on a model. `places` gives each joint the recipe has: { pos = {x,y,z} [, turn = {x,y,z}]
 -- [, min =, max =] }, in its parent joint's space (a joint whose parent is another joint may be left out of
 -- `places` and sits at its parent). Returns the joints by name, each a node of the model.

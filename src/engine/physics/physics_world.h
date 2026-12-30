@@ -248,6 +248,66 @@ public:
     // The fastest any of its parts moves (m/s): how settled it is.
     Real ragdollSpeed(RagdollId id) const;
 
+    // --- A hanging part (ADR-0826) ------------------------------------------
+    // Something small that swings from a thing that moves: a zip's pull, an earring. It is a weight on a joint, and what it
+    // hangs from is driven where its owner says. It meets nothing in the world -- no ray, foot or bullet finds it -- and what
+    // lies behind it is kept out by how far the joint lets it go. Directions are in the carrier's own space, of length 1.
+    using HangingId = uint32_t;
+    static constexpr HangingId INVALID_HANGING = 0xFFFFFFFFu;
+    struct HangingPart {
+        Vec3 along{0, -1, 0};       // from the hinge to its tip, as it was made
+        Vec3 away{0, 0, 1};         // out from what lies behind it, at right angles to `along`
+        Real length = 0.03;         // to its tip (m): it swings as a rod of that length does
+        Real behind = 0, lift = 0, side = 0;   // how far it goes from `along`: towards what is behind it, out, and to a side (radians)
+        Real damping = 0;           // 0: it swings for ever .. 1: it only just does not swing past
+    };
+    HangingId addHanging(const HangingPart& part, const Vec3& hinge, const Quat& carrier);
+    void removeHanging(HangingId id);
+    // Where its carrier is to be at the end of the next step of `dt`
+    void moveHanging(HangingId id, const Vec3& hinge, const Quat& carrier, Real dt);
+    // Put there at a stroke, hanging still
+    void placeHanging(HangingId id, const Vec3& hinge, const Quat& carrier);
+    // Its turn now: the carrier's when it hangs as it was made. False for a removed one.
+    bool hangingTurn(HangingId id, Quat& orientation) const;
+
+    // --- A soft part (ADR-0826) ----------------------------------------------
+    // A net of points tied to one another: a lock of hair, a skirt. Each point has a place where it is HELD, which its owner
+    // moves: a point is either always there, or springs back towards it. The points meet only limbs (addLimb).
+    using SoftId = uint32_t;
+    static constexpr SoftId INVALID_SOFT = 0xFFFFFFFFu;
+    struct SoftPart {
+        struct Point {
+            Real spring = 0;            // how many times a second it would swing about its place, alone. 0: it is always there
+            Real strays = 0;            // the furthest it gets from there (m); 0: as far as its ties let it
+            Real sinks = -1;            // ...and to the back of the faces round it (m, less than it strays); below 0: no less far
+        };
+        struct Face {
+            int a = 0, b = 0, c = 0;    // counterclockwise seen from its front
+        };
+        struct Tie {
+            int a = 0, b = 0;           // two points that keep the distance they have when they are made...
+            Real give = 0;              // ...0: exactly .. as a spring that gives this much (m/N, a point weighing 1 kg)
+        };
+        std::vector<Point> points;
+        std::vector<Tie> ties;
+        std::vector<Face> faces;        // only for `sinks`
+        Real damping = 0;               // how much of their movement past what holds them is lost (per second)
+        Real thick = 0;                 // how far they keep from the middle of what they are to what they meet (m)
+        bool shaped = false;            // the shape it is made in carries its own weight: it only sags once it is turned
+        std::vector<PhysicsBodyId> meets;   // the limbs it meets; empty: any
+    };
+    SoftId addSoft(const SoftPart& part, const std::vector<Vec3>& at);
+    void removeSoft(SoftId id);
+    // Where its points are held at the end of the next step of `dt`, and how it is turned there from how it was made
+    void moveSoft(SoftId id, const std::vector<Vec3>& held, const Quat& turned, Real dt);
+    // Put there at a stroke, still
+    void placeSoft(SoftId id, const std::vector<Vec3>& held);
+    // Where its points are now. False for a removed one.
+    bool softPoints(SoftId id, std::vector<Vec3>& at) const;
+    // A solid piece of somebody, the closed shape stretched round `points` (its own space), driven by moveKinematic: only soft
+    // parts meet it
+    PhysicsBodyId addLimb(const std::vector<Vec3>& points, const Vec3& position, const Quat& orientation);
+
     // --- Wheeled vehicle (Jolt VehicleConstraint, ADR-0059) ------------------
     // A physics-driven car: a dynamic box chassis with raycast wheels, suspension,
     // steering, engine + brakes — Jolt's WheeledVehicleController, tuned arcade-

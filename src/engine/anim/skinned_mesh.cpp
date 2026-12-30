@@ -6,6 +6,13 @@
 namespace engine {
 namespace anim {
 
+int heaviest(const VertexWeights& w) {
+    int best = 0;
+    for (int k = 1; k < 4; ++k)
+        if (w.weights[k] > w.weights[best]) best = k;
+    return w.joints[best];
+}
+
 RenderMesh skinMesh(const SkinnedMesh& mesh,
                     const std::vector<Mat4>& skinningMatrices) {
     RenderMesh out = mesh.bind;

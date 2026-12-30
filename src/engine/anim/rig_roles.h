@@ -50,6 +50,8 @@ struct RigTable {
     };
     std::vector<LimbRule> limbs;
     StanceRules stance;
+    // `rigs.solids`: the joints whose skin is a solid piece of the body, for what lies on it (loose.h)
+    std::vector<std::string> solids;
 
     bool valid() const { return !roles.empty(); }
     int roleIndex(const std::string& role) const;

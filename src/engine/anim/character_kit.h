@@ -2,6 +2,7 @@
 #define RAYTRACER_ENGINE_ANIM_CHARACTER_KIT_H
 
 #include "landing.h"
+#include "loose.h"
 #include "rig_roles.h"
 #include "skin_import.h"
 
@@ -62,6 +63,10 @@ struct CharacterKit {
     std::map<std::string, std::vector<std::string>> ownSets;
     // ...and which of those go with the thighs where no clip moves them (`with_thighs = true`: a skirt; carrySkirt)
     std::vector<std::string> withThighs;
+    // ...and which are parts that swing (`hangs = { ... }`: a zip's pull; loose.h)
+    std::map<std::string, HangRule> hangs;
+    // ...and which are nets that physics moves (`soft = { ... }`: hair, a skirt; loose.h)
+    std::map<std::string, SoftRule> soft;
     std::map<std::string, Body> bodies;            // "adult" -> its rig, meshes, clips
     std::map<std::string, ClipSource> clips;       // by the engine's name for them
     // LOOPS ON THE SPOT by what the person is doing ("wait": stood still a while, alone): each the same length,
@@ -89,6 +94,8 @@ CharacterKit loadCharacterKitFrom(const std::string& dir);
 
 // One of its bodies' arms, legs and skirt, and the places on its skin (ADR-0825)
 BodyShape kitShape(const CharacterKit& kit, const std::string& body);
+// ...and what physics moves of it (ADR-0826)
+LooseParts kitLoose(const CharacterKit& kit, const std::string& body);
 
 // ANOTHER KIT'S MOVEMENT, FITTED TO ONE OF THIS KIT'S BODIES (ADR-0824): "catherine/gabriela" is the clip `gabriela` of the
 // kit `catherine`. From that kit's body of the same type, or its first. What it says nothing of (fingers, a skirt) stays

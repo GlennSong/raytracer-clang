@@ -80,9 +80,11 @@ bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, cons
             const int hand = body->second.roles.joint(anim::humanoidRig(), hold.first);
             size_t arm = 0;
             while (arm < who.limbs->limbs.size() && (who.limbs->limbs[arm].leg || who.limbs->limbs[arm].end != hand)) ++arm;
-            if (arm < who.limbs->limbs.size()) who.holds.push_back({arm, hold.second.at, hold.second.out, 0});
+            if (arm < who.limbs->limbs.size()) who.holds.push_back({arm, hold.second.at, hold.second.out});
             else LOG_WARN << "[characters] '" << spec.kit << "' has no '" << hold.first << "' to hold anything with";
         }
+        who.parts = std::make_shared<const anim::LooseParts>(anim::kitLoose(kit, spec.body));
+        who.loose = !spec.recorded;
         who.at = at;
         who.size = size;
         who.hips = body->second.roles.joint(anim::humanoidRig(), "hips");

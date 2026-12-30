@@ -26,13 +26,6 @@ void turnTo(const Skeleton& skeleton, int joint, const Quat& to, Pose& pose) {
     turnJoint(skeleton, joint, to * jointTurns(skeleton, pose)[static_cast<size_t>(joint)].inverse(), pose);
 }
 
-int heaviest(const VertexWeights& w) {
-    int best = 0;
-    for (int k = 1; k < 4; ++k)
-        if (w.weights[k] > w.weights[best]) best = k;
-    return w.joints[best];
-}
-
 }  // namespace
 
 LimbRig limbRig(const RigTable& table, const RoleMap& roles, const Skeleton& skeleton, const std::vector<SkinnedMesh>& meshes) {

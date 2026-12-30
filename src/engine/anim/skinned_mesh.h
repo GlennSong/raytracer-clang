@@ -15,6 +15,8 @@ namespace anim {
 // A vertex's skinning influences (renderer.h: the renderer poses by them too). The importer remaps their joints from
 // glTF's skin-local numbering to anim::Skeleton's.
 using engine::VertexWeights;
+// The joint a vertex goes with most
+int heaviest(const VertexWeights& w);
 
 // A mesh that deforms with a Skeleton (character-posing-plan P2): bind-pose
 // geometry plus per-vertex influences, parallel arrays. `bind` is ordinary

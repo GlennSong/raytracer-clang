@@ -1,6 +1,7 @@
 #include "physics_world.h"
 
 #include "jolt_job_adapter.h"
+#include "../../log.h"
 #include "../../job_system.h"
 #include "../clock.h"   // kDefaultFixedStep
 #include "../../sim_phase.h"   // a character moved inside a decide (ADR-0562)
@@ -14,6 +15,7 @@
 #include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/EmptyShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
@@ -29,6 +31,10 @@
 #include <Jolt/Physics/Body/AllowedDOFs.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Ragdoll/Ragdoll.h>
+#include <Jolt/Physics/SoftBody/SoftBodyContactListener.h>
+#include <Jolt/Physics/SoftBody/SoftBodyCreationSettings.h>
+#include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>
+#include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Skeleton/Skeleton.h>
@@ -60,16 +66,22 @@ namespace {
 
 // Two object layers (and a 1:1 broadphase mapping) is the standard minimal
 // setup: static vs moving, so the broadphase never rebuilds the static tree.
+// The others are a character's loose parts, apart from the rest of the world: what
+// hangs meets NOTHING; what is SOFT meets a LIMB, and a limb nothing else.
 namespace Layers {
 static constexpr JPH::ObjectLayer NON_MOVING = 0;
 static constexpr JPH::ObjectLayer MOVING = 1;
-static constexpr JPH::ObjectLayer NUM_LAYERS = 2;
+static constexpr JPH::ObjectLayer NOTHING = 2;
+static constexpr JPH::ObjectLayer SOFT = 3;
+static constexpr JPH::ObjectLayer LIMB = 4;
+static constexpr JPH::ObjectLayer NUM_LAYERS = 5;
 }
 
 namespace BroadPhaseLayers {
 static constexpr JPH::BroadPhaseLayer NON_MOVING(0);
 static constexpr JPH::BroadPhaseLayer MOVING(1);
-static constexpr JPH::uint NUM_LAYERS(2);
+static constexpr JPH::BroadPhaseLayer APART(2);
+static constexpr JPH::uint NUM_LAYERS(3);
 }
 
 class ObjectLayerPairFilterImpl final : public JPH::ObjectLayerPairFilter {
@@ -77,7 +89,9 @@ public:
     bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
         switch (a) {
             case Layers::NON_MOVING: return b == Layers::MOVING;
-            case Layers::MOVING: return true;
+            case Layers::MOVING: return b == Layers::NON_MOVING || b == Layers::MOVING;
+            case Layers::SOFT: return b == Layers::LIMB;
+            case Layers::LIMB: return b == Layers::SOFT;
             default: return false;
         }
     }
@@ -88,6 +102,7 @@ public:
     BPLayerInterfaceImpl() {
         mapping[Layers::NON_MOVING] = BroadPhaseLayers::NON_MOVING;
         mapping[Layers::MOVING] = BroadPhaseLayers::MOVING;
+        for (const JPH::ObjectLayer apart : {Layers::NOTHING, Layers::SOFT, Layers::LIMB}) mapping[apart] = BroadPhaseLayers::APART;
     }
     JPH::uint GetNumBroadPhaseLayers() const override {
         return BroadPhaseLayers::NUM_LAYERS;
@@ -110,7 +125,9 @@ public:
     bool ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer bp) const override {
         switch (layer) {
             case Layers::NON_MOVING: return bp == BroadPhaseLayers::MOVING;
-            case Layers::MOVING: return true;
+            case Layers::MOVING: return bp != BroadPhaseLayers::APART;
+            case Layers::SOFT:
+            case Layers::LIMB: return bp == BroadPhaseLayers::APART;
             default: return false;
         }
     }
@@ -357,6 +374,31 @@ struct PhysicsWorld::Impl {
     };
     std::vector<Character> characters;
     std::vector<JPH::Ref<JPH::Ragdoll>> ragdolls;   // slots kept; a removed one is null
+    struct Hanging {
+        HangingPart part;
+        JPH::BodyID holder, weight;
+        JPH::Ref<JPH::Constraint> joint, flat;   // what it hangs by, and what it is stopped by behind it
+    };
+    std::vector<Hanging> hanging;                   // slots kept; a removed one has no joint
+    struct Soft {
+        SoftPart part;
+        JPH::BodyID body;                           // its points, then for each that springs the place it springs to
+        std::vector<Vec3> held;                     // where its points were last held
+        std::vector<int> places;                    // the points that spring, in the order of their places
+    };
+    std::vector<Soft> soft;                         // slots kept; a removed one has no body
+    // Which limbs a soft part meets: its body carries its slot
+    struct SoftContacts final : JPH::SoftBodyContactListener {
+        const std::vector<Soft>& soft;
+        explicit SoftContacts(const std::vector<Soft>& all) : soft(all) {}
+        JPH::SoftBodyValidateResult OnSoftBodyContactValidate(const JPH::Body& of, const JPH::Body& limb, JPH::SoftBodyContactSettings&) override {
+            const std::vector<PhysicsBodyId>& meets = soft[static_cast<size_t>(of.GetUserData())].part.meets;
+            const bool does = meets.empty() || std::find(meets.begin(), meets.end(), limb.GetID().GetIndexAndSequenceNumber()) != meets.end();
+            return does ? JPH::SoftBodyValidateResult::AcceptContact : JPH::SoftBodyValidateResult::RejectContact;
+        }
+    } softContacts{soft};
+    // Tells the body where all its points are held (`stroke`: they are put there)
+    void hold(Soft& soft, const std::vector<Vec3>& held, bool stroke);
 
     // Wheeled vehicles (ADR-0059). Each owns a VehicleConstraint (also a step
     // listener) over a dynamic chassis body. Slots are never compacted so
@@ -426,6 +468,7 @@ bool PhysicsWorld::initialize(engine::JobSystem* jobSystem) {
                              impl->broadPhaseLayers, impl->objectVsBroadPhase,
                              impl->objectVsObject);
     impl->physicsSystem.SetContactListener(&impl->contacts);
+    impl->physicsSystem.SetSoftBodyContactListener(&impl->softContacts);
     return true;
 }
 
@@ -444,6 +487,7 @@ void PhysicsWorld::shutdown() {
     for (JPH::Ref<JPH::Ragdoll>& r : impl->ragdolls)   // out of the system before their bodies are destroyed
         if (r) r->RemoveFromPhysicsSystem();
     impl->ragdolls.clear();
+    for (HangingId id = 0; id < impl->hanging.size(); ++id) removeHanging(id);
     impl.reset();
     globalRelease();
 }
@@ -878,7 +922,8 @@ bool PhysicsWorld::castRay(const Vec3& origin, const Vec3& dirAndLength,
                                 static_cast<float>(dirAndLength.y),
                                 static_cast<float>(dirAndLength.z))};
     JPH::RayCastResult hit;
-    if (!impl->physicsSystem.GetNarrowPhaseQuery().CastRay(ray, hit))
+    if (!impl->physicsSystem.GetNarrowPhaseQuery().CastRay(ray, hit, impl->physicsSystem.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
+                                                           impl->physicsSystem.GetDefaultLayerFilter(Layers::MOVING)))
         return false;
     JPH::RVec3 p = ray.GetPointOnRay(hit.mFraction);
     hitPoint = Vec3(p.GetX(), p.GetY(), p.GetZ());
@@ -894,7 +939,8 @@ bool PhysicsWorld::castRayHit(const Vec3& origin, const Vec3& dirAndLength, RayH
     // a filter, not a re-cast from the far side: a convex body is solid to a ray that starts inside it
     // (an invalid id matches no body)
     const JPH::IgnoreSingleBodyFilter skip{JPH::BodyID(ignore)};
-    if (!impl->physicsSystem.GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, skip)) return false;
+    if (!impl->physicsSystem.GetNarrowPhaseQuery().CastRay(ray, hit, impl->physicsSystem.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
+                                                           impl->physicsSystem.GetDefaultLayerFilter(Layers::MOVING), skip)) return false;
     const JPH::RVec3 p = ray.GetPointOnRay(hit.mFraction);
     out.point = Vec3(p.GetX(), p.GetY(), p.GetZ());
     out.body = hit.mBodyID.GetIndexAndSequenceNumber();
@@ -1134,6 +1180,264 @@ Real PhysicsWorld::ragdollSpeed(RagdollId id) const {
     for (std::size_t i = 0; i < r.GetBodyCount(); ++i)
         fastest = std::max(fastest, impl->bodies().GetLinearVelocity(r.GetBodyID(static_cast<int>(i))).Length());
     return fastest;
+}
+
+// --- A hanging part (ADR-0826) ----------------------------------------------
+
+PhysicsWorld::HangingId PhysicsWorld::addHanging(const HangingPart& part, const Vec3& hinge, const Quat& carrier) {
+    if (!impl || part.length <= 0) return INVALID_HANGING;
+    // Both bodies have their own space at the hinge, turned as the carrier. A rod swings as a weight on a thread two thirds as
+    // long. The weight sits a little way down, and the rest of the thread is made up by how hard it is to turn: then the
+    // damping, which works on turning alone, holds back the swing and not the ride along with the carrier.
+    constexpr float kRod = 2.0f / 3.0f, kDown = 0.25f, kMass = 1.0f;   // (the carrier is driven, so what it weighs changes nothing)
+    const float length = kRod * static_cast<float>(part.length), down = kDown * length;
+    const float swings = std::sqrt(impl->physicsSystem.GetGravity().Length() / length);   // (radians a second)
+    const JPH::Vec3 along = toJolt(part.along).Normalized(), away = toJolt(part.away).Normalized();
+
+    JPH::BodyCreationSettings holder(new JPH::EmptyShape(), toJoltR(hinge), toJolt(carrier).Normalized(), JPH::EMotionType::Kinematic, Layers::NOTHING);
+    JPH::BodyCreationSettings weight(new JPH::EmptyShape(along * down), toJoltR(hinge), toJolt(carrier).Normalized(), JPH::EMotionType::Dynamic, Layers::NOTHING);
+    weight.mOverrideMassProperties = JPH::EOverrideMassProperties::MassAndInertiaProvided;
+    weight.mMassPropertiesOverride.mMass = kMass;
+    weight.mMassPropertiesOverride.mInertia = JPH::Mat44::sScale(kMass * down * (length - down));
+    weight.mLinearDamping = 0;
+    weight.mAngularDamping = 2 * swings * static_cast<float>(part.damping) / (1 - kDown);
+    weight.mAllowSleeping = holder.mAllowSleeping = false;   // (it would sleep through a slow turn of what carries it)
+    Impl::Hanging made;
+    made.part = part;
+    made.holder = impl->bodies().CreateAndAddBody(holder, JPH::EActivation::Activate);
+    made.weight = impl->bodies().CreateAndAddBody(weight, JPH::EActivation::Activate);
+    if (made.holder.IsInvalid() || made.weight.IsInvalid()) {
+        for (const JPH::BodyID& id : {made.holder, made.weight})
+            if (!id.IsInvalid()) {
+                impl->bodies().RemoveBody(id);
+                impl->bodies().DestroyBody(id);
+            }
+        return INVALID_HANGING;
+    }
+
+    // The joint's limits are the same both ways, so its middle is halfway out
+    const float middle = 0.5f * static_cast<float>(part.lift - part.behind);
+    JPH::SwingTwistConstraintSettings joint;
+    joint.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
+    joint.mPosition1 = JPH::RVec3::sZero();
+    joint.mPosition2 = JPH::RVec3(along * -down);
+    joint.mTwistAxis1 = along * std::cos(middle) + away * std::sin(middle);
+    joint.mTwistAxis2 = along;
+    joint.mPlaneAxis1 = joint.mPlaneAxis2 = away.Cross(along).Normalized();
+    joint.mSwingType = JPH::ESwingType::Pyramid;
+    joint.mNormalHalfConeAngle = 0.5f * static_cast<float>(part.lift + part.behind);   // about the plane's axis: in and out
+    joint.mPlaneHalfConeAngle = static_cast<float>(part.side);
+    joint.mTwistMinAngle = joint.mTwistMaxAngle = 0;
+    made.joint = impl->bodies().CreateConstraint(&joint, made.holder, made.weight);
+    impl->physicsSystem.AddConstraint(made.joint);
+
+    // What lies behind it is flat, which the joint's limits are not once it swings to a side: its tip is kept out of a ball
+    // so big that its side is as good as flat
+    const float back = 50 * length;
+    JPH::DistanceConstraintSettings flat;
+    flat.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
+    flat.mPoint1 = JPH::RVec3(along * (0.5f * length) - away * back);
+    flat.mPoint2 = JPH::RVec3(along * (length - down));
+    flat.mMinDistance = back - length * std::sin(static_cast<float>(part.behind));
+    flat.mMaxDistance = 2 * back;
+    made.flat = impl->bodies().CreateConstraint(&flat, made.holder, made.weight);
+    impl->physicsSystem.AddConstraint(made.flat);
+    impl->hanging.push_back(made);
+    const HangingId id = static_cast<HangingId>(impl->hanging.size() - 1);
+    placeHanging(id, hinge, carrier);
+    return id;
+}
+
+void PhysicsWorld::removeHanging(HangingId id) {
+    if (!impl || id >= impl->hanging.size() || !impl->hanging[id].joint) return;
+    Impl::Hanging& h = impl->hanging[id];
+    impl->physicsSystem.RemoveConstraint(h.joint);
+    impl->physicsSystem.RemoveConstraint(h.flat);
+    h.joint = h.flat = nullptr;
+    for (const JPH::BodyID& body : {h.holder, h.weight}) {
+        impl->bodies().RemoveBody(body);
+        impl->bodies().DestroyBody(body);
+    }
+}
+
+void PhysicsWorld::moveHanging(HangingId id, const Vec3& hinge, const Quat& carrier, Real dt) {
+    if (!impl || id >= impl->hanging.size() || !impl->hanging[id].joint || dt <= 0) return;
+    impl->bodies().MoveKinematic(impl->hanging[id].holder, toJoltR(hinge), toJolt(carrier).Normalized(), static_cast<float>(dt));
+}
+
+void PhysicsWorld::placeHanging(HangingId id, const Vec3& hinge, const Quat& carrier) {
+    if (!impl || id >= impl->hanging.size() || !impl->hanging[id].joint) return;
+    const Impl::Hanging& h = impl->hanging[id];
+    // straight down, or down along what is behind it
+    const Vec3 made = carrier.rotate(h.part.along), out = carrier.rotate(h.part.away);
+    Vec3 way(0, -1, 0);
+    if (dot(way, out) < 0) way = way - out * dot(way, out);
+    if (way.length() < 0.05) way = made;   // (what is behind it lies flat beneath: it stays as it was made)
+    const JPH::Quat turned = toJolt(Quat::between(made, way) * carrier).Normalized();
+    for (const JPH::BodyID& body : {h.holder, h.weight}) {
+        impl->bodies().SetPositionAndRotation(body, toJoltR(hinge), body == h.holder ? toJolt(carrier).Normalized() : turned, JPH::EActivation::Activate);
+        impl->bodies().SetLinearAndAngularVelocity(body, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+    }
+}
+
+bool PhysicsWorld::hangingTurn(HangingId id, Quat& orientation) const {
+    if (!impl || id >= impl->hanging.size() || !impl->hanging[id].joint) return false;
+    const Impl::Hanging& h = impl->hanging[id];
+    orientation = fromJolt(impl->bodies().GetRotation(h.weight));
+    // A stop pushes back from the step after the one it was met in. What is told is where it was met.
+    const Vec3 way = orientation.rotate(h.part.along), out = fromJolt(impl->bodies().GetRotation(h.holder)).rotate(h.part.away);
+    const Real deepest = std::sin(h.part.behind);
+    const Vec3 flat = way - out * dot(way, out);
+    if (dot(way, out) < -deepest && flat.length() > 1e-3)
+        orientation = Quat::between(way, normalize(flat) * std::cos(h.part.behind) - out * deepest) * orientation;
+    return true;
+}
+
+// --- A soft part (ADR-0826) -------------------------------------------------
+
+PhysicsWorld::SoftId PhysicsWorld::addSoft(const SoftPart& part, const std::vector<Vec3>& at) {
+    if (!impl || part.points.empty() || part.points.size() != at.size()) return INVALID_SOFT;
+    Impl::Soft made;
+    made.part = part;
+    made.held = at;
+    Vec3 middle;
+    for (const Vec3& p : at) middle = middle + p / static_cast<Real>(at.size());
+
+    JPH::Ref<JPH::SoftBodySharedSettings> net = new JPH::SoftBodySharedSettings;
+    // One point: its place, which it is told of each step (as the skin of a bone of its own), and how far it may be from there
+    const auto point = [&](const Vec3& p, float inverseMass, float strays, float sinks) {
+        const JPH::uint32 i = static_cast<JPH::uint32>(net->mVertices.size());
+        const JPH::Vec3 local = toJolt(p - middle);
+        JPH::Float3 stored;
+        local.StoreFloat3(&stored);
+        net->mVertices.push_back(JPH::SoftBodySharedSettings::Vertex(stored, JPH::Float3(0, 0, 0), inverseMass));
+        net->mInvBindMatrices.push_back(JPH::SoftBodySharedSettings::InvBind(i, JPH::Mat44::sTranslation(-local)));
+        constexpr float kFlat = 10;   // (m: the ball behind it that it stays out of, as good as a plane to a point this near)
+        JPH::SoftBodySharedSettings::Skinned held(i, strays, sinks, kFlat);
+        held.mWeights[0] = JPH::SoftBodySharedSettings::SkinWeight(i, 1);
+        net->mSkinnedConstraints.push_back(held);
+        return i;
+    };
+    const auto tie = [&](JPH::uint32 a, JPH::uint32 b, Real length, Real give) {
+        JPH::SoftBodySharedSettings::Edge edge(a, b, static_cast<float>(give));
+        edge.mRestLength = static_cast<float>(length);
+        net->mEdgeConstraints.push_back(edge);
+    };
+    for (size_t i = 0; i < at.size(); ++i) {
+        const SoftPart::Point& p = part.points[i];
+        point(at[i], p.spring > 0 ? 1 : 0, p.spring <= 0 ? 0 : p.strays > 0 ? static_cast<float>(p.strays) : FLT_MAX,
+              p.sinks >= 0 ? static_cast<float>(p.sinks) : FLT_MAX);
+    }
+    for (const SoftPart::Face& f : part.faces)
+        net->AddFace(JPH::SoftBodySharedSettings::Face(static_cast<JPH::uint32>(f.a), static_cast<JPH::uint32>(f.b), static_cast<JPH::uint32>(f.c)));
+    for (size_t i = 0; i < at.size(); ++i) {
+        const Real pull = TAU * part.points[i].spring;   // (the spring of a kilogram that swings so often is its square)
+        if (pull <= 0) continue;
+        made.places.push_back(static_cast<int>(i));
+        tie(static_cast<JPH::uint32>(i), point(at[i], 0, 0, FLT_MAX), 0, 1 / (pull * pull));
+    }
+    net->CalculateSkinnedConstraintNormals();
+    for (const SoftPart::Tie& t : part.ties)
+        tie(static_cast<JPH::uint32>(t.a), static_cast<JPH::uint32>(t.b), (at[static_cast<size_t>(t.a)] - at[static_cast<size_t>(t.b)]).length(), t.give);
+    net->Optimize();
+
+    JPH::SoftBodyCreationSettings body(net, toJoltR(middle), JPH::Quat::sIdentity(), Layers::SOFT);
+    body.mNumIterations = 8;
+    body.mLinearDamping = 0;   // (its own damping is against what holds it, moveSoft)
+    body.mVertexRadius = static_cast<float>(part.thick);
+    body.mAllowSleeping = false;
+    body.mUserData = impl->soft.size();   // (its slot: SoftContacts)
+    made.body = impl->bodies().CreateAndAddSoftBody(body, JPH::EActivation::Activate);
+    if (made.body.IsInvalid()) return INVALID_SOFT;
+    impl->hold(made, at, true);
+    impl->soft.push_back(made);
+    return static_cast<SoftId>(impl->soft.size() - 1);
+}
+
+void PhysicsWorld::removeSoft(SoftId id) {
+    if (!impl || id >= impl->soft.size() || impl->soft[id].body.IsInvalid()) return;
+    impl->bodies().RemoveBody(impl->soft[id].body);
+    impl->bodies().DestroyBody(impl->soft[id].body);
+    impl->soft[id].body = JPH::BodyID();
+}
+
+void PhysicsWorld::Impl::hold(Soft& s, const std::vector<Vec3>& held, bool stroke) {
+    s.held = held;
+    JPH::BodyLockWrite lock(physicsSystem.GetBodyLockInterface(), s.body);
+    if (!lock.Succeeded()) return;
+    JPH::Body& body = lock.GetBody();
+    const JPH::RMat44 stands = body.GetCenterOfMassTransform();
+    std::vector<JPH::Mat44> places;
+    places.reserve(held.size() + s.places.size());
+    const auto place = [&](const Vec3& p) { places.push_back(JPH::Mat44::sTranslation(JPH::Vec3(toJoltR(p) - stands.GetTranslation()))); };
+    for (const Vec3& p : held) place(p);
+    for (const int p : s.places) place(held[static_cast<size_t>(p)]);
+    static_cast<JPH::SoftBodyMotionProperties*>(body.GetMotionProperties())
+        ->SkinVertices(stands, places.data(), static_cast<JPH::uint>(places.size()), stroke, tempAllocator);
+}
+
+void PhysicsWorld::moveSoft(SoftId id, const std::vector<Vec3>& held, const Quat& turned, Real dt) {
+    if (!impl || id >= impl->soft.size() || impl->soft[id].body.IsInvalid() || dt <= 0) return;
+    Impl::Soft& s = impl->soft[id];
+    if (held.size() != s.held.size()) return;
+    {
+        // What it does past what holds it dies away; and the weight that its shape carries as it was made is taken off it
+        JPH::BodyLockWrite lock(impl->physicsSystem.GetBodyLockInterface(), s.body);
+        if (!lock.Succeeded()) return;
+        JPH::SoftBodyMotionProperties& motion = static_cast<JPH::SoftBodyMotionProperties&>(*lock.GetBody().GetMotionProperties());
+        const JPH::RMat44 stands = lock.GetBody().GetCenterOfMassTransform();
+        const float lost = static_cast<float>(1 - std::exp(-s.part.damping * dt));
+        const JPH::Vec3 weight = impl->physicsSystem.GetGravity();
+        const JPH::Vec3 carried = s.part.shaped ? toJolt(turned).Normalized() * weight * static_cast<float>(-dt) : JPH::Vec3::sZero();
+        for (const int p : s.places) {
+            const size_t i = static_cast<size_t>(p);
+            JPH::SoftBodyVertex& v = motion.GetVertex(static_cast<JPH::uint>(p));
+            const JPH::Vec3 goes = toJolt((held[i] - s.held[i]) / dt);
+            // Further than it strays, a limb holds it there, and it is on the wrong side of that: it starts again from its place
+            const Real strays = s.part.points[i].strays;
+            const JPH::Vec3 place(stands.Inversed() * toJoltR(s.held[i]));
+            if (strays > 0 && (v.mPosition - place).Length() > static_cast<float>(strays + s.part.thick)) {
+                v.mPosition = place;
+                v.mVelocity = goes;
+            }
+            v.mVelocity += (goes - v.mVelocity) * lost + carried;
+        }
+    }
+    impl->hold(s, held, false);
+}
+
+void PhysicsWorld::placeSoft(SoftId id, const std::vector<Vec3>& held) {
+    if (!impl || id >= impl->soft.size() || impl->soft[id].body.IsInvalid() || held.size() != impl->soft[id].held.size()) return;
+    impl->hold(impl->soft[id], held, true);
+}
+
+bool PhysicsWorld::softPoints(SoftId id, std::vector<Vec3>& at) const {
+    if (!impl || id >= impl->soft.size() || impl->soft[id].body.IsInvalid()) return false;
+    const Impl::Soft& s = impl->soft[id];
+    JPH::BodyLockRead lock(impl->physicsSystem.GetBodyLockInterface(), s.body);
+    if (!lock.Succeeded()) return false;
+    const JPH::Body& body = lock.GetBody();
+    const JPH::SoftBodyMotionProperties& motion = static_cast<const JPH::SoftBodyMotionProperties&>(*body.GetMotionProperties());
+    at.resize(s.held.size());
+    for (size_t i = 0; i < at.size(); ++i) at[i] = fromJolt(body.GetCenterOfMassTransform() * motion.GetVertex(static_cast<JPH::uint>(i)).mPosition);
+    return true;
+}
+
+PhysicsBodyId PhysicsWorld::addLimb(const std::vector<Vec3>& points, const Vec3& position, const Quat& orientation) {
+    if (!impl) return INVALID_PHYSICS_BODY;
+    JPH::Array<JPH::Vec3> corners;
+    for (const Vec3& p : points) corners.push_back(toJolt(p));
+    JPH::ConvexHullShapeSettings hull(corners, 0);   // (its corners not rounded off: a net's own thickness is what keeps it away)
+    hull.mHullTolerance = 0.003f;                    // (m: skin has far more points than its shape needs)
+    const JPH::ShapeSettings::ShapeResult shape = hull.Create();
+    if (shape.HasError()) {
+        LOG_WARN << "[physics] a limb of " << points.size() << " points makes no solid: " << shape.GetError().c_str();
+        return INVALID_PHYSICS_BODY;
+    }
+    JPH::BodyCreationSettings limb(shape.Get(), toJoltR(position), toJolt(orientation).Normalized(), JPH::EMotionType::Kinematic, Layers::LIMB);
+    limb.mAllowSleeping = false;
+    const JPH::BodyID id = impl->bodies().CreateAndAddBody(limb, JPH::EActivation::Activate);
+    return id.IsInvalid() ? INVALID_PHYSICS_BODY : id.GetIndexAndSequenceNumber();
 }
 
 // --- Wheeled vehicle (ADR-0059) --------------------------------------------

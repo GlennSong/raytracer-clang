@@ -7,6 +7,7 @@
 
 #include "anim/gaze.h"
 #include "anim/limbs.h"
+#include "anim/loose.h"
 #include "anim/playing.h"
 #include "anim/rig_roles.h"
 #include "anim/skeleton.h"
@@ -35,6 +36,15 @@ struct Movement {
 // The first ground a ray meets on its way from `from`, `way` long. False: none.
 using GroundBelow = std::function<bool(const Vec3& from, const Vec3& way, Vec3& at, Vec3& out)>;
 
+// What of a pose goes on from the moment before: where its feet, hands, head and eyes have got to. Kept twice, because a
+// character is worked out at two moments: the one that is drawn, and the end of the physics' next step, which is later.
+struct Settled {
+    anim::Stance stance;
+    std::vector<Real> holding;        // per PosedCharacter::holds: 0, the hand goes as the clip has it .. 1: it holds on
+    Real heldAt = -1;                 // the moment its hands were last moved on
+    anim::Gaze gaze;
+};
+
 struct PosedCharacter {
     std::string name;                // its kit, for a list of who is there
     std::shared_ptr<const anim::Skeleton> skeleton;
@@ -62,14 +72,26 @@ struct PosedCharacter {
     struct Hold {
         size_t limb = 0;              // the arm, in `limbs`
         Vec3 at, out;                 // where its palm lies, and which way that surface looks: in the world
-        Real weight = 0;              // 0: the hand goes as the clip has it .. 1: it holds on
     };
     std::vector<Hold> holds;          // what its hands are on, whenever that is in reach
     bool holdsOn = true;
-    anim::Stance stance;              // where its feet have got to
-    Real heldAt = -1;                 // ...and the moment its hands were last moved on
-    anim::Gaze gaze;                  // where its head and eyes have got to
-    std::vector<Mat4> bones;          // its last pose: where each bone is, in the skeleton's space
+    Settled shown, stepped;           // at the moment drawn, and at the end of the physics' next step
+
+    // What physics moves of it (ADR-0826; null: nothing), and how far each of those bones is from where it is held: at the last
+    // two steps, of which the picture shows `between` (0: the one before .. 1: the last). loose_physics.h writes them.
+    std::shared_ptr<const anim::LooseParts> parts;
+    struct Drift {
+        Vec3 slid;                    // in the held bone's own space, the file's metres
+        Quat turned;
+    };
+    struct Swing {
+        Drift before, after;
+    };
+    std::vector<Swing> swings;        // each net's joints, strand by strand, then each that hangs; empty: nobody moves them,
+                                      // and they go as the clip has them
+    Real between = 1;
+    bool loose = true;                // false: they go as the clip has them, whoever moves them
+    std::vector<Mat4> bones;         // its last pose: where each bone is, in the skeleton's space
     Real shownAt = -1;                // the moment its meshes were last given (-1: none)...
     bool jumped = false;              // ...and whether something has changed at a stroke since
     Real capsuleAt = -1;              // the moment its capsule was last sent to
@@ -85,9 +107,30 @@ void stopLayers(PosedCharacter& who, Real now, bool fades = true);
 bool setAsleep(PosedCharacter& who, const std::string& set, bool asleep);
 
 // ITS POSE: what it plays, then elbows and knees inside their limits, feet on the ground and hands on what they hold
-// (ADR-0825), then where it looks, then its blinks (ADR-0823). Moves all of that on to `now`, leaves the pose in `bones`, and
-// drops what no longer shows of what it plays.
+// (ADR-0825), then where it looks, then its blinks (ADR-0823), then what physics moves of it (ADR-0826). Moves all of that on
+// to `now`, leaves the pose in `bones`, and drops what no longer shows of what it plays.
 const std::vector<Mat4>& poseAt(PosedCharacter& who, Real now);
+
+// WHERE ITS LOOSE PARTS ARE HELD at `now`, the end of the physics' next step (ADR-0826), in the world. Moves `stepped` on to
+// `now` and nothing else.
+struct Holding {
+    struct Net {
+        std::vector<Vec3> knots;      // where each would be, did nothing move it (netKnots)
+        std::vector<Quat> turns;      // ...and how each joint would be turned
+        Quat turned;                  // how what it is fixed to is turned from upright
+    };
+    struct Place {
+        Vec3 at;
+        Quat turned;
+    };
+    std::vector<Net> nets;            // per LooseParts::nets
+    std::vector<Place> hinges;        // per LooseParts::hanging, turned as if it hung as it was made. One on a net goes with
+                                      // where that net was last
+    std::vector<Place> solids;        // per LooseParts::solids, its joint
+};
+Holding holdingAt(PosedCharacter& who, Real now);
+// How far each of that net's joints is from where it is held, with its knots at `now`
+std::vector<PosedCharacter::Drift> driftsOf(const PosedCharacter& who, size_t net, const Holding::Net& held, const std::vector<Vec3>& now);
 // That pose as the renderer is given it (posed_mesh.h's rows)
 std::vector<float> poseRows(PosedCharacter& who, Real now);
 // Gives its meshes that pose, if they are not in it already. True: it did.

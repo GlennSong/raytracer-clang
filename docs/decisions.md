@@ -35066,3 +35066,49 @@ or a shape the fingers close round. Only `PosedCharacter` has this. The player k
 step 6 moves the player onto these steps; it is on the list in `docs/duplicate-sweep.md`.
 
 **Look at this again if** many such characters are on screen at once: each foot costs two rays a frame.
+
+## ADR-0826 — Hair, skirt and zip pulls are moved by the physics engine
+
+**Status: built, 2026-12-30.** Step 5 of `docs/animation-framework-plan.md`.
+
+**The problem.** Catherine's hair, skirt and zip pulls moved only because her dance was recorded with them. In any other movement they were
+stiff: her hair was a helmet, and the pulls stuck out from her as she leaned. When she is walked around with a controller there is no recording
+at all, so they have to move by themselves.
+
+**Words used here.** *Jolt*: the physics library behind everything that collides in this engine. *Soft body*: Jolt's word for a net of points
+tied together, such as cloth. *Knot*: one point of such a net; each bone of her hair and skirt is one. *Tie*: what keeps two knots
+a certain distance apart, exactly or as a stiff spring. *Solid*: a piece of her body that the net cannot go through.
+
+**Decision.** Jolt moves all three, after everything else about the pose is settled (`anim/loose.h` says what they are, `loose_physics.h` puts
+them in the physics). The plan had simple springs in reserve in case Jolt jittered. They were not needed.
+
+1. *A zip pull is a small rod on a hinge.* It hangs straight down, swings as fast as a rod of its length does, and is stopped by the dress
+   behind it.
+2. *Each lock of hair is a chain of knots.* Each knot is pulled back towards where it was styled, softer towards the tip, and is pushed aside by
+   her neck, shoulders and arms.
+3. *The skirt is one net of 80 knots,* in four rows of twenty. It is held where her thighs would carry it (ADR-0825), and her hips and legs push
+   it from inside. A tight skirt does not follow the thighs into the gap between them, so each row is first pulled straight across that gap.
+4. *Her body, for these to lie on, is her own skin.* The points that follow one bone are wrapped in the closest closed shape round them, and
+   that is a solid. Skin the net itself moves is left out. Nothing else in the world meets these solids, and no ray does.
+5. *A knot that ends up on the wrong side of a leg starts again from its place.* Without this it stayed caught there for seconds.
+6. *When the clip jumps back to its start, or she is put somewhere else,* everything is put in its place at a stroke, so nothing is flung.
+
+What is loose is data: a set in `character.lua` with `hangs` or `soft` moves by physics, and one without goes with the clip. Which pieces of a body
+are solid is in `rigs.lua` (`rigs.solids`). A level can ask for the recorded one with `"recorded": true`.
+
+**Not taken.** Capsules (rounded rods) as the solids: thin enough to fit under so tight a dress, they left skin showing through behind her.
+Letting her hands push the skirt: squeezed between a hand and a thigh, it leapt out at 13 metres a second.
+Holding the skirt closer to its place to stop it folding: it stayed folded whatever the setting, because the shape it was held to was folded
+too. That shape is what was put right (`tighten`).
+
+**Measured,** over the first 60 seconds of the dance, against the recording. Hair: 0.8 cm from the recorded hair on average. Skirt: the fastest
+bit of it goes 4.0 metres a second (recorded 2.2). Spots of skin outside the dress, out of a grid of test points on her stockings: 3.5 on average
+(recorded 45); more than 8 in 6% of the moments (recorded 77%). The zip pulls go 2.3 degrees into the dress at most (recorded: 5.8 and 8.1).
+A step takes 0.24 ms of processor time on a busy Mac, 60 steps a second.
+
+**Not done.** Two people do not push each other's hair or skirt, and neither does the furniture. Her hands go through her skirt.
+Only `PosedCharacter` has this, not the player or the crowd. For moments at 6, 11 and 44 to 46 seconds into the dance, two neighbouring knots at
+the back of the hem change places. In photographs of 40 to 47 seconds, all that shows is a slightly rounder corner of the hem.
+
+**Look at this again if** several such characters are close at once (each costs the 0.24 ms), or a skirt that is wide and loose is wanted: the
+settings were only tried on a tight one.

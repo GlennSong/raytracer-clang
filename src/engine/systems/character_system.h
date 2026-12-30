@@ -9,8 +9,12 @@
 // control channel. DebugDrawSystem, later in the frame, draws the lines.
 
 #include "../control/control_commands.h"
+#include "../loose_physics.h"
 #include "../posed_character.h"
 #include "../system.h"
+
+#include <utility>
+#include <vector>
 
 namespace engine {
 
@@ -26,6 +30,10 @@ public:
     // The capsules sent, over a step of `dt`, to where they are `seconds` after the characters began (a test steps a World itself)
     void moveCapsules(World& world, Real seconds, Real dt);
 
+    // THEIR LOOSE PARTS (ADR-0826), `seconds` after the characters began, when the physics has just done its step to there: what
+    // that step did to them is noted, and what they hang from is sent to where it is when the next one, of `dt`, ends.
+    void moveLoose(World& world, Real seconds, Real dt);
+
     // What `who` finds under its feet: whatever stands still, but for its own capsule. Empty without physics.
     GroundBelow groundFor(World& world, const PosedCharacter& who) const;
 
@@ -34,6 +42,8 @@ private:
     std::string bonesCommand(World& world, const ControlCommand& cmd);
     std::string characterCommand(World& world, const ControlCommand& cmd);
     void drawPanel(FrameContext& ctx);
+
+    std::vector<std::pair<Entity, LoosePhysics>> loose_;   // whose parts physics moves now
 
     ControlCommands::Binding bonesCmd_, characterCmd_;   // `bones`, `character`
     Real now_ = 0;             // the characters' clock at the last picture

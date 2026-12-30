@@ -1,0 +1,121 @@
+{
+  "dayNight": {
+    "dayMinutes": 1440.0,
+    "timeOfDay": 0.4,
+    "weather": "clear"
+  },
+  "entities": [
+    {
+      "id": 1,
+      "material": {
+        "albedo": [
+          0.45,
+          0.45,
+          0.45
+        ],
+        "checkerboard": false,
+        "emission": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "metallic": 0.0,
+        "opacity": 1.0,
+        "roughness": 0.6000000238418579
+      },
+      "name": "floor",
+      "physics": {
+        "friction": 0.9,
+        "motion": "static",
+        "restitution": 0.0
+      },
+      "position": [
+        0.0,
+        -0.2,
+        0.0
+      ],
+      "shape": "box",
+      "size": [
+        40.0,
+        0.4,
+        40.0
+      ]
+    },
+    {
+      "character": {
+        "clip": "gabriela",
+        "kit": "catherine",
+        "recorded": true
+      },
+      "id": 2,
+      "name": "Catherine, all of her as recorded",
+      "position": [
+        -1.2,
+        0.0,
+        0.0
+      ],
+      "shape": "character"
+    },
+    {
+      "character": {
+        "clip": "gabriela",
+        "kit": "catherine"
+      },
+      "id": 3,
+      "name": "Catherine, her loose parts live",
+      "position": [
+        1.2,
+        0.0,
+        0.0
+      ],
+      "shape": "character"
+    }
+  ],
+  "environment": {
+    "sky": {
+      "model": "scattering"
+    }
+  },
+  "lighting": {
+    "ambientMultiplier": 0.7,
+    "exposure": 1.0,
+    "sun": {
+      "castsShadow": true,
+      "color": [
+        1.0,
+        0.98,
+        0.94
+      ],
+      "direction": [
+        0.45,
+        0.8,
+        0.4
+      ],
+      "intensity": 6.0
+    }
+  },
+  "name": "character_loose_lab",
+  "player": {
+    "collider": {
+      "halfHeight": 0.6,
+      "radius": 0.3,
+      "shape": "capsule"
+    },
+    "friction": 0.5,
+    "position": [
+      0.0,
+      1.2,
+      4.5
+    ]
+  },
+  "render": {
+    "gi": {
+      "on": true,
+      "spacing": [
+        0.5,
+        2.5
+      ]
+    }
+  },
+  "version": 1
+}

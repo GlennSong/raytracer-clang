@@ -1,6 +1,6 @@
 # The animation framework: a plan
 
-**Status: approved by Glenn, 2026-12-30. Steps 0 to 4 are done (step 1: ADR-0822, step 2: ADR-0823, step 3: ADR-0824, step 4: ADR-0825; Natsumi's turn in step 3 waits for her files); step 5 is next.** Branch `claude/character-sandbox`.
+**Status: approved by Glenn, 2026-12-30. Steps 0 to 5 are done (step 1: ADR-0822, step 2: ADR-0823, step 3: ADR-0824, step 4: ADR-0825, step 5: ADR-0826; Natsumi's turn in step 3 waits for her files); step 6 is next, and gets a plan of its own first.** Branch `claude/character-sandbox`.
 
 ## Why
 
@@ -161,6 +161,10 @@ The recorded dance keeps its recorded skirt and hair until the live ones look as
 **The risk is here.** Cloth on a fast dancer can jitter, or let a leg through. The phone app does her hair with simple springs and no
 physics library, and that looks good. If Jolt cannot match it, springs are the fallback. That would be an exception to "one physics
 model", so it would need a written decision first.
+
+**How it went (step 5).** Jolt does all three, so no exception was needed. The body she touches herself with is made from her own skin, one
+solid piece a bone. A set in `character.lua` that says `hangs` or `soft` moves by physics; without that it goes with the clip. A level can
+also ask for the recorded one (`"recorded": true`), which is how the two dance side by side.
 
 ## The studio and recording
 

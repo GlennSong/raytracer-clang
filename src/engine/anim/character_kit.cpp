@@ -35,7 +35,7 @@ std::vector<std::string> stringList(lua_State* L, int idx) {
     return out;
 }
 
-bool colourAt(lua_State* L, int idx, Vec3& out) {
+bool vec3At(lua_State* L, int idx, Vec3& out) {
     if (!lua_istable(L, idx)) return false;
     Real c[3];
     for (int k = 0; k < 3; k++) {
@@ -45,6 +45,15 @@ bool colourAt(lua_State* L, int idx, Vec3& out) {
     }
     out = Vec3(c[0], c[1], c[2]);
     return true;
+}
+
+// The numbers the table on top of the stack has; the others stay as they are
+void numbersAt(lua_State* L, const std::vector<std::pair<const char*, Real*>>& numbers) {
+    for (const std::pair<const char*, Real*>& number : numbers) {
+        lua_getfield(L, -1, number.first);
+        if (lua_isnumber(L, -1)) *number.second = static_cast<Real>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+    }
 }
 
 std::map<std::string, CharacterKit::Outfit> outfits(lua_State* L, int idx) {
@@ -229,6 +238,32 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
                 lua_getfield(L, -1, "with_thighs");
                 if (lua_toboolean(L, -1)) kit.withThighs.push_back(lua_tostring(L, -3));
                 lua_pop(L, 1);
+                lua_getfield(L, -1, "hangs");   // hangs = { away = { 0, 0, 1 }, behind =, lift =, side =, damping = }
+                if (lua_istable(L, -1)) {
+                    HangRule& rule = kit.hangs[lua_tostring(L, -3)];
+                    lua_getfield(L, -1, "away");
+                    vec3At(L, -1, rule.away);
+                    lua_pop(L, 1);
+                    numbersAt(L, {{"behind", &rule.behind}, {"lift", &rule.lift}, {"side", &rule.side}, {"damping", &rule.damping}});
+                }
+                lua_pop(L, 1);
+                lua_getfield(L, -1, "soft");   // soft = { rows = { "Skirt4_", ... }, spring =, tip =, ..., shaped = }
+                if (lua_istable(L, -1)) {
+                    SoftRule& rule = kit.soft[lua_tostring(L, -3)];
+                    lua_getfield(L, -1, "rows");
+                    if (lua_istable(L, -1)) rule.rows = stringList(L, -1);
+                    lua_pop(L, 1);
+                    lua_getfield(L, -1, "on");
+                    if (lua_istable(L, -1)) rule.on = stringList(L, -1);
+                    lua_pop(L, 1);
+                    lua_getfield(L, -1, "shaped");
+                    if (lua_isboolean(L, -1)) rule.shaped = lua_toboolean(L, -1) != 0;
+                    lua_pop(L, 1);
+                    numbersAt(L, {{"spring", &rule.spring}, {"tip", &rule.tip}, {"strays", &rule.strays}, {"sinks", &rule.sinks},
+                                  {"damping", &rule.damping}, {"thick", &rule.thick}, {"along", &rule.along}, {"across", &rule.across},
+                                  {"bend", &rule.bend}});
+                }
+                lua_pop(L, 1);
             }
             lua_pop(L, 1);
         }
@@ -268,7 +303,7 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
             if (lua_type(L, -2) == LUA_TSTRING && lua_istable(L, -1)) {
                 Vec3 sole(0.5, 0.5, 0.5);
                 lua_getfield(L, -1, "sole");
-                colourAt(L, -1, sole);
+                vec3At(L, -1, sole);
                 lua_pop(L, 1);
                 kit.shoes[lua_tostring(L, -2)] = sole;
             }
@@ -286,7 +321,7 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
                 for (lua_Integer i = 1; i <= n; i++) {
                     lua_rawgeti(L, -1, i);
                     Vec3 c;
-                    if (colourAt(L, -1, c)) list.push_back(c);
+                    if (vec3At(L, -1, c)) list.push_back(c);
                     lua_pop(L, 1);
                 }
                 kit.palettes[lua_tostring(L, -2)] = std::move(list);
@@ -307,7 +342,7 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
             lua_pushnil(L);
             while (lua_next(L, -2)) {
                 Vec3 c;
-                if (lua_type(L, -2) == LUA_TSTRING && colourAt(L, -1, c)) kit.player.colour[lua_tostring(L, -2)] = c;
+                if (lua_type(L, -2) == LUA_TSTRING && vec3At(L, -1, c)) kit.player.colour[lua_tostring(L, -2)] = c;
                 lua_pop(L, 1);
             }
         }
@@ -417,6 +452,28 @@ BodyShape kitShape(const CharacterKit& kit, const std::string& body) {
     for (const std::string& name : kit.withThighs)
         for (size_t j = 0; j < its.sets.of.size(); ++j)
             if (its.sets.of[j] == its.sets.find(name)) out.limbs.skirt.push_back(static_cast<int>(j));
+    return out;
+}
+
+LooseParts kitLoose(const CharacterKit& kit, const std::string& body) {
+    const CharacterKit::Body& its = kit.bodies.at(body);
+    const auto joints = [&](const std::string& set) {
+        std::vector<int> of;
+        for (size_t j = 0; j < its.sets.of.size(); ++j)
+            if (its.sets.of[j] == its.sets.find(set)) of.push_back(static_cast<int>(j));
+        return of;
+    };
+    LooseParts out;
+    for (const std::pair<const std::string, HangRule>& hangs : kit.hangs)
+        for (const int j : joints(hangs.first)) {
+            const HangingBone bone = hangingBone(hangs.second, j, its.model.skeleton, its.model.meshes);
+            if (bone.length > 0) out.hanging.push_back(bone);
+        }
+    for (const std::pair<const std::string, SoftRule>& soft : kit.soft) {
+        const SoftNet net = softNet(soft.second, joints(soft.first), its.model.skeleton, its.model.meshes);
+        if (!net.strands.empty()) out.nets.push_back(net);
+    }
+    if (!out.nets.empty()) out.solids = bodySolids(humanoidRig(), its.roles, its.model.skeleton, its.model.meshes, out.nets);
     return out;
 }
 

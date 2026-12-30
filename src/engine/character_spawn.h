@@ -29,6 +29,7 @@ struct CharacterSpec {
         Vec3 at, out{0, 1, 0};    // where the palm lies, and which way that surface looks: in the world
     };
     std::map<std::string, Hold> holds;   // what a hand is on while it plays, by its role ("hand.L"; ADR-0825)
+    bool recorded = false;        // its loose parts go as its clip has them, and physics leaves them alone (ADR-0826)
     bool solid = true;
 };
 

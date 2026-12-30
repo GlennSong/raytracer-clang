@@ -11,9 +11,23 @@ character = {
   stride = 30,                    -- degrees her thighs open in a walk or a run made for others: her dress is tight (ADR-0825)
   -- Her bones that no other character has, by how their names begin. Those everyone shares are sorted in rigs.lua.
   sets = {
-    hair = { bones = "Hair" },
-    skirt = { bones = "Skirt", with_thighs = true },   -- it goes with her legs where no clip moves it (ADR-0825)
-    zips = { bones = "Zip" },
+    -- Her hair: ten locks, each a chain of two or three bones, springing back to how it is styled (ADR-0826). `spring` and
+    -- `tip`: how many times a second it would swing about there, at the root and at the end. `strays`: the furthest it gets
+    -- from there, as a share of how far down the lock it is. `damping`: how soon it is still again (a second). `thick`: how
+    -- far it stays off her body (m). `bend`: how much a lock gives to being bent (0: not at all).
+    hair = { bones = "Hair", soft = { spring = 8, tip = 4, strays = 0.6, damping = 12, thick = 0.012, bend = 0.00005 } },
+    -- Her skirt goes with her legs where no clip moves it (ADR-0825), and is one net of four rows of twenty bones, the
+    -- waist's first (ADR-0826). `along`, `across`: how much it gives, down and sideways: it crumples. `on`: what
+    -- of her it lies on (rigs.solids). Not her hands: under one, so tight a skirt has nowhere to go, and leaps out from it.
+    -- `sinks`: the furthest it goes in (m), so that it spans the gap between her thighs.
+    skirt = { bones = "Skirt", with_thighs = true,
+              soft = { rows = { "Skirt4_", "Skirt3_", "Skirt2_", "Skirt1_" }, on = { "hips", "thigh.L", "thigh.R", "shin.L", "shin.R" },
+                       spring = 14, tip = 8, strays = 0.4, sinks = 0.01, damping = 12, thick = 0.008,
+                       along = 0.001, across = 0.001, bend = 0.0005 } },
+    -- The pulls of her front zip, at the collar and the hem, swing (ADR-0826). `away`: out from the dress behind them, as she
+    -- was modelled. How far each goes, in degrees: `behind` into the dress, `lift` out from it, `side` to either side.
+    -- `damping`: 0 swings for ever, 1 not once past the middle. All but `lift` are the phone app's (its Dangle.swift).
+    zips = { bones = "Zip", hangs = { away = { 0, 0, 1 }, behind = 2, lift = 100, side = 55, damping = 0.13 } },
   },
   -- The dance is a file of its own (character_kit.h, ClipSource). She ends it 1.7 m from where she began, so she keeps
   -- her last pose for `hold` seconds before she is back at her first. `blinks`: she was recorded blinking, so the engine

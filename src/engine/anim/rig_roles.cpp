@@ -171,6 +171,11 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
         if (lua_istable(L, -1))
             out.stance = {number("ankle"), number("drop"), number("step"), number("lifted"), number("settle"), number("hold")};
     }
+    lua_settop(L, base + 1);
+    // solids[kind] = { role, ... }
+    lua_getfield(L, -1, "solids");
+    if (lua_istable(L, -1)) lua_getfield(L, -1, kind.c_str());
+    if (lua_istable(L, -1)) out.solids = names();
     lua_settop(L, base);
     if (out.roles.empty() && error) *error = "rigs.kinds." + kind + " lists no joints";
 #else
