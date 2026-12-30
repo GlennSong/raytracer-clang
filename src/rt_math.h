@@ -677,6 +677,11 @@ inline Real smoothstep01(Real t) {
     return t * t * (3 - 2 * t);
 }
 
+// A colour as picture files store it (sRGB, 0..1: small steps in the darks, big ones in the lights) as an amount of light.
+inline Real srgbToLinear(Real c) {
+    return c <= Real(0.04045) ? c / Real(12.92) : std::pow((c + Real(0.055)) / Real(1.055), Real(2.4));
+}
+
 inline double randomDouble() {
     thread_local ProcRng gen(std::random_device{}());
     thread_local ProcUniform<double> dist(0.0, 1.0);

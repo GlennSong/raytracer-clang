@@ -53,3 +53,47 @@ TEST_CASE(gltf_loadcpu_missing_file_is_empty) {
     CpuModel m = ModelImporter::loadCpu(assetPath("tests/assets/does_not_exist.gltf"));
     CHECK(m.meshes.empty());
 }
+
+namespace {
+// Keeps what each picture was uploaded as; the colours go through the engine's own decoding.
+struct PictureRenderer : Renderer {
+    std::vector<std::vector<uint8_t>> pictures;
+    bool initialize(void*, int, int) override { return true; }
+    void shutdown() override {}
+    void resize(int, int) override {}
+    MeshHandle uploadMesh(const RenderMesh&) override { return {}; }
+    void removeMesh(MeshHandle) override {}
+    BoundingSphere getMeshBounds(MeshHandle) const override { return {}; }
+    TextureHandle uploadTexture(int w, int h, int channels, const uint8_t* data) override {
+        pictures.emplace_back(data, data + w * h * channels);
+        return TextureHandle{static_cast<uint32_t>(pictures.size()), 1};
+    }
+    void removeTexture(TextureHandle) override {}
+    RenderStats getRenderStats() const override { return {}; }
+    void beginFrame() override {}
+    void setCamera(const CameraState&) override {}
+    void setLights(const SceneLighting&) override {}
+    void drawMesh(MeshHandle, const Mat4&, const RenderMaterial&) override {}
+    void endFrame() override {}
+};
+}  // namespace
+
+// A model's colours are stored on a curve and its other numbers are not. A dark navy read as it is stored came out a
+// mid blue; and one picture used both ways has to go up twice.
+TEST_CASE(a_models_colours_are_decoded_and_its_other_pictures_are_not) {
+    CpuMaterial material;
+    material.baseColorTex.width = material.baseColorTex.height = 1;
+    material.baseColorTex.channels = 4;
+    material.baseColorTex.pixels = std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>{15, 36, 64, 128});
+    material.emissiveTex = material.normalTex = material.metallicRoughnessTex = material.baseColorTex;
+    PictureRenderer renderer;
+    UploadedImages uploaded;
+    const RenderMaterial drawn = ModelImporter::uploadMaterial(material, renderer, uploaded);
+    CHECK(renderer.pictures.size() == 2);
+    CHECK(drawn.emissiveMap.index == drawn.albedoMap.index);
+    CHECK(drawn.metallicRoughnessMap.index == drawn.normalMap.index);
+    CHECK(drawn.albedoMap.index != drawn.normalMap.index);
+    if (renderer.pictures.size() != 2) return;
+    CHECK((renderer.pictures[drawn.albedoMap.index - 1] == std::vector<uint8_t>{1, 4, 13, 128}));
+    CHECK((renderer.pictures[drawn.normalMap.index - 1] == std::vector<uint8_t>{15, 36, 64, 128}));
+}

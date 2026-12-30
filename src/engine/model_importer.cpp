@@ -401,12 +401,14 @@ CpuTree ModelImporter::loadCpuTree(const std::string& path) {
 }
 
 RenderMaterial ModelImporter::uploadMaterial(const CpuMaterial& from, Renderer& renderer, UploadedImages& uploaded) {
-    const auto upload = [&](const CpuImage& img) -> TextureHandle {
+    const auto upload = [&](const CpuImage& img, bool color) -> TextureHandle {
         if (!img.valid()) return TextureHandle{};
-        const UploadedImages::const_iterator it = uploaded.find(img.pixels);
-        if (it != uploaded.end()) return it->second;
-        const TextureHandle h = renderer.uploadTexture(img.width, img.height, img.channels, img.pixels->data());
-        uploaded[img.pixels] = h;
+        UploadedImages::ByPixels& known = color ? uploaded.colors : uploaded.numbers;
+        const UploadedImages::ByPixels::const_iterator it = known.find(img.pixels);
+        if (it != known.end()) return it->second;
+        const TextureHandle h = color ? renderer.uploadColorTexture(img.width, img.height, img.channels, img.pixels->data())
+                                      : renderer.uploadTexture(img.width, img.height, img.channels, img.pixels->data());
+        known[img.pixels] = h;
         return h;
     };
     RenderMaterial mat;
@@ -422,11 +424,11 @@ RenderMaterial ModelImporter::uploadMaterial(const CpuMaterial& from, Renderer& 
     mat.scatterRed = from.scatterRed;
     mat.scatterGreen = from.scatterGreen;
     mat.scatterBlue = from.scatterBlue;
-    mat.albedoMap = upload(from.baseColorTex);
-    mat.metallicRoughnessMap = upload(from.metallicRoughnessTex);
-    mat.normalMap = upload(from.normalTex);
-    mat.emissiveMap = upload(from.emissiveTex);
-    mat.aoMap = upload(from.aoTex);
+    mat.albedoMap = upload(from.baseColorTex, true);
+    mat.metallicRoughnessMap = upload(from.metallicRoughnessTex, false);
+    mat.normalMap = upload(from.normalTex, false);
+    mat.emissiveMap = upload(from.emissiveTex, true);
+    mat.aoMap = upload(from.aoTex, false);
     if (from.doubleSided) mat.flags |= RenderMaterial::FLAG_TWO_SIDED;
     return mat;
 }

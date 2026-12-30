@@ -1031,6 +1031,17 @@ public:
     // read the same .rg from RGBA)
     virtual TextureHandle uploadTexture(int width, int height, int channels,
                                         const uint8_t* data) = 0;
+    // A COLOUR PICTURE FROM A FILE (sRGB, as glTF stores base colour and emission), read by the shaders as amounts of
+    // light. What the engine bakes itself is already that and goes up with uploadTexture. A backend that can leaves the
+    // decoding to the GPU; this one decodes here, in 8 bits, which rounds the darkest colours.
+    virtual TextureHandle uploadColorTexture(int width, int height, int channels, const uint8_t* data) {
+        if (!data || width <= 0 || height <= 0) return TextureHandle{};
+        std::vector<uint8_t> light(data, data + static_cast<std::size_t>(width) * height * channels);
+        for (std::size_t i = 0; i < light.size(); ++i)
+            if (static_cast<int>(i % channels) < 3)   // (the fourth is opacity, never encoded)
+                light[i] = static_cast<uint8_t>(std::lround(srgbToLinear(light[i] / Real(255)) * 255));
+        return uploadTexture(width, height, channels, light.data());
+    }
     // An RGBA8 texture WITHOUT SMALLER COPIES: far off, a pixel reads one texel of it, and the frame's anti-aliasing
     // averages what it is shown, as it does with geometry. For light brighter than the screen's white (the far city's
     // windows, ADR-0801), where a copy averaged beforehand spreads one window's white over the whole pixel. A backend

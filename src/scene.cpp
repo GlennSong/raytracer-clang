@@ -818,9 +818,7 @@ Vec3 Scene::tracePath(const Ray& ray, int maxBounces) const {
                 // glTF base-colour/emissive are sRGB-encoded; decode to linear.
                 // Normal/MR/AO are linear data and sampled as-is.
                 auto toLinear = [&](Vec3 c) {
-                    return mat.meshUV ? Vec3(std::pow(c.x, 2.2), std::pow(c.y, 2.2),
-                                             std::pow(c.z, 2.2))
-                                      : c;
+                    return mat.meshUV ? Vec3(srgbToLinear(c.x), srgbToLinear(c.y), srgbToLinear(c.z)) : c;
                 };
                 if (mat.albedoTex >= 0)
                     albedo = albedo * toLinear(textures[mat.albedoTex].sampleRGB(tu, tv));

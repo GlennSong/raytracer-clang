@@ -71,8 +71,12 @@ struct CpuTree {
     std::string sceneExtrasJson;
 };
 
-// The pictures already on the graphics card, by their pixels: a picture several materials share goes up once.
-using UploadedImages = std::unordered_map<std::shared_ptr<const std::vector<uint8_t>>, TextureHandle>;
+// The pictures already on the graphics card, by their pixels: a picture several materials share goes up once. Colours
+// (stored on a curve) and plain numbers (normals, roughness) are read differently, so each kind has its own.
+struct UploadedImages {
+    using ByPixels = std::unordered_map<std::shared_ptr<const std::vector<uint8_t>>, TextureHandle>;
+    ByPixels colors, numbers;
+};
 
 class ModelImporter {
 public:

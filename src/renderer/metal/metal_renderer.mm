@@ -1307,7 +1307,9 @@ struct MetalRenderer::Impl {
     id<MTLTexture> cloudDetailNoise;
     id<MTLTexture> cloudWeatherNoise;
     MeshHandle uploadBytes(const PreparedMesh& p, const std::vector<uint32_t>& indices, int materialIndex);
-    id<MTLTexture> mippedRgba8(const uint8_t* rgba, int width, int height);
+    id<MTLTexture> mippedRgba8(const uint8_t* rgba, int width, int height, MTLPixelFormat format = MTLPixelFormatRGBA8Unorm);
+    // Any channel count, spread to RGBA; `format` says whether the shaders read it as it is or decoded from sRGB.
+    TextureHandle uploadRgba8(int width, int height, int channels, const uint8_t* data, MTLPixelFormat format);
     id<MTLTexture> cloudHighPatterns;   // the high clouds' (ADR-0797, high_cloud_noise.h), mipped
     // THE LIVE WEATHER MAP (ADR-0386, setCloudMap), which places the clouds instead of the baked one, and its square in
     // the air. Held here, so the map stays while a frame may still read it, whatever becomes of its handle.
@@ -2830,9 +2832,9 @@ void MetalRenderer::removeMesh(MeshHandle handle) {
 }
 
 // An RGBA8 picture with its whole chain of mips
-id<MTLTexture> MetalRenderer::Impl::mippedRgba8(const uint8_t* rgba, int width, int height) {
+id<MTLTexture> MetalRenderer::Impl::mippedRgba8(const uint8_t* rgba, int width, int height, MTLPixelFormat format) {
     MTLTextureDescriptor* desc = [MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        texture2DDescriptorWithPixelFormat:format
                                      width:width height:height mipmapped:YES];
     desc.usage = MTLTextureUsageShaderRead;
     desc.storageMode = MTLStorageModeShared;
@@ -2875,6 +2877,15 @@ TextureHandle MetalRenderer::uploadTextureSharp(int width, int height, const uin
 
 TextureHandle MetalRenderer::uploadTexture(int width, int height, int channels,
                                             const uint8_t* data) {
+    return impl->uploadRgba8(width, height, channels, data, MTLPixelFormatRGBA8Unorm);
+}
+
+TextureHandle MetalRenderer::uploadColorTexture(int width, int height, int channels, const uint8_t* data) {
+    return impl->uploadRgba8(width, height, channels, data, MTLPixelFormatRGBA8Unorm_sRGB);
+}
+
+TextureHandle MetalRenderer::Impl::uploadRgba8(int width, int height, int channels, const uint8_t* data,
+                                               MTLPixelFormat format) {
     if (width <= 0 || height <= 0 || width > kMaxTextureSide || height > kMaxTextureSide) {
         NSLog(@"uploadTexture: %d x %d refused (this GPU takes 1 to %d a side)", width, height, kMaxTextureSide);
         return TextureHandle{};
@@ -2890,9 +2901,9 @@ TextureHandle MetalRenderer::uploadTexture(int width, int height, int channels,
         }
         data = rgba.data();
     }
-    id<MTLTexture> texture = impl->mippedRgba8(data, width, height);
-    impl->textureUploadsTotal++;
-    return impl->textures.insert(texture);
+    id<MTLTexture> texture = mippedRgba8(data, width, height, format);
+    textureUploadsTotal++;
+    return textures.insert(texture);
 }
 
 TextureHandle MetalRenderer::uploadTextureHDR(int width, int height, int channels,
