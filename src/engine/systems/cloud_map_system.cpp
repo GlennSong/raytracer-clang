@@ -163,7 +163,9 @@ void CloudMapSystem::update(FrameContext& ctx) {
     in.typeHi = vc.typeHi;
     in.seed = static_cast<uint32_t>(ctx.settings.getDouble("weather.seed", 7.0));
     ctx.world.each<WeatherNow>([&](Entity, WeatherNow& now) {   // (the closed base under a raining state, ADR-0637)
-        if (now.active) in.rainMmH = now.live.rainRate;
+        if (!now.active) return;
+        in.rainMmH = now.live.rainRate;
+        in.inversion = now.live.inversion;
     });
 #ifdef RT_ENABLE_SCRIPTING
     in.sunShowerMmH = wetBook().rain.sunShowerMmH;

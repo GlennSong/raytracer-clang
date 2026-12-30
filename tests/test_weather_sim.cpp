@@ -121,7 +121,8 @@ TEST_CASE(weather_sim_an_overcast_closes_over_the_sea) {
 }
 
 TEST_CASE(weather_sim_places_the_maps_clouds_over_the_land) {
-    // the weather map baked from the simulated field (ADR-0390): its cells over the island, the sea upwind clear
+    // the weather map baked from the simulated field alone (ADR-0390): its cells over the island, the sea upwind clear --
+    // and with a fair day's own cover (ADR-0813) the sea has that
     auto sim = std::make_shared<WeatherSim>();
     sim->init(madeWorld(), 0.0, 128);
     sim->settle(fairAfternoon());
@@ -130,6 +131,7 @@ TEST_CASE(weather_sim_places_the_maps_clouds_over_the_land) {
     book.mapExtent = 64000.0f;
     book.mapSize = 512;
     CloudMapInputs in;
+    in.coverage = 0.0f;
     in.typeLo = 0.47f;
     in.typeHi = 0.75f;
     in.field = sim;
@@ -152,6 +154,28 @@ TEST_CASE(weather_sim_places_the_maps_clouds_over_the_land) {
     const double seaUpwind = coverIn(-30000.0, -18000.0, -8000.0, 8000.0);
     CHECK(island > 0.15);
     CHECK(seaUpwind < 0.03);
+
+    // A FAIR SKY KEEPS ITS CLOUDS WHEN THE SIMULATION TAKES OVER (ADR-0813): over the open sea the very clouds the map
+    // began with, over the island no fewer than the simulation's
+    in.coverage = weatherTargets(WeatherKind::Fair).coverage;
+    bakeCloudMap(book, in, m);
+    const CloudMapImage settled = m;
+    CHECK(coverIn(-8000.0, 8000.0, -8000.0, 8000.0) > 0.9 * island);
+    in.field = nullptr;
+    bakeCloudMap(book, in, m);
+    int differ = 0, clouded = 0, sea = 0;
+    for (int j = 0; j < m.size; ++j)
+        for (int i = 0; i < m.size; ++i) {
+            const double x = m.originX + (i + 0.5) * m.extent / m.size, z = m.originZ + (j + 0.5) * m.extent / m.size;
+            if (x > -20000.0 || std::fabs(z) > 24000.0) continue;
+            const std::size_t at = (static_cast<std::size_t>(j) * m.size + i) * 4;
+            ++sea;
+            clouded += settled.rgba[at] >= 128;
+            differ += std::abs(settled.rgba[at] - m.rgba[at]) > 8;
+        }
+    std::printf("    open sea: %.1f%% clouded, %.1f%% unlike the first map\n", 100.0 * clouded / sea, 100.0 * differ / sea);
+    CHECK(clouded > 0);
+    CHECK(differ < 0.05 * sea);
 }
 
 // THE RAIN (ADR-0611): none on a fair afternoon; a stormy one rains where its cloud is thick, more over the land than

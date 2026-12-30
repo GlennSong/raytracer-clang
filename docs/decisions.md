@@ -34787,3 +34787,19 @@ expose the sky and city differently?", then "sounds like we need local tonemappi
 
 **Not done.** Vulkan: the rule is shared, the passes are not written. The picture is still sent to the screen as an ordinary one, not HDR.
 `RT_LOCAL_EXPOSURE=0` is the A/B; `RT_LOCAL_AMOUNT=bright,dark,most` tunes it.
+
+## ADR-0813 — A fair sky keeps its clouds when the simulation takes over
+
+**Context.** A level starts with the weather's own scatter of clouds and passes to the simulation (ADR-0390) once that has settled,
+some ten to thirty seconds in. On a fair day the simulation grows cloud over warm land only. `ci_town` is now a tiny island, so its
+puffy clouds all but vanished half a minute into play. Pictures taken sooner showed the sky that did not last.
+
+**Decision.** The weather's `coverage` is the least a sky holds. Where the simulation has less, the scatter makes up the
+difference, with the same clouds the map began with, so nothing changes at the handover. Where it has more, nothing is
+added. Ground above the inversion still stands clear, and a clear day (coverage 0) stays empty. The open sea of every level now has a
+fair day's fifth, by night too.
+
+**Also.** The clouds' shadow (`cloudShadowOn`) read each type at its own height and counted only the nearest type. Where one type
+passes into another a cloud could be neither's, which left a hard-edged hole in its shadow. A cell between two types now counts for both.
+
+**When photographing the sky** wait for "settled afresh" and the map baked after it in the log.

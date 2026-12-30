@@ -156,8 +156,7 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
     // THE AIR's ORGANISATION: clouds bunch into fields and lines along the wind with clear air between, they are not
     // sprinkled evenly (the map from above was speckle: Glenn's "dense in the sky all the time"). A slow moisture
     // field, stretched along the sweep into streets, scales how many cells each square holds -- its mean about one,
-    // so the cover asked for stays the sky's average. (Where the weather is simulated, its field replaces this one:
-    // ADR-0390.)
+    // so the cover asked for stays the sky's average. (Where the weather is simulated this is the least there is: ADR-0813.)
     // (a heavy sky is even -- an overcast's deck, a storm's mass: the bunching gives way as the cover passes 60 %)
     const double org = std::clamp(static_cast<double>(book.organisation), 0.0, 1.0) *
                        (1.0 - smoothstep(0.6, 0.9, static_cast<double>(cover)));
@@ -216,6 +215,7 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
         }
         lambdaArea = 0.5 * (lo + hi);
     }
+    constexpr double kInversionEdge = 250.0;   // (m; as the simulation's own wall, weather_sim.cpp)
     for (int k = 0; k < 4; ++k) {
         Grid& g = grids[static_cast<std::size_t>(k)];
         const CloudTypeSpec& t = book.types[static_cast<std::size_t>(k)];
@@ -251,7 +251,13 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
                     const double c = std::min(0.97, static_cast<double>(in.field->coverAt(wx, wz)));
                     const double t = in.typeLo + (in.typeHi - in.typeLo) * in.field->convectionAt(wx, wz);
                     const std::array<float, 4> share = cloudTypeWeights(static_cast<float>(t - 0.08), static_cast<float>(t + 0.08));
-                    m = -std::log(1.0 - c) * share[static_cast<std::size_t>(k)] * g.spacing * g.spacing / meanAreaOf[k];
+                    // ...and what the weather's own scatter has over that (ADR-0813), of the types it spreads over
+                    const double simulated = -std::log(1.0 - c);
+                    const double above = smoothstep(in.inversion - kInversionEdge, in.inversion + kInversionEdge,
+                                                    static_cast<double>(in.field->heightAt(wx, wz)));
+                    const double more = std::max(0.0, lambdaArea * airField(ax, az) * (1.0 - above) - simulated);
+                    m = (simulated * share[static_cast<std::size_t>(k)] + more * w[static_cast<std::size_t>(k)]) *
+                        g.spacing * g.spacing / meanAreaOf[k];
                 } else {
                     m = g.perSquare * airField(ax, az);
                 }

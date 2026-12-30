@@ -27,7 +27,9 @@ vec3 skyHorizonToward(vec3 dir, vec3 horizon, vec3 zenith, vec3 sunDir) {
 // cloud's shadow on the ground is (the footprint's own edge, ~100 m). Above the deck, or past the map: none.
 // Each type at its own height: read at the whole deck's middle, a fair-weather cumulus at 1.5 km under a storm's
 // range (the deck to 12 km) was read at ~5 km and cast its shadow kilometres along the sun (until 2026-11-09). A read
-// counts only where the map's cell is that type (G: the slot), so a type's line never borrows another's footprint.
+// counts only where the map's cell is that type (G: the slot), so a type's line never borrows another's footprint. A cell
+// between two types, where one passes into the other, counts whole for both: the two heights are read at different places,
+// and with the nearer type alone a cloud could be neither's at its own, a hole in its shadow with a hard edge (2026-12-29).
 //   rect  -- xy the map's corner in the air, z 1 / its extent, w how much of the sun a cloud's heart takes (0: off)
 //   drift -- xy the clouds' drift, z the height read at where no types are given
 //   typeBase, typeMid -- each type's base and middle height (middle <= base: not given)
@@ -50,7 +52,7 @@ float cloudShadowOn(sampler2D cloudMap, vec4 rect, vec4 drift, vec4 typeBase, ve
         if (typeMid[k] <= typeBase[k]) continue;
         typed = true;
         const vec2 s = cloudShadowAt(cloudMap, rect, drift, worldPos, L, typeMid[k]);
-        if (abs(s.y * 3.0 - float(k)) < 0.5) shade = max(shade, s.x);
+        shade = max(shade, s.x * (1.0 - smoothstep(0.5, 1.0, abs(s.y * 3.0 - float(k)))));
     }
     if (!typed) shade = cloudShadowAt(cloudMap, rect, drift, worldPos, L, drift.z).x;   // (the deck's middle, as before)
     return 1.0 - rect.w * shade;

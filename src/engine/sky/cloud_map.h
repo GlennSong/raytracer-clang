@@ -30,10 +30,13 @@ struct CloudMapInputs {
     double centreX = 0.0, centreZ = 0.0;  // the camera, in the air (world + drift)
     // THE SIMULATED WEATHER (ADR-0390), when there is one: it places the cloud -- how much over each square (its
     // cover, read at the world point under the air: the air minus the drift), of which types (its convective share
-    // leans to the range's severe end), and its solid masses -- and `coverage` and the moisture field stand aside
+    // leans to the range's severe end), and its solid masses. `coverage` is then the LEAST a sky holds (ADR-0813): where the
+    // simulation has less (it grows a fair day's cloud over warm land only) the scatter makes up the difference, the same
+    // clouds the map has with no simulation -- none on ground standing above `inversion` (m)
     std::shared_ptr<const WeatherSim> field;
     uint64_t fieldVersion = 0;
     double driftX = 0.0, driftZ = 0.0;
+    float inversion = 2000.0f;
     // WHERE A RAINING STATE's CLOUD IS THICK, A CLOSED BASE (ADR-0637): the weather's rain now (mm/h; a closed base
     // only once it rains past `sunShowerMmH`) and the cover the base closes over (wetness.lua rain: sun_shower_mm_h,
     // thick_cloud -- the rain cap's own rule)
