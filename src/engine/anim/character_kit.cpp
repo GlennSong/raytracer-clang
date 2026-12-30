@@ -191,6 +191,9 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
     lua_getfield(L, -1, "height");
     kit.height = lua_isnumber(L, -1) ? static_cast<Real>(lua_tonumber(L, -1)) : Real(0);
     lua_pop(L, 1);
+    lua_getfield(L, -1, "stride");
+    kit.stride = lua_isnumber(L, -1) ? static_cast<Real>(lua_tonumber(L, -1)) : Real(0);
+    lua_pop(L, 1);
     lua_getfield(L, -1, "materials");   // materials = { ["Leather"] = { coat = 0.5, coat_roughness = 0.25 } }
     if (lua_istable(L, -1)) {
         lua_pushnil(L);
@@ -222,6 +225,9 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
                 lua_getfield(L, -1, "bones");
                 if (lua_type(L, -1) == LUA_TSTRING) starts.push_back(lua_tostring(L, -1));
                 else starts = stringList(L, -1);
+                lua_pop(L, 1);
+                lua_getfield(L, -1, "with_thighs");
+                if (lua_toboolean(L, -1)) kit.withThighs.push_back(lua_tostring(L, -3));
                 lua_pop(L, 1);
             }
             lua_pop(L, 1);
@@ -405,6 +411,15 @@ CharacterKit loadCharacterKitFrom(const std::string& dir) {
     return kit;
 }
 
+BodyShape kitShape(const CharacterKit& kit, const std::string& body) {
+    const CharacterKit::Body& its = kit.bodies.at(body);
+    BodyShape out = bodyShape(humanoidRig(), its.roles, its.model.skeleton, kitPersonMeshes(kit, dealKitPerson(kit, body, 0)));
+    for (const std::string& name : kit.withThighs)
+        for (size_t j = 0; j < its.sets.of.size(); ++j)
+            if (its.sets.of[j] == its.sets.find(name)) out.limbs.skirt.push_back(static_cast<int>(j));
+    return out;
+}
+
 bool isBorrowed(const std::string& clip) { return clip.find('/') != std::string::npos; }
 
 bool borrowClip(const CharacterKit& kit, const std::string& body, const std::string& name, std::map<std::string, CharacterKit>& lenders,
@@ -434,8 +449,9 @@ bool borrowClip(const CharacterKit& kit, const std::string& body, const std::str
         return false;
     }
     const Skeleton& skeleton = its->second.model.skeleton;
-    Pose base = Pose::bind(skeleton);
+    Pose base = Pose::bind(skeleton), stands = base;
     if (const Clip* stand = kit.clip(body, "stand")) {
+        stands = sampleClip(skeleton, *stand, 0);
         // (not the body's own bones: one the movement lacks is best left in line with what it hangs from)
         const BoneSets& sets = its->second.sets;
         const int main = sets.find("body");
@@ -444,7 +460,23 @@ bool borrowClip(const CharacterKit& kit, const std::string& body, const std::str
         base = sampleClip(skeleton, *stand, 0, true, asleep);
     }
     const Fit fit = fitBetween(humanoidRig(), from->second.model.skeleton, from->second.roles, skeleton, its->second.roles);
-    out.clip = fitClip(fit, from->second.model.skeleton, *clip, skeleton, base);
+    const Skeleton& other = from->second.model.skeleton;
+    const BodyShape theirShape = kitShape(theirs, from->first), shape = kitShape(kit, body);
+    // (how wide a stride comes out depends on where the feet land as well, so it is measured on the result)
+    constexpr int kTries = 5;
+    constexpr Real kOver = 1.03;
+    const Real most = kit.stride * DEG_TO_RAD;
+    Real by = 1;
+    for (int k = 0; k < kTries; ++k) {
+        out.clip = fitClip(fit, other, *clip, skeleton, base, [&](const Pose& theirPose, Pose& pose) {
+            if (by < 1) shortenStride(shape.limbs, skeleton, by, pose);
+            land(theirShape, other, theirPose, shape, skeleton, pose);
+            carrySkirt(shape.limbs, skeleton, stands, pose);
+        });
+        const Real widest = most > 0 ? widestStride(shape.limbs, skeleton, out.clip) : Real(0);
+        if (widest <= most * kOver) break;
+        by *= most / widest;
+    }
     out.clip.name = name;
     const std::map<std::string, CharacterKit::ClipSource>::const_iterator source = theirs.clips.find(clipName);
     out.source = source == theirs.clips.end() ? CharacterKit::ClipSource{} : source->second;

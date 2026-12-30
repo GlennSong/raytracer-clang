@@ -8,6 +8,7 @@
 #include "components.h"
 #include "world.h"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,10 @@ struct CharacterSpec {
     std::vector<std::string> borrows;   // more clips of other kits that it can play
     Real time = 0;                // ...how far into it (s) it is held while editing, and starts from
     std::string look;             // what it looks at while it plays: "camera", or empty for where its clip has it look
+    struct Hold {
+        Vec3 at, out{0, 1, 0};    // where the palm lies, and which way that surface looks: in the world
+    };
+    std::map<std::string, Hold> holds;   // what a hand is on while it plays, by its role ("hand.L"; ADR-0825)
     bool solid = true;
 };
 

@@ -9,6 +9,7 @@
 // control channel. DebugDrawSystem, later in the frame, draws the lines.
 
 #include "../control/control_commands.h"
+#include "../posed_character.h"
 #include "../system.h"
 
 namespace engine {
@@ -24,6 +25,9 @@ public:
     void render(FrameContext& ctx) override;
     // The capsules sent, over a step of `dt`, to where they are `seconds` after the characters began (a test steps a World itself)
     void moveCapsules(World& world, Real seconds, Real dt);
+
+    // What `who` finds under its feet: whatever stands still, but for its own capsule. Empty without physics.
+    GroundBelow groundFor(World& world, const PosedCharacter& who) const;
 
 private:
     Real since(double time);   // seconds they have played at `time` on the simulation's clock

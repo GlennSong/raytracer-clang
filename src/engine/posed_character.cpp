@@ -24,6 +24,43 @@ std::vector<char> sleepingJoints(const PosedCharacter& who) {
 // From the skeleton's space to the world
 Mat4 stands(const PosedCharacter& who) { return who.at.matrix() * Mat4::scale(who.size, who.size, who.size); }
 
+// The pose stood on the ground there is, and its hands put on what they hold
+void standAndHold(PosedCharacter& who, Real now, anim::Pose& pose) {
+    const anim::Skeleton& skeleton = *who.skeleton;
+    const anim::LimbRig& limbs = *who.limbs;
+    const anim::StanceRules& rules = anim::humanoidRig().stance;
+    const Mat4 toWorld = stands(who), toSelf = toWorld.inverse();
+    const Quat upright = who.at.orientation.inverse();
+
+    std::vector<anim::Footing> ground;
+    if (who.ground && who.feelsGround) {
+        const Real above = rules.step * limbs.leg, below = rules.drop * limbs.leg;
+        for (const Vec3& probe : anim::footProbes(limbs, anim::worldJointMatrices(skeleton, pose))) {
+            anim::Footing f;
+            const Vec3 from = toWorld.transformPoint(Vec3(probe.x, above, probe.z)), to = toWorld.transformPoint(Vec3(probe.x, -below, probe.z));
+            f.found = who.ground(from, to - from, f.at, f.out);
+            f.at = toSelf.transformPoint(f.at);
+            f.out = upright.rotate(f.out);
+            ground.push_back(f);
+        }
+    }
+    const anim::Pose flat = pose;
+    anim::standOn(rules, limbs, skeleton, ground, now, who.stance, pose);
+    anim::carrySkirt(limbs, skeleton, flat, pose);
+
+    const Real dt = now - who.heldAt;
+    const bool glides = who.heldAt >= 0 && dt >= 0 && dt < rules.hold;
+    who.heldAt = now;
+    for (PosedCharacter::Hold& hold : who.holds) {
+        constexpr Real kTakes = 0.96;   // (of the arm's length: nearer than this it takes hold; it lets go when it must)
+        const Vec3 at = toSelf.transformPoint(hold.at), out = upright.rotate(hold.out);
+        const Real far = anim::layHand(limbs, limbs.limbs[hold.limb], skeleton, at, out, 0, pose);
+        const Real goal = who.holdsOn && far < (hold.weight > 0 ? Real(1) : kTakes) ? 1 : 0;
+        hold.weight = glides ? std::clamp(goal, hold.weight - dt / rules.hold, hold.weight + dt / rules.hold) : goal;
+        anim::layHand(limbs, limbs.limbs[hold.limb], skeleton, at, out, smoothstep01(hold.weight), pose);
+    }
+}
+
 // How much of what its lids do comes from clips with blinks of their own, 0 .. 1
 Real recordedBlinks(const PosedCharacter& who, int lid, Real now) {
     Real share = 0;
@@ -94,9 +131,14 @@ const std::vector<Mat4>& poseAt(PosedCharacter& who, Real now) {
 
     // 1. What it plays, and the layers over it
     anim::Pose pose = anim::playedPose(skeleton, who.plays, now, asleep);
+    if (who.live && who.limbs != nullptr) {
+        // 2. No elbow or knee the wrong way; then feet and hands where they have to be
+        anim::limitFolds(*who.limbs, skeleton, pose, asleep);
+        standAndHold(who, now, pose);
+    }
     if (who.live && who.gazeRig != nullptr) {
         const anim::GazeRules& rules = anim::gazeRules();
-        // 2. Where it looks (and the way back from there, once it no longer does)
+        // 3. Where it looks (and the way back from there, once it no longer does)
         constexpr Real kBack = 1e-4;   // (radians, and as a share: nobody sees less)
         const bool away = who.gaze.attention > kBack || std::abs(who.gaze.head.side) > kBack || std::abs(who.gaze.head.up) > kBack;
         if (who.looksAt) {
@@ -107,7 +149,7 @@ const std::vector<Mat4>& poseAt(PosedCharacter& who, Real now) {
         } else {
             who.gaze = {};
         }
-        // 3. Its blinks, last: a shut eye is shut wherever it points
+        // 4. Its blinks, last: a shut eye is shut wherever it points
         if (!who.gazeRig->lids.empty()) {
             const Real own = recordedBlinks(who, who.gazeRig->lids.front().joint, now);
             anim::shutLids(*who.gazeRig, skeleton, anim::blinkAt(rules, now, who.seed) * (1 - own), pose, asleep);

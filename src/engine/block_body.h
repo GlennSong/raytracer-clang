@@ -88,6 +88,9 @@ std::array<PartTransform, BlockBody::kParts> poseBlocks(const BodyPose& pose);
 Quat frameOf(const Vec3& x, const Vec3& y);
 // The fold of a limb from its two halves' orientations (poseBlocks', or a ragdoll's: its hinge is the upper's x).
 Real foldOf(const Quat& upper, const Quat& lower);
+// The fold from straight at which two halves `a` and `b` long span `c` from end to end: none when that is too far, and as
+// much as it takes to come nearest when it is too close.
+Real foldToSpan(Real a, Real b, Real c);
 // THE SKINNED LIMB, folded `fold` radians: one continuous tube -- upper half, the bend, lower half -- in the upper
 // half's frame from poseBlocks with its ROOT JOINT at the origin (the shoulder or hip), unscaled. Placed at the
 // root with the upper's orientation and the pose's scale it covers both halves' blocks.

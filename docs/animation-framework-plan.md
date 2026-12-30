@@ -1,6 +1,6 @@
 # The animation framework: a plan
 
-**Status: approved by Glenn, 2026-12-30. Steps 0 to 3 are done (step 1: ADR-0822, step 2: ADR-0823, step 3: ADR-0824; Natsumi's turn in step 3 waits for her files); step 4 is next.** Branch `claude/character-sandbox`.
+**Status: approved by Glenn, 2026-12-30. Steps 0 to 4 are done (step 1: ADR-0822, step 2: ADR-0823, step 3: ADR-0824, step 4: ADR-0825; Natsumi's turn in step 3 waits for her files); step 5 is next.** Branch `claude/character-sandbox`.
 
 ## Why
 

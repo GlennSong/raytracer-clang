@@ -276,6 +276,8 @@ add_library(engine_core STATIC
     src/engine/anim/playing.cpp          # clips faded into and laid over one another (ADR-0823)
     src/engine/anim/fit.cpp              # a movement made for one body, on another (ADR-0824)
     src/engine/anim/gaze.cpp             # where a character looks, and how it blinks (gaze.lua)
+    src/engine/anim/limbs.cpp            # elbows and knees in their limits, feet on the ground, hands on things (ADR-0825)
+    src/engine/anim/landing.cpp          # where a borrowed movement's hands and feet land (ADR-0825)
     src/engine/anim/rig_roles.cpp
     src/engine/anim/character_kit.cpp
     src/engine/anim/kit_play.cpp         # what a kit person plays: strides, idles, fades (crowd and player)
@@ -991,6 +993,7 @@ add_executable(run_tests
     tests/test_posed_character.cpp
     tests/test_gaze.cpp
     tests/test_fit.cpp
+    tests/test_limbs.cpp
     tests/test_kit_body.cpp
     tests/test_input_map.cpp
     tests/test_ui_text.cpp   # the game UI's words; the watch's readouts (ADR-0250/0251)

@@ -1,6 +1,7 @@
 #ifndef RAYTRACER_ENGINE_ANIM_CHARACTER_KIT_H
 #define RAYTRACER_ENGINE_ANIM_CHARACTER_KIT_H
 
+#include "landing.h"
 #include "rig_roles.h"
 #include "skin_import.h"
 
@@ -51,12 +52,16 @@ struct CharacterKit {
     // the body is drawn, in the file's own materials and pictures, and the outfits and palettes below are empty.
     bool asMade = false;
     Real height = 0;                               // how tall it stands in the world (m); 0: the file's own size
+    Real stride = 0;                               // the widest the thighs open in a movement made for others, whose clothes let
+                                                   // them (degrees; ADR-0825); 0: as wide as it likes
     // `materials` in the manifest: numbers that take the place of the file's own, by the material's name in the file.
     // Put into the bodies' meshes as they load, so whoever draws them reads one material.
     std::map<std::string, std::map<std::string, float>> materials;   // "Leather" -> "coat" -> 0.5
     // `sets` in the manifest: the sets of bones only this character has, by how the bones' names begin, one start or a list
     // (`hair = { bones = "Hair" }`). The bones every person shares are sorted in rigs.lua.
     std::map<std::string, std::vector<std::string>> ownSets;
+    // ...and which of those go with the thighs where no clip moves them (`with_thighs = true`: a skirt; carrySkirt)
+    std::vector<std::string> withThighs;
     std::map<std::string, Body> bodies;            // "adult" -> its rig, meshes, clips
     std::map<std::string, ClipSource> clips;       // by the engine's name for them
     // LOOPS ON THE SPOT by what the person is doing ("wait": stood still a while, alone): each the same length,
@@ -81,6 +86,9 @@ struct CharacterKit {
 CharacterKit loadCharacterKit(const std::string& name);
 // The same from an explicit folder (tests).
 CharacterKit loadCharacterKitFrom(const std::string& dir);
+
+// One of its bodies' arms, legs and skirt, and the places on its skin (ADR-0825)
+BodyShape kitShape(const CharacterKit& kit, const std::string& body);
 
 // ANOTHER KIT'S MOVEMENT, FITTED TO ONE OF THIS KIT'S BODIES (ADR-0824): "catherine/gabriela" is the clip `gabriela` of the
 // kit `catherine`. From that kit's body of the same type, or its first. What it says nothing of (fingers, a skirt) stays

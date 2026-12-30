@@ -181,9 +181,13 @@ void reachTo(BodyPose& pose, BlockBody::Part limb, const Vec3& world) {
     const Vec3 joint = pose.position + pose.orientation.rotate(p.joint * pose.scale);
     pose.dir(k) = reachToward(pose, limb, world);
     const Real a = partLength(limb) * pose.scale, b = partLength(BlockBody::lower(k)) * pose.scale;
-    const Real c = std::clamp((world - joint).length(), std::fabs(a - b) + 1e-4, a + b);
-    // the fold that makes the halves span c: c^2 = a^2 + b^2 + 2ab cos(bend)
-    pose.bend(k) = std::acos(std::clamp((c * c - a * a - b * b) / (2 * a * b), Real(-1), Real(1)));
+    pose.bend(k) = foldToSpan(a, b, (world - joint).length());
+}
+
+Real foldToSpan(Real a, Real b, Real c) {
+    c = std::clamp(c, std::fabs(a - b) + 1e-4, a + b);
+    // c^2 = a^2 + b^2 + 2ab cos(fold)
+    return std::acos(std::clamp((c * c - a * a - b * b) / (2 * a * b), Real(-1), Real(1)));
 }
 
 // THE SKIN: one tube from the root joint to the hand or foot, its cross-section the blocks' (eased from the upper's

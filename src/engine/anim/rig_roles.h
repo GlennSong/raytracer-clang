@@ -10,6 +10,12 @@
 namespace engine {
 namespace anim {
 
+// How a body stands on uneven ground and takes hold of things (`rigs.limbs.<kind>.stance`): degrees, seconds, and lengths
+// as shares of the leg
+struct StanceRules {
+    Real ankle = 0, drop = 0, step = 0, lifted = 0, settle = 0, hold = 0;
+};
+
 // THE STANDARD HUMANOID (ADR-0684, #407): every person's joints named by ROLE ("hips", "thigh.L"), and each family
 // of source rig's names for them -- `rigs.kinds.humanoid` and `rigs.sources.humanoid` in assets/scripts/rigs.lua,
 // the rig tables every kind's joints live in (#191), the only copy (no table in C++). Code that poses a person (the
@@ -30,6 +36,20 @@ struct RigTable {
     // `rigs.fits`: how a movement on one body goes onto another (fit.h)
     std::map<std::string, std::string> lineUp;               // a role whose bone is lined up first -> the one it points at
     std::map<std::string, std::vector<std::string>> sizes;   // a set whose bones slide -> the roles its size is measured along
+    struct Roll {                                            // skin a hand can rest on, round a line (landing.h)
+        std::vector<std::string> of;                         // whose skin
+        std::string from, to;                                // the line; no `to`: up to the top of that skin
+        Real begins = 0, ends = 1;
+    };
+    std::vector<Roll> skin;
+    // `rigs.limbs`: its arms and legs (limbs.h)
+    struct LimbRule {
+        std::string upper, lower, end;
+        Real least = 0, most = 0;   // how far its elbow or knee folds (degrees)
+        bool leg = false;
+    };
+    std::vector<LimbRule> limbs;
+    StanceRules stance;
 
     bool valid() const { return !roles.empty(); }
     int roleIndex(const std::string& role) const;

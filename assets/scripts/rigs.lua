@@ -197,6 +197,35 @@ rigs.fits = {
       body = { "thigh.L", "shin.L", "foot.L" },
       face = { "eye.L", "eye.R" },
     },
+    -- Where a hand can rest, so that one on a hip lands on the other body's hip (ADR-0825): the skin of `of`, rolled round
+    -- the line between two joints (no `to`: up to the top of that skin). `begins` and `ends`: how much of the line, 1 being
+    -- all of it; the trunk's begins below the hips, for the seat.
+    skin = {
+      { of = { "hips", "spine", "chest", "upper_chest", "neck", "shoulder.L", "shoulder.R" }, from = "hips", to = "neck", begins = -0.4, ends = 1.1 },
+      { of = { "head" }, from = "head", begins = 0, ends = 1 },
+      { of = { "thigh.L" }, from = "thigh.L", to = "shin.L", begins = 0, ends = 1 },
+      { of = { "thigh.R" }, from = "thigh.R", to = "shin.R", begins = 0, ends = 1 },
+    },
+  },
+}
+
+-- ARMS AND LEGS (ADR-0825, src/engine/anim/limbs.h): which three joints make one, and how far its elbow or knee folds, in
+-- degrees from straight. Below 0 is past straight: people's elbows go there a little, and Catherine's do in her dance.
+rigs.limbs = {
+  humanoid = {
+    { upper = "upper_arm.L", lower = "forearm.L", ["end"] = "hand.L", least = -20, most = 168 },
+    { upper = "upper_arm.R", lower = "forearm.R", ["end"] = "hand.R", least = -20, most = 168 },
+    { upper = "thigh.L", lower = "shin.L", ["end"] = "foot.L", least = -2, most = 155, leg = true },
+    { upper = "thigh.R", lower = "shin.R", ["end"] = "foot.R", least = -2, most = 155, leg = true },
+    -- Standing on uneven ground. Lengths are shares of the leg, from the hip to the ground.
+    stance = {
+      ankle = 30,       -- the steepest slope a foot lies flat on (degrees)
+      drop = 0.35,      -- the furthest the hips come down for a lower foot
+      step = 0.45,      -- the highest ground a foot is put up on
+      lifted = 0.12,    -- a foot this far off the ground is in the air: it no longer lies along the ground
+      settle = 14,      -- how quickly it follows ground that changes under it (a second: two thirds of the way in 1/14 s)
+      hold = 0.35,      -- how long a hand takes to a thing it holds, and back (s)
+    },
   },
 }
 

@@ -90,6 +90,8 @@ std::vector<Mat4> worldJointMatrices(const Skeleton& skeleton, const Pose& pose)
 
 // Which way each joint is turned in a pose, in the skeleton's own space
 std::vector<Quat> jointTurns(const Skeleton& skeleton, const Pose& pose);
+// Turns one joint by `by`, a turn in the skeleton's space, and everything that hangs from it with it
+void turnJoint(const Skeleton& skeleton, int joint, const Quat& by, Pose& pose);
 
 // world * inverseBind per joint — identity at bind pose. What a skinned
 // vertex is deformed by (P2); rigid per-bone parts use world directly.

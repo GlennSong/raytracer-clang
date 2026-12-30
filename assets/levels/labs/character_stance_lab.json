@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "name": "character_stance_lab",
+  "dayNight": { "dayMinutes": 1440.0, "timeOfDay": 0.4, "weather": "clear" },
+  "environment": { "sky": { "model": "scattering" } },
+  "lighting": {
+    "ambientMultiplier": 0.7,
+    "exposure": 1.0,
+    "sun": { "castsShadow": true, "color": [1.0, 0.98, 0.94], "direction": [0.45, 0.8, 0.4], "intensity": 6.0 }
+  },
+  "render": { "gi": { "on": true, "spacing": [0.5, 2.5] } },
+  "player": {
+    "collider": { "halfHeight": 0.6, "radius": 0.3, "shape": "capsule" },
+    "friction": 0.5,
+    "position": [0.0, 1.2, 4.5]
+  },
+  "entities": [
+    {
+      "id": 1, "name": "floor", "shape": "box",
+      "position": [0.0, -0.2, 0.0], "size": [40.0, 0.4, 40.0],
+      "material": { "albedo": [0.45, 0.45, 0.45], "metallic": 0.0, "roughness": 0.6 },
+      "physics": { "friction": 0.9, "motion": "static", "restitution": 0.0 }
+    },
+    {
+      "id": 2, "name": "slope", "shape": "box",
+      "position": [-2.3516, 0.156, 0.0], "size": [1.8, 0.4, 1.6],
+      "orientation": { "axis": [0.0, 0.0, 1.0], "angleDeg": 14.0 },
+      "material": { "albedo": [0.55, 0.42, 0.3], "metallic": 0.0, "roughness": 0.7 },
+      "physics": { "friction": 0.9, "motion": "static", "restitution": 0.0 }
+    },
+    {
+      "id": 3, "name": "step", "shape": "box",
+      "position": [0.5, 0.11, 0.0], "size": [1.0, 0.22, 1.2],
+      "material": { "albedo": [0.55, 0.42, 0.3], "metallic": 0.0, "roughness": 0.7 },
+      "physics": { "friction": 0.9, "motion": "static", "restitution": 0.0 }
+    },
+    {
+      "id": 4, "name": "rail", "shape": "box",
+      "position": [2.53, 1.075, 0.0], "size": [0.05, 0.05, 2.0],
+      "material": { "albedo": [0.55, 0.42, 0.3], "metallic": 0.0, "roughness": 0.5 },
+      "physics": { "friction": 0.5, "motion": "static", "restitution": 0.0 }
+    },
+    {
+      "id": 5, "name": "rail post front", "shape": "box",
+      "position": [2.53, 0.525, 0.95], "size": [0.05, 1.05, 0.05],
+      "material": { "albedo": [0.55, 0.42, 0.3], "metallic": 0.0, "roughness": 0.5 },
+      "physics": { "friction": 0.5, "motion": "static", "restitution": 0.0 }
+    },
+    {
+      "id": 6, "name": "rail post back", "shape": "box",
+      "position": [2.53, 0.525, -0.95], "size": [0.05, 1.05, 0.05],
+      "material": { "albedo": [0.55, 0.42, 0.3], "metallic": 0.0, "roughness": 0.5 },
+      "physics": { "friction": 0.5, "motion": "static", "restitution": 0.0 }
+    },
+    {
+      "id": 7, "name": "Catherine on a slope", "shape": "character", "position": [-2.4, 0.35, 0.0],
+      "character": { "kit": "catherine", "clip": "lowpoly/look_about", "borrows": ["lowpoly/walk", "lowpoly/run"] }
+    },
+    {
+      "id": 8, "name": "Catherine on a step", "shape": "character", "position": [0.0, 0.0, 0.0],
+      "character": { "kit": "catherine", "clip": "lowpoly/look_about", "borrows": ["lowpoly/walk", "lowpoly/run"] }
+    },
+    {
+      "id": 9, "name": "Catherine at a rail", "shape": "character", "position": [2.2, 0.0, 0.0],
+      "character": {
+        "kit": "catherine", "clip": "lowpoly/look_about", "borrows": ["lowpoly/walk", "lowpoly/run"],
+        "holds": { "hand.L": { "at": [2.53, 1.1, 0.1], "out": [0.0, 1.0, 0.0] } }
+      }
+    }
+  ]
+}

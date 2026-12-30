@@ -35016,3 +35016,53 @@ Her skirt holds still, so her thighs come through it in a stride (steps 4 and 5)
 her (step 7).
 
 **Look at this again if** a character arrives whose rest pose is neither of these, such as one modelled sitting.
+
+## ADR-0825 — Feet stand on the ground there is, hands reach what they hold, and joints keep to their limits
+
+**Status: built, 2026-12-30.** Step 4 of `docs/animation-framework-plan.md`.
+
+**The problem.** A movement knows only the flat floor and the body it was recorded on. On a slope Catherine's boots hung in the air or sank
+in. A borrowed movement (ADR-0824) put her feet up to 9 cm off the floor, and the city person's hands missed the hips they should rest
+on. She could not hold on to anything. And a city person's long stride pushed her thighs out through her tight dress.
+
+**Words used here.** *Limb*: an arm or a leg, as two bones and the hand or foot at the end. *Reach*: moving that end to a chosen point by
+bending the elbow or knee and swinging the whole limb. Others call it inverse kinematics, or IK. *Palm* and *sole*: the places on the
+skin that touch, found once from the model itself.
+
+**Decision.** The work is split by when the answer can be known.
+
+*Once, when a movement is borrowed* (`anim/landing.h`), so it costs nothing while it plays:
+
+1. *Feet go as high over the floor as they did on the first body,* scaled by leg length, and the hips go with the foot that stands.
+2. *A palm close to the first body goes to the same place on the new one.* Each body's skin is marked at the same places round the trunk, head and
+   thighs. The nearer the palm is to the skin, the more it goes by these marks; away from the body the arm's own turns decide.
+3. *A tight dress shortens the stride.* `stride` in `character.lua` is the furthest her thighs open, in degrees. The thighs and the feet are
+   both brought in, and the result is measured and corrected up to five times, because setting a foot down opens the thighs again.
+
+*Every frame in Play* (`anim/limbs.h`), because the ground and the thing held may be anything:
+
+4. *Elbows and knees stay inside their limits,* so none bends backwards.
+5. *Feet stand on what is under them.* Two rays go down from each foot to the physics world. The foot goes to that height and lies along it,
+   and the hips come down when the lower foot could not reach. On flat ground the pose is left exactly as it was.
+6. *A hand holds a point* given in the level (`"holds": {"hand.L": {"at": [...], "out": [...]}}`). It takes about a third of a second to get
+   there. If the point is further than the arm is long, the hand lets go, or never takes hold. She does not lean or step towards it.
+
+*In both,* the skirt goes with the thighs where no recording moves it (`with_thighs` in `character.lua`), more towards the hem, and never closer
+to a thigh than it was. The rule is the phone app's.
+
+The limits, the ground's numbers and the places on the skin are data in `assets/scripts/rigs.lua` (`rigs.limbs`, `rigs.fits`).
+
+**Not taken.** Putting borrowed feet right every frame: the same answer each time, paid for each time. Holding the skirt still until step 5: with
+the city's standing pose, her thighs tore the hem open even on the flat.
+
+**Measured.** The lowest point of the body over the floor, 60 moments of each clip: the city person's dance -1.3 to +3.6 cm (was -3.4 to +3.8),
+Catherine's borrowed walk -0.6 to +1.9 (was +0.5 to +3.5), her run +0.9 to +4.8 (was +0.9 to +9.1; the city's own run is 0 to +3.5). Her thighs
+open 33 degrees in the walk (was 49) and 34 in the run (was 58), against 30 asked for. Over the dance, the city person's hands point within 10
+degrees of the way hers do half the time and 24 degrees nine times in ten. The every-frame part takes about 0.16 ms of processor time for Catherine
+on a busy Mac, without the rays to the ground; reading her clip takes 0.04.
+
+**Not done.** The sprint still opens her thighs 45 degrees (was 93): five corrections do not reach 30. Hands hold a point, not a thing that moves
+or a shape the fingers close round. Only `PosedCharacter` has this. The player keeps a reach of its own (`KitBody::aimLimb`), a second way of doing one job, until
+step 6 moves the player onto these steps; it is on the list in `docs/duplicate-sweep.md`.
+
+**Look at this again if** many such characters are on screen at once: each foot costs two rays a frame.

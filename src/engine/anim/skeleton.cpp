@@ -78,6 +78,14 @@ std::vector<Quat> jointTurns(const Skeleton& skeleton, const Pose& pose) {
     return out;
 }
 
+void turnJoint(const Skeleton& skeleton, int joint, const Quat& by, Pose& pose) {
+    Quat above;
+    for (int j = skeleton.joint(joint).parent; j >= 0; j = skeleton.joint(j).parent)
+        above = pose.locals[static_cast<size_t>(j)].orientation * above;
+    Quat& local = pose.locals[static_cast<size_t>(joint)].orientation;
+    local = (above.inverse() * by * above * local).normalized();
+}
+
 std::vector<Mat4> skinningMatrices(const Skeleton& skeleton,
                                    const std::vector<Mat4>& world) {
     const std::vector<Mat4>& inverseBind = skeleton.inverseBind();

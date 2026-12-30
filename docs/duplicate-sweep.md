@@ -88,6 +88,10 @@ Before the waves: the `ride` verb was handled twice; one handler (48518900).
   (`RoadMesh::albedo`, set in `lanes_builder.cpp`). The renderers multiply the two, so every road colour is squared and
   asphalt comes out near black. One of them should be white. Found 2026-12-24; it changes the look of every road on
   every backend, so it waits for Glenn.
+- Bringing a hand or foot to a point is done twice: `bringEnd` (`anim/limbs.h`, ADR-0825) for a character with a full
+  skeleton, and `KitBody::aimLimb` for the player, whose pose starts from ten blocks. Only the sum for the elbow's or
+  knee's bend is shared with the blocks (`foldToSpan`). The player's goes when the player moves onto the same steps:
+  step 6 of `docs/animation-framework-plan.md`. Found 2026-12-30.
 
 ## Waiting on the batched re-bake
 

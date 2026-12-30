@@ -8,10 +8,11 @@ character = {
   bodies = { adult = "catherine.glb" },
   as_made = true,                 -- every mesh, in the file's own materials and pictures
   height = 1.911,                 -- m, to the top of her cap: 6'0" of her and 4.5 % of cap, as the phone app has her
+  stride = 30,                    -- degrees her thighs open in a walk or a run made for others: her dress is tight (ADR-0825)
   -- Her bones that no other character has, by how their names begin. Those everyone shares are sorted in rigs.lua.
   sets = {
     hair = { bones = "Hair" },
-    skirt = { bones = "Skirt" },
+    skirt = { bones = "Skirt", with_thighs = true },   -- it goes with her legs where no clip moves it (ADR-0825)
     zips = { bones = "Zip" },
   },
   -- The dance is a file of its own (character_kit.h, ClipSource). She ends it 1.7 m from where she began, so she keeps

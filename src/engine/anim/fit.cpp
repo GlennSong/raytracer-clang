@@ -9,6 +9,10 @@ namespace {
 
 Vec3 placeOf(const Mat4& joint) { return joint.transformPoint(Vec3(0, 0, 0)); }
 
+// To the last bit
+bool sameKey(const Vec3& a, const Vec3& b) { return (a - b).lengthSquared() <= 0; }
+bool sameKey(const Quat& a, const Quat& b) { return std::equal(&a.x, &a.x + 4, &b.x); }
+
 // How far it is along the roles of `chain`, joint to joint; 0 when it lacks one
 Real lengthOf(const RigTable& table, const std::vector<std::string>& chain, const std::vector<Mat4>& rest, const RoleMap& roles) {
     Real length = 0;
@@ -98,7 +102,8 @@ Pose fitPose(const Fit& fit, const Skeleton& from, const Pose& pose, const Skele
     return out;
 }
 
-Clip fitClip(const Fit& fit, const Skeleton& from, const Clip& clip, const Skeleton& to, const Pose& base) {
+Clip fitClip(const Fit& fit, const Skeleton& from, const Clip& clip, const Skeleton& to, const Pose& base,
+             const std::function<void(const Pose& theirs, Pose& pose)>& after) {
     Clip out;
     if (!fit.valid() || !clip.valid()) return out;
     out.name = clip.name;
@@ -113,31 +118,27 @@ Clip fitClip(const Fit& fit, const Skeleton& from, const Clip& clip, const Skele
     std::sort(times.begin(), times.end());
     times.erase(std::unique(times.begin(), times.end()), times.end());
 
-    for (int j = 0; j < to.jointCount(); ++j) {
-        const Fit::Bone& bone = fit.bones[static_cast<size_t>(j)];
-        const Transform& still = base.locals[static_cast<size_t>(j)];
-        ClipChannel c;
-        c.joint = j;
-        if (bone.turnsWith >= 0) c.tR = times;
-        else {
-            c.tR = {clip.start};
-            c.R = {still.orientation};
-        }
-        if (bone.slidesWith >= 0) c.tT = times;
-        else {
-            c.tT = {clip.start};
-            c.T = {still.position};
-        }
-        out.channels.push_back(std::move(c));
-    }
+    out.channels.resize(static_cast<size_t>(to.jointCount()));
     for (const Real t : times) {
-        const Pose pose = fitPose(fit, from, sampleClip(from, clip, t - clip.start, false), to, base);
-        for (ClipChannel& c : out.channels) {
-            const Fit::Bone& bone = fit.bones[static_cast<size_t>(c.joint)];
-            const Transform& local = pose.locals[static_cast<size_t>(c.joint)];
-            if (bone.turnsWith >= 0) c.R.push_back(local.orientation);
-            if (bone.slidesWith >= 0) c.T.push_back(local.position);
+        const Pose theirs = sampleClip(from, clip, t - clip.start, false);
+        Pose pose = fitPose(fit, from, theirs, to, base);
+        if (after) after(theirs, pose);
+        for (size_t j = 0; j < out.channels.size(); ++j) {
+            out.channels[j].R.push_back(pose.locals[j].orientation);
+            out.channels[j].T.push_back(pose.locals[j].position);
         }
+    }
+    // One key is enough for what never moves
+    const auto keyed = [&](auto& keys, std::vector<Real>& at) {
+        const bool still = std::all_of(keys.begin(), keys.end(), [&](const auto& k) { return sameKey(k, keys.front()); });
+        if (still) keys.resize(1);
+        at = still ? std::vector<Real>{clip.start} : times;
+    };
+    for (size_t j = 0; j < out.channels.size(); ++j) {
+        ClipChannel& c = out.channels[j];
+        c.joint = static_cast<int>(j);
+        keyed(c.R, c.tR);
+        keyed(c.T, c.tT);
     }
     return out;
 }

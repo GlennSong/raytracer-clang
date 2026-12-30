@@ -83,15 +83,6 @@ struct Facing {
     Quat turn(const GazeAngle& a) const { return Quat::fromAxisAngle(up, -a.side) * Quat::fromAxisAngle(side, a.up); }
 };
 
-// Turns one joint by `by`, a turn in the skeleton's space, and everything that hangs from it with it
-void turnJoint(const Skeleton& skeleton, int joint, const Quat& by, Pose& pose) {
-    Quat above;
-    for (int j = skeleton.joint(joint).parent; j >= 0; j = skeleton.joint(j).parent)
-        above = pose.locals[static_cast<size_t>(j)].orientation * above;
-    Quat& local = pose.locals[static_cast<size_t>(joint)].orientation;
-    local = (above.inverse() * by * above * local).normalized();
-}
-
 GazeAngle within(const GazeAngle& a, const GazeRules::Reach& r) {
     return {std::clamp(a.side, -r.side * kRadians, r.side * kRadians), std::clamp(a.up, -r.down * kRadians, r.up * kRadians)};
 }

@@ -90,7 +90,31 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
         }
     }
     lua_settop(L, base + 1);
-    // fits[kind] = { line_up = { role = the role it points at }, sizes = { set = { role, role, ... } } }
+    // (fields of the table on top of the stack)
+    const auto text = [&](const char* field) {
+        lua_getfield(L, -1, field);
+        const std::string s = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "";
+        lua_pop(L, 1);
+        return s;
+    };
+    const auto number = [&](const char* field) {
+        lua_getfield(L, -1, field);
+        const Real n = static_cast<Real>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        return n;
+    };
+    const auto names = [&] {   // (the table itself, a list)
+        std::vector<std::string> list;
+        const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, -1));
+        for (lua_Integer i = 1; i <= n; i++) {
+            lua_rawgeti(L, -1, i);
+            if (lua_type(L, -1) == LUA_TSTRING) list.push_back(lua_tostring(L, -1));
+            lua_pop(L, 1);
+        }
+        return list;
+    };
+    // fits[kind] = { line_up = { role = the role it points at }, sizes = { set = { role, role, ... } },
+    //                skin = { { of = { role, ... }, from =, to =, begins =, ends = }, ... } }
     lua_getfield(L, -1, "fits");
     if (lua_istable(L, -1)) lua_getfield(L, -1, kind.c_str());
     if (lua_istable(L, -1)) {
@@ -107,18 +131,45 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
         if (lua_istable(L, -1)) {
             lua_pushnil(L);
             while (lua_next(L, -2)) {
-                if (lua_type(L, -2) == LUA_TSTRING && lua_istable(L, -1)) {
-                    std::vector<std::string>& chain = out.sizes[lua_tostring(L, -2)];
-                    const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, -1));
-                    for (lua_Integer i = 1; i <= n; i++) {
-                        lua_rawgeti(L, -1, i);
-                        if (lua_type(L, -1) == LUA_TSTRING) chain.push_back(lua_tostring(L, -1));
-                        lua_pop(L, 1);
-                    }
-                }
+                if (lua_type(L, -2) == LUA_TSTRING && lua_istable(L, -1)) out.sizes[lua_tostring(L, -2)] = names();
                 lua_pop(L, 1);
             }
         }
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "skin");
+        const lua_Integer n = lua_istable(L, -1) ? static_cast<lua_Integer>(lua_rawlen(L, -1)) : 0;
+        for (lua_Integer i = 1; i <= n; i++) {
+            lua_rawgeti(L, -1, i);
+            if (lua_istable(L, -1)) {
+                RigTable::Roll roll{{}, text("from"), text("to"), number("begins"), number("ends")};
+                lua_getfield(L, -1, "of");
+                if (lua_istable(L, -1)) roll.of = names();
+                lua_pop(L, 1);
+                if (roll.ends > roll.begins) out.skin.push_back(roll);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_settop(L, base + 1);
+    // limbs[kind] = { { upper =, lower =, ["end"] =, least =, most =, leg = }, ..., stance = { ankle =, ... } }
+    lua_getfield(L, -1, "limbs");
+    if (lua_istable(L, -1)) lua_getfield(L, -1, kind.c_str());
+    if (lua_istable(L, -1)) {
+        const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, -1));
+        for (lua_Integer i = 1; i <= n; i++) {
+            lua_rawgeti(L, -1, i);
+            if (lua_istable(L, -1)) {
+                RigTable::LimbRule limb{text("upper"), text("lower"), text("end"), number("least"), number("most"), false};
+                lua_getfield(L, -1, "leg");
+                limb.leg = lua_toboolean(L, -1);
+                lua_pop(L, 1);
+                out.limbs.push_back(limb);
+            }
+            lua_pop(L, 1);
+        }
+        lua_getfield(L, -1, "stance");
+        if (lua_istable(L, -1))
+            out.stance = {number("ankle"), number("drop"), number("step"), number("lifted"), number("settle"), number("hold")};
     }
     lua_settop(L, base);
     if (out.roles.empty() && error) *error = "rigs.kinds." + kind + " lists no joints";

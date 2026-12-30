@@ -6,12 +6,14 @@
 // (poseAt, ADR-0823). `now` everywhere is the character's own clock: seconds since it began.
 
 #include "anim/gaze.h"
+#include "anim/limbs.h"
 #include "anim/playing.h"
 #include "anim/rig_roles.h"
 #include "anim/skeleton.h"
 #include "components.h"
 #include "world.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -30,8 +32,11 @@ struct Movement {
     bool blinks = false;              // it has blinks of its own
 };
 
+// The first ground a ray meets on its way from `from`, `way` long. False: none.
+using GroundBelow = std::function<bool(const Vec3& from, const Vec3& way, Vec3& at, Vec3& out)>;
+
 struct PosedCharacter {
-    std::string name;                 // its kit, for a list of who is there
+    std::string name;                // its kit, for a list of who is there
     std::shared_ptr<const anim::Skeleton> skeleton;
     std::shared_ptr<const std::map<std::string, Movement>> movements;
     std::shared_ptr<const anim::BoneSets> sets;   // which of its bones belong together (ADR-0822); null: not sorted
@@ -51,6 +56,18 @@ struct PosedCharacter {
     Real capsuleMiddle = 0;           // ...its middle, above the feet
     int hips = -1;                    // ...the joint it stands under; -1: it stays at `at`
 
+    std::shared_ptr<const anim::LimbRig> limbs;   // its arms and legs (ADR-0825); null: they go as the clip has them
+    GroundBelow ground;               // the ground there is, in the world; none: as flat as the clip's own
+    bool feelsGround = true;          // ...its feet go by it
+    struct Hold {
+        size_t limb = 0;              // the arm, in `limbs`
+        Vec3 at, out;                 // where its palm lies, and which way that surface looks: in the world
+        Real weight = 0;              // 0: the hand goes as the clip has it .. 1: it holds on
+    };
+    std::vector<Hold> holds;          // what its hands are on, whenever that is in reach
+    bool holdsOn = true;
+    anim::Stance stance;              // where its feet have got to
+    Real heldAt = -1;                 // ...and the moment its hands were last moved on
     anim::Gaze gaze;                  // where its head and eyes have got to
     std::vector<Mat4> bones;          // its last pose: where each bone is, in the skeleton's space
     Real shownAt = -1;                // the moment its meshes were last given (-1: none)...
@@ -67,8 +84,9 @@ void stopLayers(PosedCharacter& who, Real now, bool fades = true);
 // Puts one of its sets to sleep, or wakes it. False: it has no such set.
 bool setAsleep(PosedCharacter& who, const std::string& set, bool asleep);
 
-// ITS POSE: what it plays, then where it looks, then its blinks (ADR-0823). Moves its gaze on to `now`, leaves the pose in
-// `bones`, and drops what no longer shows of what it plays.
+// ITS POSE: what it plays, then elbows and knees inside their limits, feet on the ground and hands on what they hold
+// (ADR-0825), then where it looks, then its blinks (ADR-0823). Moves all of that on to `now`, leaves the pose in `bones`, and
+// drops what no longer shows of what it plays.
 const std::vector<Mat4>& poseAt(PosedCharacter& who, Real now);
 // That pose as the renderer is given it (posed_mesh.h's rows)
 std::vector<float> poseRows(PosedCharacter& who, Real now);

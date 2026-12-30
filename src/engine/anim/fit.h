@@ -4,6 +4,7 @@
 #include "clip.h"
 #include "rig_roles.h"
 
+#include <functional>
 #include <vector>
 
 namespace engine {
@@ -27,8 +28,10 @@ Fit fitBetween(const RigTable& table, const Skeleton& from, const RoleMap& fromR
 
 // `pose` of the one, on the other. What the fit does not reach is as in `base`, a pose of the new body.
 Pose fitPose(const Fit& fit, const Skeleton& from, const Pose& pose, const Skeleton& to, const Pose& base);
-// The whole clip, keyed wherever the old one was
-Clip fitClip(const Fit& fit, const Skeleton& from, const Clip& clip, const Skeleton& to, const Pose& base);
+// The whole clip, keyed wherever the old one was. `after`: what is done to each pose once it is fitted, given the one it
+// came from (landing.h).
+Clip fitClip(const Fit& fit, const Skeleton& from, const Clip& clip, const Skeleton& to, const Pose& base,
+             const std::function<void(const Pose& theirs, Pose& pose)>& after = {});
 
 }  // namespace anim
 }  // namespace engine

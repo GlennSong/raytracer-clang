@@ -75,6 +75,14 @@ bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, cons
         for (const char letter : spec.kit) who.seed = hashPair(who.seed, static_cast<uint8_t>(letter));
         who.watchesCamera = spec.look == "camera";
         if (!spec.look.empty() && !who.watchesCamera) LOG_WARN << "[characters] '" << spec.kit << "' cannot look at '" << spec.look << "': only at the \"camera\"";
+        who.limbs = std::make_shared<const anim::LimbRig>(anim::kitShape(kit, spec.body).limbs);
+        for (const std::pair<const std::string, CharacterSpec::Hold>& hold : spec.holds) {
+            const int hand = body->second.roles.joint(anim::humanoidRig(), hold.first);
+            size_t arm = 0;
+            while (arm < who.limbs->limbs.size() && (who.limbs->limbs[arm].leg || who.limbs->limbs[arm].end != hand)) ++arm;
+            if (arm < who.limbs->limbs.size()) who.holds.push_back({arm, hold.second.at, hold.second.out, 0});
+            else LOG_WARN << "[characters] '" << spec.kit << "' has no '" << hold.first << "' to hold anything with";
+        }
         who.at = at;
         who.size = size;
         who.hips = body->second.roles.joint(anim::humanoidRig(), "hips");
