@@ -34844,3 +34844,29 @@ clouds' time (43 ms to 39, 61 to 55, on a busy machine): the near clouds are mos
 
 **Not done.** Metal only. Vulkan shares the split march, which has not been compiled there. Drifting clouds and flying towards them were
 looked at only briefly. Clouds seen in front of far land are still marched whole. Not looked at in the city, or with storms.
+
+## ADR-0816 — Each cloud ray is marched every fourth frame, and carried along in between (Metal)
+
+**Context.** The clouds cost an M3 20 ms and more a frame in an open view, nearly all of it the march. The dome (ADR-0815) helps only with
+the far ones, and most of the time goes on the near.
+
+**Decision.** `Renderer::cloudMarchEvery` (4; 1 is every ray every frame, 2 a chequerboard): each frame marches one pixel of each 2 x 2 of the
+clouds' half-size picture, a different one each time. The others are last frame's, read where that cloud was then.
+
+- *Side by side.* The marched pixels are drawn into a corner of the picture, a quarter of its size. Scattered among pixels that do
+  nothing they would cost as much as all of them: a GPU's threads wait for each other.
+- *With the wind.* The history now allows for the drift, not only for the camera, or a cloud would be dragged. That reads it between its
+  texels every frame, which blurred the clouds plainly in the city, so it is read by a Catmull-Rom curve.
+- *New sky.* Each pixel counts its rays. One that has just come into view goes by the few it has had, the latest most, and is
+  softened by its neighbours until it has had four. Before, its first ray's grain stayed for as long as an old pixel keeps its history; Glenn saw it swinging
+  the camera round. This holds at every setting.
+- After a jump of the camera, and in a headset, every ray is marched.
+
+`clouds every <1|2|4>` and the Debug window's Clouds switch it live.
+
+**What it gives.** In `cloud_lab` the clouds went from 30, 25 and 37 ms to 14, 10 and 15 (three views, before the last two points above were
+added). With it on, the dome saves less than it costs. The upscaler's speed in the same log line tells how fast the GPU was running:
+compare times only where that is the same, and never with two viewers open.
+
+**Not done.** Vulkan marches every pixel every frame and allows for no drift; the text is `clouds.metal`'s. Flying through a cloud was not
+looked at closely.

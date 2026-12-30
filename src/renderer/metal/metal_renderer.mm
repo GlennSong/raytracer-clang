@@ -1297,6 +1297,7 @@ struct MetalRenderer::Impl {
     id<MTLTexture> cloudTexture;          // half-res RGBA16Float: this frame's march (S.rgb, T.a)
     id<MTLTexture> cloudDepthTexture;     // half-res R32Float: the distance to each pixel's cloud (-1: none)
     id<MTLTexture> cloudHistTexture[2];   // half-res RGBA16Float: the resolved clouds, this frame's and last frame's
+    id<MTLTexture> cloudRaysTexture[2];   // half-res R16Float: how many rays each of their pixels has had (ADR-0816)
     // THE CLOUD DOME (ADR-0815): the clouds past some 8 km in a picture of the whole sky, a part made again each frame
     id<MTLComputePipelineState> cloudDomePipeline;
     id<MTLTexture> cloudDome, cloudDomeDepth;   // (the clouds' light and what they let through; how far off they are)
@@ -1322,7 +1323,7 @@ struct MetalRenderer::Impl {
     VolumetricCloudParams cloudParams;    // level opt-in, copied in setLights
     bool cloudsActive = false;
     void writeCloudShadow();              // the clouds' shadow on the ground, into this frame's lights
-    void drawClouds(int stepsOverride, const float* flash, bool keepHistory);
+    void drawClouds(int stepsOverride, int every, const float* flash, bool keepHistory);
 
     // Screen-space reflections (SSR)
     id<MTLTexture> ssrTexture;         // RGBA16Float — SSR result (rgb=color, a=confidence)
@@ -2145,6 +2146,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
             d.vertexFunction = cloudVert;
             d.fragmentFunction = cloudResolveFrag;
             d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+            d.colorAttachments[1].pixelFormat = MTLPixelFormatR16Float;
             impl->cloudResolvePipeline = [impl->device newRenderPipelineStateWithDescriptor:d error:&error];
             if (!impl->cloudResolvePipeline) NSLog(@"Cloud history pipeline error: %@", error);
         }
@@ -3879,7 +3881,7 @@ void MetalRenderer::Impl::updateCloudDome(const CloudMarchParams& cu) {
 // March at half size (rgb the light the clouds add, a the share of the scene that shows through), blend that with last
 // frame's, and lay the result over the lit scene -- before the post computes, so SSR/bloom/DOF all see the clouded
 // scene. `keepHistory` is off with a headset's two eyes: there is one history, and each eye would read the other's.
-void MetalRenderer::Impl::drawClouds(int stepsOverride, const float* flash, bool keepHistory) {
+void MetalRenderer::Impl::drawClouds(int stepsOverride, int every, const float* flash, bool keepHistory) {
     const int halfW = std::max(framebufferWidth / 2, 1), halfH = std::max(framebufferHeight / 2, 1);
     if (!cloudTexture || (int)cloudTexture.width != halfW || (int)cloudTexture.height != halfH) {
         MTLTextureDescriptor* d = [MTLTextureDescriptor
@@ -3888,6 +3890,8 @@ void MetalRenderer::Impl::drawClouds(int stepsOverride, const float* flash, bool
         d.storageMode = MTLStorageModePrivate;
         cloudTexture = [device newTextureWithDescriptor:d];
         for (auto& t : cloudHistTexture) t = [device newTextureWithDescriptor:d];
+        d.pixelFormat = MTLPixelFormatR16Float;
+        for (auto& t : cloudRaysTexture) t = [device newTextureWithDescriptor:d];
         d.pixelFormat = MTLPixelFormatR32Float;
         cloudDepthTexture = [device newTextureWithDescriptor:d];
         cloudHistory.valid = false;   // (new pictures hold nothing to blend with)
@@ -3951,7 +3955,21 @@ void MetalRenderer::Impl::drawClouds(int stepsOverride, const float* flash, bool
     view.dome = kDome && kDome[0] != '0' && cloudDomePipeline && (!kTurns || (frameCount / kTurnFrames) % 2 == 0);
     view.domeShown = kDome && std::string(kDome) == "show";
     if (kTurns && frameCount % kTurnFrames == 0) NSLog(@"[clouds] dome %s", view.dome ? "on" : "off");
+    // How far the wind took the clouds since last frame, and which rays' turn it is: all of them where no history will do
+    const Vec3 blown = cloudHistory.valid ? Vec3(cp.driftX - cloudHistory.driftX, 0.0, cp.driftZ - cloudHistory.driftZ) : Vec3();
+    const uint64_t turnOf = cloudHistory.frames;
     const CloudMarchParams cu = cloudMarchParams(cp, view, cloudHistory);
+    const CloudTurn rays = cloudTurn(cu.frame[1] > 0.0f ? every : 1, turnOf);
+    CloudTurnUniforms tu = {};
+    tu.block = simd_make_uint2(rays.block[0], rays.block[1]);
+    tu.pixel = simd_make_uint2(rays.pixel[0], rays.pixel[1]);
+    tu.size = simd_make_uint2(static_cast<uint32_t>(halfW), static_cast<uint32_t>(halfH));
+    tu.blown = simd_make_float2(static_cast<float>(blown.x), static_cast<float>(blown.z));
+    // (a pixel marched less often keeps less, or it would take `every` times as long to follow a change; not so much less
+    // that its grain shows: half way)
+    constexpr float kYoungRays = 4.0f;
+    tu.young = keepHistory ? kYoungRays : 0.0f;
+    tu.keep = std::pow(cu.frame[1], std::sqrt(static_cast<float>(rays.block[0] * rays.block[1])));
     if (view.dome) updateCloudDome(cu);
 
     const auto fullscreen = [&](id<MTLTexture> target, id<MTLTexture> second, MTLLoadAction load,
@@ -3981,18 +3999,24 @@ void MetalRenderer::Impl::drawClouds(int stepsOverride, const float* flash, bool
     [marchEnc setFragmentTexture:cloudDome atIndex:6];
     [marchEnc setFragmentTexture:cloudDomeDepth atIndex:7];
     [marchEnc setFragmentBytes:&cu length:sizeof(cu) atIndex:0];
+    [marchEnc setFragmentBytes:&tu length:sizeof(tu) atIndex:1];
+    // (the marched pixels side by side in the picture's corner: among pixels that do nothing they would cost as much as all)
+    [marchEnc setViewport:MTLViewport{0.0, 0.0, static_cast<double>((halfW + tu.block.x - 1) / tu.block.x),
+                                      static_cast<double>((halfH + tu.block.y - 1) / tu.block.y), 0.0, 1.0}];
     [marchEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [marchEnc endEncoding];
 
     const int last = cloudHistCur;
     cloudHistCur = 1 - last;
     id<MTLRenderCommandEncoder> resolveEnc =
-        fullscreen(cloudHistTexture[cloudHistCur], nil, MTLLoadActionDontCare, cloudResolvePipeline);
+        fullscreen(cloudHistTexture[cloudHistCur], cloudRaysTexture[cloudHistCur], MTLLoadActionDontCare, cloudResolvePipeline);
     [resolveEnc setFragmentTexture:cloudTexture atIndex:0];
     [resolveEnc setFragmentTexture:cloudHistTexture[last] atIndex:1];
     [resolveEnc setFragmentTexture:depthTexture atIndex:2];
     [resolveEnc setFragmentTexture:cloudDepthTexture atIndex:3];
+    [resolveEnc setFragmentTexture:cloudRaysTexture[last] atIndex:4];
     [resolveEnc setFragmentBytes:&cu length:sizeof(cu) atIndex:0];
+    [resolveEnc setFragmentBytes:&tu length:sizeof(tu) atIndex:1];
     [resolveEnc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [resolveEnc endEncoding];
 
@@ -7737,7 +7761,7 @@ void MetalRenderer::endFrame() {
         }
     }
     if (cloudsOn) {
-        impl->drawClouds(cloudStepsOverride, lightningFlash, xrViewsToRender <= 1);
+        impl->drawClouds(cloudStepsOverride, cloudMarchEvery, lightningFlash, xrViewsToRender <= 1);
     }
 
     // How bright the scene came out, for the exposure to follow (not a debug view's false colours)

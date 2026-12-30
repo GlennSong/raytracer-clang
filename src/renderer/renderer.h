@@ -1421,6 +1421,8 @@ public:
     bool skyScatteringEnabled = true;
     bool volumetricCloudsEnabled = true;
     int  cloudStepsOverride = 0;
+    // each cloud ray is marched again every so many frames (1, 2 or 4) and carried along in between (ADR-0816; Metal)
+    int  cloudMarchEvery = 4;
     // THE WIND (ADR-0337, engine/wind.h): set each frame by DayNightSystem from the weather -- where the air goes (x, z,
     // unit), m/s at 10 m, and how squally. The clouds drift along it, grass and trees sway with it, the sea's wave
     // trains turn to it and grow with it.

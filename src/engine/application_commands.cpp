@@ -603,13 +603,13 @@ void Application::registerSkyVerbs() {
     });
 
     commandTable.add("clouds", "clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>] "
-                     "[cirrus <0-1>] [veil <0-1>] [ripples <0-1>]",
+                     "[cirrus <0-1>] [veil <0-1>] [ripples <0-1>] [every <1|2|4>]",
                      "Set the cloud deck live: on or off, coverage, density, scale, wind, and the high clouds. Kept with the deck's settings.",
                      [this](const ControlCommand& cmd) -> std::string {
         // A CloudsRequest for DayNightSystem; a knob not named is left alone.
         // Under `weather` other than off the weather drives the deck instead.
         const char* usage = "err usage: clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>] "
-                     "[cirrus <0-1>] [veil <0-1>] [ripples <0-1>]";
+                     "[cirrus <0-1>] [veil <0-1>] [ripples <0-1>] [every <1|2|4>]";
         if (cmd.args.empty()) return usage;
         CloudsRequest r;
         for (size_t i = 0; i < cmd.args.size(); ++i) {
@@ -618,6 +618,8 @@ void Application::registerSkyVerbs() {
             double v;
             if (i + 1 >= cmd.args.size() || !num(cmd.args[i + 1], v) || v < 0) return usage;
             ++i;
+            if (k == "every" && v != 1 && v != 2 && v != 4) return usage;
+            if (k == "every") { rendererPtr->cloudMarchEvery = static_cast<int>(v); continue; }   // (the drawing's, not the sky's)
             if (k == "coverage") r.coverage = v;
             else if (k == "density") r.density = v;
             else if (k == "scale") r.scale = v;

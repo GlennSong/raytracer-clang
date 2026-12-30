@@ -578,6 +578,17 @@ struct BloomUniforms {
     float threshold, knee;   // in the picture's own (pre-exposed) units
 };
 
+// Which of the clouds' rays are marched this frame (cloud_march_params.h cloudTurn), and how the rest are carried along
+struct CloudTurnUniforms {
+    simd_uint2  block;   // one pixel of each block this size...
+    simd_uint2  pixel;   // ...this one (in a block of 2 x 1, the other one in every other row)
+    simd_uint2  size;    // the clouds' picture, whole
+    simd_float2 blown;   // how far the wind took the clouds since last frame, x and z, as the drift counts it: against its way (m)
+    float       keep;    // how much of the history a marched pixel keeps, once it has had enough rays
+    float       young;   // a pixel that has had fewer rays than this is softened by its neighbours (0: none is)
+    float       _pad[2];
+};
+
 // The cloud dome's turn this frame (clouds.metal cloudDome)
 struct CloudDomeUniforms {
     simd_uint2 block;   // one texel of each block this size...

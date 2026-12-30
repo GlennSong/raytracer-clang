@@ -46,7 +46,7 @@ scene_glb <path.glb> <x0 y0 z0 x1 y1 z1> [frames]   # every mesh drawn in the bo
 overlay <ui|hud|debug|lamplights|roomlights|gi|hitlook|probes|master|agents|cones|nav|plan|brain> <on|off>
 overlay probes at <x y z>         # the light probes shown: ring in white the ones
 overlay probes only|shaded <on|off>  # that point reads; hide the rest; lit or flat
-clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>]
+clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>] [every <1|2|4>]
                                   # the cloud deck live; a knob not named is
                                   # left alone (weather other than off wins)
 teleport open                     # unfold the Debug window's Teleport section

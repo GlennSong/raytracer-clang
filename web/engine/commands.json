@@ -105,7 +105,7 @@
   "name": "clouds",
   "owner": "engine",
   "summary": "Set the cloud deck live: on or off, coverage, density, scale, wind, and the high clouds. Kept with the deck's settings.",
-  "usage": "clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>] [cirrus <0-1>] [veil <0-1>] [ripples <0-1>]"
+  "usage": "clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>] [cirrus <0-1>] [veil <0-1>] [ripples <0-1>] [every <1|2|4>]"
  },
  {
   "name": "commands?",

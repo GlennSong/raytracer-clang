@@ -1436,6 +1436,7 @@ void DayNightSystem::render(FrameContext& ctx) {
                 // so it belongs in the same panel rather than beside it.
                 ImGui::SliderInt("View steps (0 = level)##v",
                                  &ctx.renderer.cloudStepsOverride, 0, 96);
+                ImGui::SliderInt("March every n frames##v", &ctx.renderer.cloudMarchEvery, 1, 4);
                 ImGui::TextDisabled("Authored per level in environment.clouds;");
                 ImGui::TextDisabled("edits here are session-only, not saved.");
             } else {

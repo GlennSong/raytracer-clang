@@ -4,6 +4,9 @@
 #include "test_framework.h"
 #include "../src/renderer/cloud_march_params.h"
 
+#include <set>
+#include <utility>
+
 using namespace engine;
 
 namespace {
@@ -102,4 +105,17 @@ TEST_CASE(cloud_march_sun_rays_follow_the_sun) {
     CHECK(up.sunMapCount[1] == sky.lightSharp);
     CHECK(rays(normalize(Vec3(0, -0.1, 1)), &sky).raySun[3] == 0.0f);
     CHECK(rays(normalize(Vec3(0, 1, 1)), nullptr).raySun[3] == 0.0f);
+}
+
+TEST_CASE(every_cloud_ray_gets_its_turn) {
+    for (int every : {1, 2, 4}) {
+        std::set<std::pair<uint32_t, uint32_t>> seen;
+        for (uint64_t frame = 100; frame < 100 + static_cast<uint64_t>(every); ++frame) {
+            const CloudTurn t = cloudTurn(every, frame);
+            CHECK(t.block[0] * t.block[1] == static_cast<uint32_t>(every));
+            CHECK(t.pixel[0] < t.block[0] && t.pixel[1] < t.block[1]);
+            seen.insert({t.pixel[0], t.pixel[1]});
+        }
+        CHECK(seen.size() == static_cast<std::size_t>(every));
+    }
 }

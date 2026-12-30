@@ -112,7 +112,27 @@ struct CloudHistory {
     Vec3 eye;
     bool valid = false;
     uint64_t frames = 0;
+    double driftX = 0.0, driftZ = 0.0;   // the clouds' drift then (VolumetricCloudParams)
 };
+
+// WHICH RAYS ARE MARCHED THIS FRAME (ADR-0816): one pixel of each block, a different one each frame, so that every pixel
+// is marched once in `every` frames (1, 2 or 4; 3 counts as 2). With 2, every other row takes the other one: a chequerboard.
+struct CloudTurn {
+    uint32_t block[2] = {1, 1};
+    uint32_t pixel[2] = {0, 0};
+};
+inline CloudTurn cloudTurn(int every, uint64_t frame) {
+    CloudTurn t;
+    if (every >= 4) {
+        constexpr uint32_t kOrder[4][2] = {{0, 0}, {1, 1}, {1, 0}, {0, 1}};   // (corner to corner: never a row at a time)
+        t.block[0] = t.block[1] = 2;
+        for (int k = 0; k < 2; ++k) t.pixel[k] = kOrder[frame % 4][k];
+    } else if (every >= 2) {
+        t.block[0] = 2;
+        t.pixel[0] = static_cast<uint32_t>(frame % 2);
+    }
+    return t;
+}
 
 namespace cloud_params_detail {
 inline void set(float (&d)[4], const Vec3& v, double w) {
@@ -246,6 +266,8 @@ inline CloudMarchParams cloudMarchParams(const VolumetricCloudParams& cp, const 
     }
     history.clipFromOffset = view.clipFromOffset;
     history.eye = view.eye;
+    history.driftX = cp.driftX;
+    history.driftZ = cp.driftZ;
     history.valid = true;
     ++history.frames;
     return cu;
