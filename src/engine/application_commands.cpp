@@ -137,9 +137,10 @@ void Application::registerCameraVerbs() {
                      "The characters' bones drawn over them, a colour a set (ADR-0822), or one set put to sleep: its bones stay "
                      "as they were modelled. Answers each character's sets, with how many bones are in each.",
                      unanswered("a CharacterSystem"));
-    commandTable.add("character", "character [look camera | look clip | play <movement> [<set> ...] | stop]",
+    commandTable.add("character", "character [look camera | look clip | play <movement> [<set> ...] | stop | feet on | feet off | hands on | hands off]",
                      "What the characters do (ADR-0823): look at the camera or where their clip has them look, fade into a "
                      "movement of theirs, or play it with some of their bone sets only, over the rest; stop ends those layers. "
+                     "Their feet go by the ground under them and their hands hold what the level gives them, or not (ADR-0825). "
                      "Answers what each one looks at and can play.",
                      unanswered("a CharacterSystem"));
     commandTable.add("cloudmap", "cloudmap <path.png>",
