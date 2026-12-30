@@ -34894,3 +34894,38 @@ first place, with a clean cut (`hold` in `character.lua`). Playing all three par
 
 **Look at this again if** many characters are close at once (the cost is per character), or cloth and hair need to move by themselves:
 they would be another pass over the same points.
+
+## ADR-0822 — A character's bones are sorted into sets
+
+**Status: built, 2026-12-30.** Step 1 of `docs/animation-framework-plan.md`.
+
+**The problem.** Catherine has 220 bones and the engine saw one lump. It knew 22 of them by what they do ("forearm.L"); her fingers,
+face, hair, skirt and zips were only names in a file. Nothing could treat her hair apart from her body, or leave her face alone when
+she is far away. Everything after this in the plan needs that: physics on the hair, a glance laid over a dance, a hand that reaches.
+
+There was a second, quieter danger. A clip is matched to a character by the names of the bones. Catherine's bones were turned to match
+Natsumi's on 2026-12-30 and kept their names, so an old dance would still have played on her, with her face and wrists bent wrong.
+
+**Words used here.** *Role*: the engine's own name for a bone, whatever the file calls it. *Set*: bones that belong together and can be
+driven, or left alone, together. *Asleep*: a set nobody works out; its bones stay as they were modelled and ride on what they hang from.
+
+**Decision.**
+
+1. *Every bone of a character is in exactly one set.* The bones all characters share are in `body`, `hands` or `face`. `rigs.lua`, which
+   already names them, now names all 109 and says which set each is in. A character's own sets are in its `character.lua`, by how
+   the bones' names begin: `hair = { bones = "Hair" }`. A role comes first; a bone nobody claims goes with the one it hangs from.
+2. *The skeleton does not change.* A set is a number beside each bone (`BoneSets`). There is still one skeleton, one pose and one clip.
+   What a set hangs from is not written down, because the skeleton says it.
+3. *A set can sleep.* `PosedCharacter::asleep` says which do. Their keys are not read from the clip.
+4. *A file says which version of the shared bones it has,* and the skeleton keeps it (`skeleton_standard`, which Blender writes into the
+   .glb). A clip from a file with another version, or with none where the character has one, is refused with a line in the log,
+   and a character whose level names that clip is not drawn, as when the clip's file is missing.
+   Files that say nothing, such as the city people's, play together as before.
+
+**Not taken.** A type for each kind of set, or a skeleton for each: both would need the sets put together again before drawing. Copying
+the shared skeleton's rest directions into the engine to compare against: a second copy of a fact each file already holds.
+
+**To look at.** The backtick key's Debug window has a Characters section: her bones drawn over her, a colour a set, and a box to put
+each set to sleep. `bones` on the control channel does the same.
+
+**Look at this again if** a set needs to be switched for part of itself (one hand and not the other).

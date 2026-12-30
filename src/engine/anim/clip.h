@@ -36,10 +36,10 @@ struct Clip {
 };
 
 // The pose `seconds` into the clip (0 = its first key). Looping wraps the time into [0, duration); otherwise it
-// holds the last key.
-Pose sampleClip(const Skeleton& skeleton, const Clip& clip, Real seconds, bool loop = true);
+// holds the last key. A joint marked in `asleep` (one a joint; none given: all awake) keeps its bind local.
+Pose sampleClip(const Skeleton& skeleton, const Clip& clip, Real seconds, bool loop = true, const std::vector<char>& asleep = {});
 // Where one joint is in that pose, looping, without working out the rest (in the skeleton's own space)
-Vec3 jointPlace(const Skeleton& skeleton, const Clip& clip, int joint, Real seconds);
+Vec3 jointPlace(const Skeleton& skeleton, const Clip& clip, int joint, Real seconds, const std::vector<char>& asleep = {});
 
 }  // namespace anim
 }  // namespace engine

@@ -17,6 +17,7 @@ namespace anim {
 struct RigTable {
     struct Role {
         std::string name;
+        std::string set;     // which bone set it is in (BoneSets below); empty for a kind that has none
         bool need = false;   // a skeleton missing it is refused
     };
     std::vector<Role> roles;   // parent-first
@@ -46,6 +47,21 @@ struct RoleMap {
 };
 
 RoleMap mapRoles(const RigTable& table, const Skeleton& skeleton, const std::string& family);
+
+// ONE SKELETON'S BONES SORTED INTO SETS (ADR-0822): bones that are driven, or left alone, together. Every bone is in
+// exactly one: the set of its role (`body`, `hands`, `face` in rigs.lua), or one of the character's own (character.lua).
+struct BoneSets {
+    std::vector<std::string> names;   // the table's sets in its order, then the character's own by name; none is empty
+    std::vector<int> of;              // per skeleton joint, its set's place in `names`
+
+    int find(const std::string& name) const;   // -1 when this skeleton has none of it
+    int count(int set) const;                  // how many bones are in it
+};
+
+// `own`: each set the character has for itself -> how its bones' names begin (after the family's prefix). A role comes
+// first; a bone nobody claims goes with the one it hangs from. A set of `own` that no bone is in is logged and left out.
+BoneSets sortBones(const RigTable& table, const RoleMap& roles, const Skeleton& skeleton, const std::string& family,
+                   const std::map<std::string, std::vector<std::string>>& own);
 
 }  // namespace anim
 }  // namespace engine

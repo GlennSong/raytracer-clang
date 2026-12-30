@@ -47,6 +47,14 @@ bool openGltf(const std::string& path, tinygltf::Model& model) {
     return ok;
 }
 
+// Which version of the shared bones the file says it has (Skeleton::standard): a note Blender leaves on the skeleton's node
+int standardOf(const tinygltf::Model& model) {
+    for (const tinygltf::Node& node : model.nodes)
+        if (node.extras.IsObject() && node.extras.Has("skeleton_standard") && node.extras.Get("skeleton_standard").IsNumber())
+            return node.extras.Get("skeleton_standard").GetNumberAsInt();
+    return 0;
+}
+
 // The file's animations, each channel keying the T / R / S of the joint its node is (`jointOf`; -1: none, and it is dropped)
 std::vector<Clip> readClips(const tinygltf::Model& model, const std::function<int(int node)>& jointOf);
 
@@ -95,6 +103,7 @@ SkinnedModel loadSkinnedModel(const std::string& path) {
     // Build the skeleton parent-before-child: DFS from the root joints
     // through node children, adding the nodes that are joints.
     SkinnedModel result;
+    result.skeleton.standard = standardOf(model);
     std::vector<int> jointToSkeleton(skin.joints.size(), -1);
     std::vector<std::pair<int, int>> stack;   // (gltf node, skeleton parent)
     for (int j : skin.joints)
@@ -244,6 +253,13 @@ SkinnedModel loadSkinnedModel(const std::string& path) {
 std::vector<Clip> loadClips(const std::string& path, const Skeleton& skeleton) {
     tinygltf::Model model;
     if (!openGltf(path, model)) return {};
+    const int standard = standardOf(model);
+    if (standard != skeleton.standard) {
+        const auto says = [](int version) { return version == 0 ? std::string("do not say which version they are") : "are version " + std::to_string(version); };
+        LOG_ERROR << "glTF skin: '" << path << "' is not played: its bones " << says(standard) << " and the character's "
+                  << says(skeleton.standard) << ", so they may point other ways at rest. Export both from the same skeleton";
+        return {};
+    }
     std::vector<Clip> clips = readClips(model, [&](int node) {
         return node >= 0 && node < static_cast<int>(model.nodes.size()) ? skeleton.find(model.nodes[node].name) : -1;
     });

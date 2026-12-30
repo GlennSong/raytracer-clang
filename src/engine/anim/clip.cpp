@@ -41,6 +41,10 @@ void sampleChannel(const ClipChannel& c, Real t, Transform& x) {
     if (!c.S.empty()) x.scale = sampleVec(c.tS, c.S, t);
 }
 
+bool sleeps(const std::vector<char>& asleep, int joint) {
+    return joint < static_cast<int>(asleep.size()) && asleep[static_cast<size_t>(joint)] != 0;
+}
+
 }  // namespace
 
 Real Clip::loopTime(Real seconds) const {
@@ -51,22 +55,22 @@ Real Clip::loopTime(Real seconds) const {
 
 long Clip::rounds(Real seconds) const { return static_cast<long>(std::floor(seconds / (duration + hold))); }
 
-Pose sampleClip(const Skeleton& skeleton, const Clip& clip, Real seconds, bool loop) {
+Pose sampleClip(const Skeleton& skeleton, const Clip& clip, Real seconds, bool loop, const std::vector<char>& asleep) {
     Pose pose = Pose::bind(skeleton);
     if (!clip.valid()) return pose;
     const Real t = clip.start + (loop ? clip.loopTime(seconds) : std::clamp(seconds, Real(0), clip.duration));
     for (const ClipChannel& c : clip.channels)
-        if (c.joint >= 0 && c.joint < skeleton.jointCount()) sampleChannel(c, t, pose.locals[c.joint]);
+        if (c.joint >= 0 && c.joint < skeleton.jointCount() && !sleeps(asleep, c.joint)) sampleChannel(c, t, pose.locals[c.joint]);
     return pose;
 }
 
-Vec3 jointPlace(const Skeleton& skeleton, const Clip& clip, int joint, Real seconds) {
+Vec3 jointPlace(const Skeleton& skeleton, const Clip& clip, int joint, Real seconds, const std::vector<char>& asleep) {
     const bool plays = clip.valid();
     const Real t = plays ? clip.start + clip.loopTime(seconds) : 0;
     Mat4 toRoot;
     for (int j = joint; j >= 0; j = skeleton.joint(j).parent) {
         Transform local = skeleton.joint(j).bindLocal;
-        if (plays)
+        if (plays && !sleeps(asleep, j))
             for (const ClipChannel& c : clip.channels)
                 if (c.joint == j) sampleChannel(c, t, local);
         toRoot = local.matrix() * toRoot;

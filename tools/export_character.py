@@ -176,8 +176,10 @@ if stranded:
     if len(worn) != 1:
         fail("strands are read from one mesh, found %d" % len(worn))
     write_strands(worn[0][0].data, stranded)
+# (export_extras: the skeleton's own notes go along. One is `skeleton_standard`, which version of the shared bones it has:
+# the engine plays a dance only on the version it was made for)
 bpy.ops.export_scene.gltf(
-    filepath=out, export_format="GLB", use_selection=True, export_yup=True,
+    filepath=out, export_format="GLB", use_selection=True, export_yup=True, export_extras=True,
     export_skins=True, export_influence_nb=4, export_def_bones=False, export_morph=False,
     export_attributes=bool(stranded),
     export_animations=True, export_animation_mode="ACTIVE_ACTIONS", export_nla_strips_merged_animation_name=name,

@@ -33,6 +33,7 @@ struct CharacterKit {
     struct Body {
         SkinnedModel model;
         RoleMap roles;
+        BoneSets sets;
         std::map<std::string, Clip> added;   // the clips that came from files of their own, by the engine's name
     };
     // Where a clip of the engine's name comes from. In the manifest, `walk = "Walk_Loop"` is an animation of the body's own
@@ -51,6 +52,9 @@ struct CharacterKit {
     // `materials` in the manifest: numbers that take the place of the file's own, by the material's name in the file.
     // Put into the bodies' meshes as they load, so whoever draws them reads one material.
     std::map<std::string, std::map<std::string, float>> materials;   // "Leather" -> "coat" -> 0.5
+    // `sets` in the manifest: the sets of bones only this character has, by how the bones' names begin, one start or a list
+    // (`hair = { bones = "Hair" }`). The bones every person shares are sorted in rigs.lua.
+    std::map<std::string, std::vector<std::string>> ownSets;
     std::map<std::string, Body> bodies;            // "adult" -> its rig, meshes, clips
     std::map<std::string, ClipSource> clips;       // by the engine's name for them
     // LOOPS ON THE SPOT by what the person is doing ("wait": stood still a while, alone): each the same length,

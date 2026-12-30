@@ -88,8 +88,9 @@ TEST_CASE(skeleton_debug_draw_emits_one_line_per_bone) {
     anim::Skeleton sk = makeArm();
     DebugDraw dd;
     anim::debugDrawSkeleton(dd, sk, anim::worldJointMatrices(sk, anim::Pose::bind(sk)),
-                      Vec3(1, 1, 0));
+                      {Vec3(1, 1, 1), Vec3(1, 1, 0), Vec3(0, 1, 1)});
     CHECK(dd.lineCount() == 2);   // root has no bone; elbow + wrist do
+    CHECK(dd.lines()[1].color.x == 0);   // each in its own joint's colour
 }
 
 TEST_CASE(mannequin_builds_a_plausible_upright_biped) {

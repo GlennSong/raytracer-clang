@@ -51,6 +51,10 @@ public:
     void finalize();
     const std::vector<Mat4>& inverseBind() const { return inverseBinds; }
 
+    // Which version of the shared bones it has (ADR-0822): the names say which bone is which, this says which way they
+    // point at rest. 0: its file did not say.
+    int standard = 0;
+
     // Adopt authored inverse binds (the glTF skin accessor, P2) instead of
     // computing them — the file's matrices are authoritative for imported
     // rigs. Must be one per joint, in this skeleton's joint order.
@@ -85,10 +89,11 @@ std::vector<Mat4> skinningMatrices(const Skeleton& skeleton,
                                    const std::vector<Mat4>& world);
 
 // Bone lines (parent origin -> joint origin) into the debug overlay
-// (ADR-0067) — the editor's skeleton visualization.
+// (ADR-0067) — the editor's skeleton visualization. `colors`: one a joint, for
+// the line that ends there.
 void debugDrawSkeleton(DebugDraw& debug, const Skeleton& skeleton,
-                       const std::vector<Mat4>& world, const Vec3& color,
-                       Real seconds = 0);
+                       const std::vector<Mat4>& world,
+                       const std::vector<Vec3>& colors, Real seconds = 0);
 
 
 }  // namespace anim

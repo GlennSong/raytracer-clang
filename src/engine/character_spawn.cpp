@@ -44,6 +44,8 @@ bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, cons
     PosedCharacter who;
     if (moves) {
         who.skeleton = std::make_shared<const anim::Skeleton>(skeleton);
+        who.name = spec.kit;
+        who.sets = std::make_shared<const anim::BoneSets>(body->second.sets);
         who.clip = std::make_shared<const anim::Clip>(*clip);
         who.at = at;
         who.size = size;

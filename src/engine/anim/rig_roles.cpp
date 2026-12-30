@@ -7,6 +7,8 @@
 #include "../scripting/script_vm.h"
 #endif
 
+#include <algorithm>
+
 namespace engine {
 namespace anim {
 
@@ -45,6 +47,9 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
                     RigTable::Role role;
                     lua_getfield(L, -1, "name");
                     if (lua_type(L, -1) == LUA_TSTRING) role.name = lua_tostring(L, -1);
+                    lua_pop(L, 1);
+                    lua_getfield(L, -1, "set");
+                    if (lua_type(L, -1) == LUA_TSTRING) role.set = lua_tostring(L, -1);
                     lua_pop(L, 1);
                     lua_getfield(L, -1, "need");
                     role.need = lua_toboolean(L, -1);
@@ -130,6 +135,50 @@ RoleMap mapRoles(const RigTable& table, const Skeleton& skeleton, const std::str
         }
         if (!name.empty()) out.joints[i] = skeleton.find(f.prefix + name);
         if (out.joints[i] < 0 && table.roles[i].need) out.missing.push_back(role);
+    }
+    return out;
+}
+
+int BoneSets::find(const std::string& name) const {
+    const std::vector<std::string>::const_iterator it = std::find(names.begin(), names.end(), name);
+    return it == names.end() ? -1 : static_cast<int>(it - names.begin());
+}
+
+int BoneSets::count(int set) const { return static_cast<int>(std::count(of.begin(), of.end(), set)); }
+
+BoneSets sortBones(const RigTable& table, const RoleMap& roles, const Skeleton& skeleton, const std::string& family,
+                   const std::map<std::string, std::vector<std::string>>& own) {
+    BoneSets out;
+    out.of.assign(static_cast<size_t>(skeleton.jointCount()), -1);
+    const auto place = [&](const std::string& name) {
+        const int known = out.find(name);
+        if (known >= 0) return known;
+        out.names.push_back(name);
+        return static_cast<int>(out.names.size()) - 1;
+    };
+    for (size_t i = 0; i < table.roles.size() && i < roles.joints.size(); i++)
+        if (roles.joints[i] >= 0 && !table.roles[i].set.empty()) out.of[roles.joints[i]] = place(table.roles[i].set);
+
+    const std::map<std::string, RigTable::Family>::const_iterator fam = table.families.find(family);
+    const std::string prefix = fam == table.families.end() ? std::string() : fam->second.prefix;
+    for (const std::pair<const std::string, std::vector<std::string>>& set : own) {
+        int claimed = 0;
+        for (int j = 0; j < skeleton.jointCount(); j++) {
+            const std::string& name = skeleton.joint(j).name;
+            const bool begins = std::any_of(set.second.begin(), set.second.end(), [&](const std::string& start) {
+                return !start.empty() && name.compare(0, prefix.size() + start.size(), prefix + start) == 0;
+            });
+            if (!begins || out.of[j] >= 0) continue;
+            out.of[j] = place(set.first);
+            claimed++;
+        }
+        if (claimed == 0) LOG_WARN << "[rigs] no bone is in the set '" << set.first << "'";
+    }
+
+    for (int j = 0; j < skeleton.jointCount(); j++) {   // (parents come first, so theirs is settled)
+        if (out.of[j] >= 0) continue;
+        const int parent = skeleton.joint(j).parent;
+        out.of[j] = parent >= 0 ? out.of[parent] : place(table.roles.empty() ? std::string() : table.roles.front().set);
     }
     return out;
 }

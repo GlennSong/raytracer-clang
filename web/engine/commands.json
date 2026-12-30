@@ -36,6 +36,12 @@
   "usage": "board [x z]"
  },
  {
+  "name": "bones",
+  "owner": "engine",
+  "summary": "The characters' bones drawn over them, a colour a set (ADR-0822), or one set put to sleep: its bones stay as they were modelled. Answers each character's sets, with how many bones are in each.",
+  "usage": "bones [show | hide | sleep <set> | wake <set>]"
+ },
+ {
   "name": "bundle?",
   "owner": "engine",
   "summary": "The level bundle: hit or miss, how long it took, and where it lives.",

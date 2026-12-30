@@ -133,6 +133,10 @@ void Application::registerCameraVerbs() {
                      "Put the free camera where a world box, or the n-th grown lot of a recipe (lots? names them), fills "
                      "the view at that pitch and yaw (default -30, -45); read frame? for the box and the eye (ADR-0359).",
                      unanswered("a CameraSystem"));
+    commandTable.add("bones", "bones [show | hide | sleep <set> | wake <set>]",
+                     "The characters' bones drawn over them, a colour a set (ADR-0822), or one set put to sleep: its bones stay "
+                     "as they were modelled. Answers each character's sets, with how many bones are in each.",
+                     unanswered("a CharacterSystem"));
     commandTable.add("cloudmap", "cloudmap <path.png>",
                      "Write the clouds' weather map as a picture (ADR-0386): every cloud from above, tinted by its type "
                      "(stratus grey .. cumulonimbus red), the high air's moisture faint blue, the camera a red dot.",

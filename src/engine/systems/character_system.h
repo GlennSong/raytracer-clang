@@ -4,7 +4,11 @@
 // Plays the characters that move (posed_character.h, ADR-0821). Before each picture their meshes are given the pose of the
 // moment it shows, so they move smoothly at any frame rate; each fixed step the capsule a character is bumped into by is
 // driven to where its hips are. BEFORE RenderSystem, which culls by the pose's bounds.
+//
+// It also shows their bones, a colour a set, and puts a set to sleep (ADR-0822): Debug > Characters, and `bones` on the
+// control channel. DebugDrawSystem, later in the frame, draws the lines.
 
+#include "../control/control_commands.h"
 #include "../system.h"
 
 namespace engine {
@@ -15,6 +19,7 @@ class CharacterSystem : public System {
 public:
     // `playing` false (the editor): each holds the moment its level says. `physics` may be null.
     explicit CharacterSystem(bool playing, PhysicsSystem* physics = nullptr) : playing_(playing), physics_(physics) {}
+    void onStart(FrameContext& ctx) override;
     void fixedUpdate(FrameContext& ctx) override;
     void render(FrameContext& ctx) override;
     // The capsules sent, over a step of `dt`, to where they are `seconds` after the characters began (a test steps a World itself)
@@ -22,7 +27,11 @@ public:
 
 private:
     Real since(double time);   // seconds they have played at `time` on the simulation's clock
+    std::string bonesCommand(World& world, const ControlCommand& cmd);
+    void drawPanel(FrameContext& ctx);
 
+    ControlCommands::Binding bonesCmd_;   // `bones`
+    bool showBones_ = false;
     bool playing_;
     PhysicsSystem* physics_;
     double began_ = -1;        // when the first step or picture was

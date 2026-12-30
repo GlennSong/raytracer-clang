@@ -43,7 +43,7 @@ SkinnedModel loadSkinnedModel(const std::string& path);
 
 // The animations alone of a .gltf/.glb, for a skeleton that came from another file (a dance recorded on the same bones):
 // a node's keys go to the joint of its name, and a joint the file does not know keeps its place at rest. Empty, with the
-// reason logged, when the file is missing or moves none of them.
+// reason logged, when the file is missing, moves none of them, or has another version of them (Skeleton::standard).
 std::vector<Clip> loadClips(const std::string& path, const Skeleton& skeleton);
 
 

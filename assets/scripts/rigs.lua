@@ -128,6 +128,59 @@ rigs.sources = {
   },
 }
 
+-- A PERSON'S HANDS AND FACE (ADR-0822), added to the humanoid above. With them it has the 109 bones that Catherine and
+-- Natsumi share (~/Blender/pipeline/skeleton). Each joint is in a set: "body", "hands" or "face". What only one character
+-- has (hair, a skirt) is in its own character.lua. None of these is needed: the low-poly people have only a body.
+do
+  local person, mixamo = rigs.kinds.humanoid, rigs.sources.humanoid.mixamo
+  for _, joint in ipairs(person) do joint.set = "body" end
+  local function add(set, name, parent, theirs)
+    person[#person + 1] = { name = name, parent = parent, set = set }
+    mixamo[name] = theirs
+  end
+  local sides = { L = "Left", R = "Right" }
+
+  add("body", "head_top", "head", "HeadTop_End")
+  for _, s in ipairs { "L", "R" } do
+    local Side = sides[s]
+    add("body", "toe_end." .. s, "toe." .. s, Side .. "Toe_End")
+    add("body", "forearm_twist." .. s, "forearm." .. s, Side .. "ForeArmTwist")   -- halfway down it; follows the hand's turn
+
+    for _, finger in ipairs { "thumb", "index", "middle", "ring", "pinky" } do    -- 1 at the palm, 4 at the tip
+      local Finger = finger:sub(1, 1):upper() .. finger:sub(2)
+      for k = 1, 4 do
+        local under = k == 1 and "hand." .. s or finger .. "_" .. (k - 1) .. "." .. s
+        add("hands", finger .. "_" .. k .. "." .. s, under, Side .. "Hand" .. Finger .. k)
+      end
+    end
+  end
+
+  add("face", "jaw", "head", "Jaw")
+  add("face", "chin", "jaw", "Chin")
+  add("face", "teeth_low", "jaw", "TeethBot")
+  add("face", "teeth_up", "head", "TeethTop")
+  add("face", "tongue_1", "jaw", "Tongue_1")
+  add("face", "tongue_2", "tongue_1", "Tongue_2")
+  add("face", "lip_low", "jaw", "LipBot")
+  add("face", "lip_up", "head", "LipTop")
+  for _, s in ipairs { "L", "R" } do
+    local Side = sides[s]
+    add("face", "lip_low." .. s, "jaw", Side .. "LipBot_01")
+    add("face", "lip_up." .. s, "head", Side .. "LipTop_01")
+    add("face", "lip_corner." .. s, "head", Side .. "LipCorner")
+    add("face", "cheek_smile." .. s, "head", Side .. "CheekSmile")
+    add("face", "cheek." .. s, "head", Side .. "Cheek")
+    add("face", "eye." .. s, "head", Side .. "Eye")
+    add("face", "lid_in." .. s, "head", Side .. "LidIn")
+    add("face", "lid_out." .. s, "head", Side .. "LidOut")
+    for k = 1, 3 do                                                               -- from the nose outward
+      add("face", "brow_" .. k .. "." .. s, "head", Side .. "Brow_0" .. k)
+      add("face", "lid_up_" .. k .. "." .. s, "head", Side .. "LidTop_0" .. k)
+      add("face", "lid_low_" .. k .. "." .. s, "head", Side .. "LidBot_0" .. k)
+    end
+  end
+end
+
 -- Put a kind's joints on a model. `places` gives each joint the recipe has: { pos = {x,y,z} [, turn = {x,y,z}]
 -- [, min =, max =] }, in its parent joint's space (a joint whose parent is another joint may be left out of
 -- `places` and sits at its parent). Returns the joints by name, each a node of the model.

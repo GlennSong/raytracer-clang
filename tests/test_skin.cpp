@@ -13,6 +13,8 @@ namespace anim = engine::anim;
 
 namespace {
 
+const char* const kMovesPath = "test_skin_moves.gltf";
+
 // A minimal rigged glTF written from scratch: two joints (root at the origin,
 // tip one unit up), a 6-vertex vertical ribbon whose bottom row is welded to
 // root, top row to tip, middle row blended 50/50 — the smallest mesh that
@@ -269,4 +271,30 @@ TEST_CASE(skin_import_rejects_missing_or_unskinned_files) {
     std::ofstream(path) << R"({"asset": {"version": "2.0"}, "scenes": [{"nodes": []}]})";
     CHECK(!anim::loadSkinnedModel(path).valid());
     std::remove(path);
+}
+
+// A clip knows its bones only by name. Which way they point at rest goes by the version its file states (ADR-0822), and
+// one made for another version is refused: it would play, bent.
+TEST_CASE(a_clip_of_another_version_of_the_bones_is_refused) {
+    const auto movement = [](const char* extras) {
+        std::ofstream(kMovesPath) << R"({"asset": {"version": "2.0"}, "scenes": [{"nodes": [0]}],
+  "nodes": [{"name": "rig", "children": [1])" << extras << R"(}, {"name": "tip"}],
+  "animations": [{"name": "rise", "channels": [{"sampler": 0, "target": {"node": 1, "path": "translation"}}],
+                  "samplers": [{"input": 0, "output": 1}]}],
+  "buffers": [{"uri": "data:application/octet-stream;base64,AAAAAAAAgD8AAAAAAACAPwAAAAAAAAAAAAAAQAAAAAA=", "byteLength": 32}],
+  "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 24}],
+  "accessors": [{"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"}]})";
+        return std::string(kMovesPath);
+    };
+    TempSkinGltf file;
+    anim::Skeleton bones = anim::loadSkinnedModel(file.gltfPath).skeleton;
+    CHECK(bones.standard == 0);   // (its file does not say)
+    CHECK(anim::loadClips(movement(""), bones).size() == 1);
+    CHECK(anim::loadClips(movement(R"(, "extras": {"skeleton_standard": 1})"), bones).empty());
+    bones.standard = 1;
+    CHECK(anim::loadClips(movement(R"(, "extras": {"skeleton_standard": 1})"), bones).size() == 1);
+    CHECK(anim::loadClips(movement(R"(, "extras": {"skeleton_standard": 2})"), bones).empty());
+    CHECK(anim::loadClips(movement(""), bones).empty());
+    std::remove(kMovesPath);
 }

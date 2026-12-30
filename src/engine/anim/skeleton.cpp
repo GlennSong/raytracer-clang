@@ -2,6 +2,8 @@
 
 #include "../debug_draw.h"
 
+#include <algorithm>
+
 namespace engine {
 namespace anim {
 
@@ -76,14 +78,15 @@ std::vector<Mat4> skinningMatrices(const Skeleton& skeleton,
 }
 
 void debugDrawSkeleton(DebugDraw& debug, const Skeleton& skeleton,
-                       const std::vector<Mat4>& world, const Vec3& color,
-                       Real seconds) {
+                       const std::vector<Mat4>& world,
+                       const std::vector<Vec3>& colors, Real seconds) {
+    const std::size_t known = std::min(world.size(), colors.size());
     for (int i = 0; i < skeleton.jointCount() &&
-                    i < static_cast<int>(world.size()); i++) {
+                    i < static_cast<int>(known); i++) {
         int parent = skeleton.joint(i).parent;
         if (parent < 0) continue;
         debug.line(world[parent].transformPoint(Vec3(0, 0, 0)),
-                   world[i].transformPoint(Vec3(0, 0, 0)), color, seconds);
+                   world[i].transformPoint(Vec3(0, 0, 0)), colors[i], seconds);
     }
 }
 

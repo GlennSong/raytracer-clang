@@ -206,6 +206,21 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
         }
     }
     lua_pop(L, 1);
+    lua_getfield(L, -1, "sets");   // sets = { hair = { bones = "Hair" }, bows = { bones = { "Bow", "Cord" } } }
+    if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            if (lua_type(L, -2) == LUA_TSTRING && lua_istable(L, -1)) {
+                std::vector<std::string>& starts = kit.ownSets[lua_tostring(L, -2)];
+                lua_getfield(L, -1, "bones");
+                if (lua_type(L, -1) == LUA_TSTRING) starts.push_back(lua_tostring(L, -1));
+                else starts = stringList(L, -1);
+                lua_pop(L, 1);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
     lua_getfield(L, -1, "bodies");
     files = stringMap(L, -1);
     lua_pop(L, 1);
@@ -365,6 +380,7 @@ CharacterKit loadCharacterKitFrom(const std::string& dir) {
             LOG_WARN << "[characters] " << dir << ": body '" << body << "' lacks roles: " << list;
             continue;
         }
+        b.sets = sortBones(table, b.roles, b.model.skeleton, kit.rig, kit.ownSets);
         applyMaterials(kit, body, b.model);
         addClips(kit, body, b);
         kit.bodies[body] = std::move(b);

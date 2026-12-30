@@ -3,6 +3,7 @@
 #include "test_framework.h"
 #include "../src/engine/anim/character_kit.h"
 #include "../src/engine/anim/skinned_mesh.h"
+#include "../src/engine/debug_draw.h"
 #include "../src/engine/posed_character.h"
 #include "../src/renderer/posed_mesh.h"
 
@@ -125,4 +126,47 @@ TEST_CASE(a_clip_may_come_from_a_file_of_its_own_and_hold_its_end) {
         CHECK_APPROX(own->loopTime(own->duration + half), half, 1e-9);   // (one that ends as it began runs straight on)
     }
     std::filesystem::remove_all(dir);
+}
+
+// A set that sleeps (ADR-0822) stays as it was modelled, riding on what it hangs from; the others play on.
+TEST_CASE(a_sleeping_set_keeps_its_rest_and_the_rest_plays_on) {
+    anim::Skeleton bones;
+    Transform up;
+    up.position = Vec3(0, 1, 0);
+    const int hips = bones.addJoint("mixamorig:Hips", -1, up);
+    const int lock = bones.addJoint("mixamorig:Hair_1", hips, up);
+    bones.finalize();
+    anim::Clip sway;
+    sway.duration = 1;
+    for (const int joint : {hips, lock}) {
+        anim::ClipChannel c;
+        c.joint = joint;
+        c.tT = {0, 1};
+        c.T = {Vec3(0, 1, 0), Vec3(2, 1, 0)};
+        sway.channels.push_back(c);
+    }
+    PosedCharacter who;
+    who.skeleton = std::make_shared<const anim::Skeleton>(bones);
+    who.clip = std::make_shared<const anim::Clip>(sway);
+    const anim::RigTable& table = anim::humanoidRig();
+    who.sets = std::make_shared<const anim::BoneSets>(
+        anim::sortBones(table, anim::mapRoles(table, bones, "mixamo"), bones, "mixamo", {{"hair", {"Hair"}}}));
+    who.hips = hips;
+    // how far to the side a bone has been carried from its rest (a row of the skinning matrix ends in its move)
+    const auto carried = [&](int joint) { return poseRows(who, 0.5)[static_cast<size_t>(joint) * 12 + 3]; };
+    CHECK_APPROX(carried(hips), 1.0, 1e-5);
+    CHECK_APPROX(carried(lock), 2.0, 1e-5);
+    CHECK(!setAsleep(who, "skirt", true));
+    CHECK(setAsleep(who, "hair", true));
+    CHECK_APPROX(carried(hips), 1.0, 1e-5);
+    CHECK_APPROX(carried(lock), 1.0, 1e-5);   // (with the hips, and no further)
+    CHECK_APPROX(capsulePlace(who, 0.5).x, 1.0, 1e-9);
+    DebugDraw lines;
+    drawBones(who, 0.5, lines);
+    CHECK(lines.lineCount() == 1);
+    CHECK_APPROX(lines.lines()[0].b.x, 1.0, 1e-9);
+    CHECK(setAsleep(who, "body", true));
+    CHECK_APPROX(capsulePlace(who, 0.5).x, 0.0, 1e-9);   // (the capsule goes where the hips are drawn)
+    CHECK(setAsleep(who, "hair", false));
+    CHECK_APPROX(carried(lock), 1.0, 1e-5);
 }

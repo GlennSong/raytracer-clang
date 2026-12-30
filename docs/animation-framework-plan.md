@@ -1,6 +1,6 @@
 # The animation framework: a plan
 
-**Status: approved by Glenn, 2026-12-30. Step 0 is done; step 1 is under way.** Branch `claude/character-sandbox`.
+**Status: approved by Glenn, 2026-12-30. Steps 0 and 1 are done (step 1: ADR-0822); step 2 is next.** Branch `claude/character-sandbox`.
 
 ## Why
 

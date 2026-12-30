@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -70,6 +71,50 @@ TEST_CASE(rigs_lua_maps_every_family_onto_the_roles) {
         for (const anim::RigTable::Role& r : table.roles)
             if (r.need) CHECK(family.names.count(r.name) == 1);
     }
+}
+
+// ADR-0822: the 109 bones that Catherine and Natsumi share, each named once and each in a set
+TEST_CASE(rigs_lua_names_every_shared_bone_and_its_set) {
+    const anim::RigTable& table = anim::humanoidRig();
+    std::map<std::string, int> inSet;
+    std::set<std::string> roles, theirs;
+    const anim::RigTable::Family& mixamo = table.families.at("mixamo");
+    for (const anim::RigTable::Role& r : table.roles) {
+        inSet[r.set]++;
+        roles.insert(r.name);
+        CHECK(mixamo.names.count(r.name) == 1);
+        if (mixamo.names.count(r.name) == 1) theirs.insert(mixamo.names.at(r.name));
+    }
+    CHECK(roles.size() == table.roles.size());
+    CHECK(theirs.size() == table.roles.size());
+    CHECK(inSet.size() == 3);
+    CHECK(inSet["body"] == 27);
+    CHECK(inSet["hands"] == 40);
+    CHECK(inSet["face"] == 42);
+}
+
+TEST_CASE(every_bone_is_in_exactly_one_set) {
+    anim::Skeleton bones;
+    const Transform at;
+    const int hips = bones.addJoint("mixamorig:Hips", -1, at);
+    const int head = bones.addJoint("mixamorig:Head", hips, at);
+    const int eye = bones.addJoint("mixamorig:LeftEye", head, at);
+    const int lock = bones.addJoint("mixamorig:HairSide_1", head, at);
+    const int clasp = bones.addJoint("clasp", lock, at);              // (nobody's: it goes with what it hangs from)
+    const int bow = bones.addJoint("mixamorig:BowLeft", hips, at);
+    const int cord = bones.addJoint("mixamorig:Cord_1", bow, at);
+    const anim::RigTable& table = anim::humanoidRig();
+    // (`crown` begins as a bone with a role does, and a role comes first; so the set has no bone and is left out)
+    const anim::BoneSets sets = anim::sortBones(table, anim::mapRoles(table, bones, "mixamo"), bones, "mixamo",
+                                                {{"hair", {"Hair"}}, {"ties", {"Bow", "Cord"}}, {"crown", {"Head"}}});
+    CHECK(sets.of.size() == static_cast<size_t>(bones.jointCount()));
+    CHECK(sets.of[hips] == sets.find("body") && sets.of[head] == sets.find("body"));
+    CHECK(sets.of[eye] == sets.find("face"));
+    CHECK(sets.of[lock] == sets.find("hair") && sets.of[clasp] == sets.find("hair"));
+    CHECK(sets.of[bow] == sets.find("ties") && sets.of[cord] == sets.find("ties"));
+    CHECK(sets.find("crown") == -1 && sets.find("hands") == -1);
+    CHECK(sets.count(sets.find("hair")) == 2);
+    CHECK(sets.names.size() == 4);
 }
 
 TEST_CASE(lowpoly_kit_loads_three_body_types_with_every_needed_role) {
