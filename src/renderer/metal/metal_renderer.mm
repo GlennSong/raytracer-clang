@@ -1298,13 +1298,6 @@ struct MetalRenderer::Impl {
     id<MTLTexture> cloudDepthTexture;     // half-res R32Float: the distance to each pixel's cloud (-1: none)
     id<MTLTexture> cloudHistTexture[2];   // half-res RGBA16Float: the resolved clouds, this frame's and last frame's
     id<MTLTexture> cloudRaysTexture[2];   // half-res R16Float: how many rays each of their pixels has had (ADR-0816)
-    // THE CLOUD DOME (ADR-0815): the clouds past some 8 km in a picture of the whole sky, a part made again each frame
-    id<MTLComputePipelineState> cloudDomePipeline;
-    id<MTLTexture> cloudDome, cloudDomeDepth;   // (the clouds' light and what they let through; how far off they are)
-    bool cloudDomeValid = false;
-    Vec3 cloudDomeSun, cloudDomeEye;      // the light and the place it was made for: far from either, it is made afresh
-    uint32_t cloudDomeTurn = 0;
-    void updateCloudDome(const CloudMarchParams& cu);
     int cloudHistCur = 0;                 // ...which of the two was written last
     CloudHistory cloudHistory;            // last frame's camera; not valid: the next frame starts afresh
     // Tileable Perlin-Worley noise set the march samples (cloud_noise.h):
@@ -2149,10 +2142,6 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
             d.colorAttachments[1].pixelFormat = MTLPixelFormatR16Float;
             impl->cloudResolvePipeline = [impl->device newRenderPipelineStateWithDescriptor:d error:&error];
             if (!impl->cloudResolvePipeline) NSLog(@"Cloud history pipeline error: %@", error);
-        }
-        if (id<MTLFunction> domeFunc = [library newFunctionWithName:@"cloudDome"]) {
-            impl->cloudDomePipeline = [impl->device newComputePipelineStateWithFunction:domeFunc error:&error];
-            if (!impl->cloudDomePipeline) NSLog(@"Cloud dome pipeline error: %@", error);
         }
         id<MTLFunction> cloudCompFrag = [library newFunctionWithName:@"fragmentCloudComposite"];
         if (cloudVert && cloudCompFrag) {
@@ -3815,7 +3804,6 @@ void MetalRenderer::resetTemporalHistory() {
     impl->occlusionNewest.valid = false;   // (another world hid other things)
     for (OcclusionDepth& o : impl->occlusionWritten) o.valid = false;
     impl->cloudHistory.valid = false;
-    impl->cloudDomeValid = false;
     impl->aoHistoryValid = false;
     impl->lastCameraValid = false;
     impl->crowd.hasBefore = false;
@@ -3827,55 +3815,6 @@ void MetalRenderer::Impl::writeCloudShadow() {
     const CloudShadowParams s = cloudShadowParams(cloudParams, cloudMap, cloudsActive);
     std::memcpy(&lightUniforms.cloudShadow, &s, sizeof(s));
     std::memcpy(static_cast<char*>([lightBufferCurrent() contents]) + offsetof(LightUniforms, cloudShadow), &s, sizeof(s));
-}
-
-// The cloud dome's part of this frame (ADR-0815)
-void MetalRenderer::Impl::updateCloudDome(const CloudMarchParams& cu) {
-    constexpr NSUInteger kWide = 2560, kHigh = 768;   // (a texel at the horizon is about a half-size pixel)
-    constexpr uint32_t kBlock[2] = {8, 4};            // the whole of it in 32 frames
-    constexpr float kKeep = 0.4f;                     // (what is left of the march's grain averages away)
-    constexpr double kSunTurned = 0.9998;             // cosine: about a degree since the last frame, a jump of the clock
-    constexpr double kJumped = 500.0;                 // m in a frame: a cut
-    if (!cloudDome) {
-        MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
-                                                                                     width:kWide height:kHigh mipmapped:NO];
-        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        d.storageMode = MTLStorageModePrivate;
-        cloudDome = [device newTextureWithDescriptor:d];
-        d.pixelFormat = MTLPixelFormatR16Float;
-        cloudDomeDepth = [device newTextureWithDescriptor:d];
-        cloudDomeValid = false;
-    }
-    const Vec3 sun(cu.sunDirection[0], cu.sunDirection[1], cu.sunDirection[2]);
-    const Vec3 eye(cu.cameraPosition[0], cu.cameraPosition[1], cu.cameraPosition[2]);
-    const bool afresh = !cloudDomeValid || dot(sun, cloudDomeSun) < kSunTurned || (eye - cloudDomeEye).length() > kJumped;
-    cloudDomeSun = sun;
-    cloudDomeEye = eye;
-    cloudDomeValid = true;
-    // (the texels of a block in a scattered order, so that no row or column of it is seen to sweep: 13 has no factor of 32)
-    constexpr uint32_t kTexels = kBlock[0] * kBlock[1], kWholeEvery = 4;   // (behind the camera: one round in so many)
-    const uint32_t round = cloudDomeTurn / kTexels, turn = (cloudDomeTurn * 13u) % kTexels;
-    ++cloudDomeTurn;
-    CloudDomeUniforms u = {};
-    u.block = afresh ? simd_make_uint2(1, 1) : simd_make_uint2(kBlock[0], kBlock[1]);
-    u.texel = afresh ? simd_make_uint2(0, 0) : simd_make_uint2(turn % kBlock[0], turn / kBlock[0]);
-    u.keep = afresh ? 0.0f : kKeep;
-    u.viewOnly = !afresh && round % kWholeEvery != 0 ? 1 : 0;
-    const MTLSize group = MTLSizeMake(8, 8, 1);
-    id<MTLComputeCommandEncoder> enc = computePass("cloud dome");
-    [enc setComputePipelineState:cloudDomePipeline];
-    [enc setTexture:cloudDome atIndex:0];
-    [enc setTexture:cloudBaseNoise atIndex:1];
-    [enc setTexture:cloudDetailNoise atIndex:2];
-    [enc setTexture:(cloudMapTexture ?: cloudWeatherNoise) atIndex:3];
-    [enc setTexture:cloudHighPatterns atIndex:4];
-    [enc setTexture:shadowMap atIndex:5];
-    [enc setTexture:cloudDomeDepth atIndex:6];
-    [enc setBytes:&cu length:sizeof(cu) atIndex:0];
-    [enc setBytes:&u length:sizeof(u) atIndex:1];
-    [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(kWide / u.block.x, kHigh / u.block.y, 1), group)
-        threadsPerThreadgroup:group];
-    [enc endEncoding];
 }
 
 // March at half size (rgb the light the clouds add, a the share of the scene that shows through), blend that with last
@@ -3947,14 +3886,6 @@ void MetalRenderer::Impl::drawClouds(int stepsOverride, int every, const float* 
         view.sunMaps[c] = reinterpret_cast<const float*>(&shadowUniforms.cascadeViewProjection[c]);
     view.stepsOverride = stepsOverride;
     view.keepHistory = keepHistory;
-    // RT_CLOUD_DOME=1: the far clouds from the dome; =alternate: on and off by turns, to time the two in one run;
-    // =show: on, and painted red
-    static const char* const kDome = std::getenv("RT_CLOUD_DOME");
-    static const bool kTurns = kDome && std::string(kDome) == "alternate";
-    constexpr uint64_t kTurnFrames = 360;
-    view.dome = kDome && kDome[0] != '0' && cloudDomePipeline && (!kTurns || (frameCount / kTurnFrames) % 2 == 0);
-    view.domeShown = kDome && std::string(kDome) == "show";
-    if (kTurns && frameCount % kTurnFrames == 0) NSLog(@"[clouds] dome %s", view.dome ? "on" : "off");
     // How far the wind took the clouds since last frame, and which rays' turn it is: all of them where no history will do
     const Vec3 blown = cloudHistory.valid ? Vec3(cp.driftX - cloudHistory.driftX, 0.0, cp.driftZ - cloudHistory.driftZ) : Vec3();
     const uint64_t turnOf = cloudHistory.frames;
@@ -3970,7 +3901,6 @@ void MetalRenderer::Impl::drawClouds(int stepsOverride, int every, const float* 
     constexpr float kYoungRays = 4.0f;
     tu.young = keepHistory ? kYoungRays : 0.0f;
     tu.keep = std::pow(cu.frame[1], std::sqrt(static_cast<float>(rays.block[0] * rays.block[1])));
-    if (view.dome) updateCloudDome(cu);
 
     const auto fullscreen = [&](id<MTLTexture> target, id<MTLTexture> second, MTLLoadAction load,
                                 id<MTLRenderPipelineState> pipeline) {
@@ -3996,8 +3926,6 @@ void MetalRenderer::Impl::drawClouds(int stepsOverride, int every, const float* 
     [marchEnc setFragmentTexture:(cloudMapTexture ?: cloudWeatherNoise) atIndex:3];
     [marchEnc setFragmentTexture:cloudHighPatterns atIndex:4];
     [marchEnc setFragmentTexture:shadowMap atIndex:5];
-    [marchEnc setFragmentTexture:cloudDome atIndex:6];
-    [marchEnc setFragmentTexture:cloudDomeDepth atIndex:7];
     [marchEnc setFragmentBytes:&cu length:sizeof(cu) atIndex:0];
     [marchEnc setFragmentBytes:&tu length:sizeof(tu) atIndex:1];
     // (the marched pixels side by side in the picture's corner: among pixels that do nothing they would cost as much as all)

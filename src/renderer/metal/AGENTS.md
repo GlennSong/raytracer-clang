@@ -145,8 +145,6 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   at texture 17, so an encoder that draws with one binds it, or `defaultWhiteTexture`.
   The march's shader also takes the sun's light out of the haze a cloud or a building shades (`clSunRays`, ADR-0798), so it
   reads the sun's shadow maps (texture 5): the shadow pass must have run.
-  `RT_CLOUD_DOME=1` reads the clouds past 8 km from a picture of the sky (`updateCloudDome`, ADR-0815), off by default;
-  `=show` paints them red.
   A quarter of the rays are marched each frame (`cloudTurn`, ADR-0816), drawn side by side in the picture's corner; the
   history pass puts each where it belongs (`cloudDue`) and carries the rest along.
 - **The physical sky** (`physicalOn`, ADR-0367): `drawPhysicalSky` once a frame and `drawPhysicalAir` once a view, before

@@ -62,8 +62,6 @@ fragment CloudsMarched fragmentClouds(CloudsOut in [[stage_in]],
                                       texture2d<float> weatherMap [[texture(3)]],
                                       texture2d<float> highClouds [[texture(4)]],
                                       depth2d_array<float> sunMaps [[texture(5)]],
-                                      texture2d<float> dome [[texture(6)]],
-                                      texture2d<float> domeDepth [[texture(7)]],
                                       constant CloudUniforms& u [[buffer(0)]],
                                       constant CloudTurnUniforms& turn [[buffer(1)]]) {
     const float2 at = float2(cloudDue(turn, uint2(in.position.xy))) + 0.5, uv = at / float2(turn.size);
@@ -71,48 +69,9 @@ fragment CloudsMarched fragmentClouds(CloudsOut in [[stage_in]],
     const float depth = cloudSceneDepth(sceneDepth, uv);
     const bool openSky = depth <= 0.0;
     CloudMarch march{u, sampler3D{baseNoise}, sampler3D{detailNoise}, TilingPicture{highClouds}, TilingPicture{weatherMap}, sunMaps};
-    if (u.detail.y > 0.5 && openSky) {   // the far clouds from the dome (ADR-0815), kept there without the exposure
-        constexpr sampler round(filter::linear, s_address::repeat, t_address::clamp_to_edge);
-        const float3 dir = cloudRay(u, ndc);
-        const float2 on = march.clDomeUv(dir);
-        float4 far = dome.sample(round, on, level(0.0));
-        far.rgb *= u.cameraPosition.w;
-        if (u.detail.y > 1.5) far.rgb *= float3(1.0, 0.25, 0.2);   // (RT_CLOUD_DOME=show: what is the dome's, in red)
-        const auto near = march.clMarchDomed(at, u.cameraPosition.xyz, dir, far, domeDepth.sample(round, on, level(0.0)).r);
-        const auto all = march.clWithAir(near, at, u.cameraPosition.xyz, dir, true, u.march.w);
-        return {all.overlay, all.depth};
-    }
     const auto s = march.clSkyAndAir(at, u.cameraPosition.xyz, cloudRay(u, ndc), openSky,
                                  openSky ? u.march.w : length(cloudOffset(u, ndc, depth)));
     return {s.overlay, s.depth};
-}
-
-// THE CLOUD DOME (ADR-0815): the clouds past kDomeFrom, marched from where the camera is into a picture of the whole sky
-// round it. One texel of every block a frame: what is on the screen is never more than block.x * block.y frames old, the
-// rest four times that.
-kernel void cloudDome(texture2d<float, access::read_write> dome [[texture(0)]],
-                      texture3d<float> baseNoise [[texture(1)]],
-                      texture3d<float> detailNoise [[texture(2)]],
-                      texture2d<float> weatherMap [[texture(3)]],
-                      texture2d<float> highClouds [[texture(4)]],
-                      depth2d_array<float> sunMaps [[texture(5)]],
-                      texture2d<float, access::write> domeDepth [[texture(6)]],
-                      constant CloudUniforms& u [[buffer(0)]],
-                      constant CloudDomeUniforms& d [[buffer(1)]],
-                      uint2 gid [[thread_position_in_grid]]) {
-    const uint2 size = uint2(dome.get_width(), dome.get_height()), at = gid * d.block + d.texel;
-    if (any(at >= size)) return;
-    CloudMarch march{u, sampler3D{baseNoise}, sampler3D{detailNoise}, TilingPicture{highClouds}, TilingPicture{weatherMap}, sunMaps};
-    const float3 dir = march.clDomeDir((float2(at) + 0.5) / float2(size));
-    if (d.viewOnly != 0) {   // (what is on the screen, and a little round it)
-        const float4 clip = u.prevViewProjection * float4(dir, 0.0);
-        if (clip.w <= 0.0 || any(abs(clip.xy) > clip.w * 1.25)) return;
-    }
-    const auto far = march.clMarchPart(float2(at), u.cameraPosition.xyz, dir, u.march.w, 2);
-    float4 s = far.overlay;
-    domeDepth.write(float4(far.depth > 0.0 ? far.depth : u.march.w), at);
-    s.rgb /= max(u.cameraPosition.w, 1e-9);
-    dome.write(d.keep > 0.0 ? mix(s, dome.read(at), d.keep) : s, at);
 }
 
 // THE CLOUDS' HISTORY (#187): this frame's march blended with last frame's result, read where that cloud was on screen

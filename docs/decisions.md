@@ -34825,7 +34825,10 @@ The walk through the air stays: it darkens the haze behind a tower, which this c
 **Not done.** Only with the sun in the picture or a little outside it. Vulkan gathers at full size and has not been run. None from the moon.
 `RT_SUN_SHAFTS=0` is the A/B; another number stands in for the level's.
 
-## ADR-0815 — The far clouds can come from a picture of the sky (off until asked for)
+## ADR-0815 — The far clouds from a picture of the sky (tried, and taken out)
+
+**Taken out on 2026-12-30.** With ADR-0816 a frame marches a quarter of the rays, and the dome then cost more to keep fresh (3 ms) than
+it saved (2). It is in the history at `8de81ac2`, should the clouds ever be drawn much further out. What follows is as it was.
 
 **Context.** The clouds are the dearest thing on an M3 in an open view. Glenn asked whether the distant ones could be imposters. A card
 for each cloud does not fit: they have no edges to cut them out by, and they drift, grow and join.
@@ -34865,7 +34868,7 @@ clouds' half-size picture, a different one each time. The others are last frame'
 `clouds every <1|2|4>` and the Debug window's Clouds switch it live.
 
 **What it gives.** In `cloud_lab` the clouds went from 30, 25 and 37 ms to 14, 10 and 15 (three views, before the last two points above were
-added). With it on, the dome saves less than it costs. The upscaler's speed in the same log line tells how fast the GPU was running:
+added). With it on, the dome saved less than it cost, and was taken out. The upscaler's speed in the same log line tells how fast the GPU was running:
 compare times only where that is the same, and never with two viewers open.
 
 **Not done.** Vulkan marches every pixel every frame and allows for no drift; the text is `clouds.metal`'s. Flying through a cloud was not
