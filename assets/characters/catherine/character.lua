@@ -14,7 +14,12 @@ character = {
   -- here: the visor's patent and her eyes, whose full coats come with the file.
   -- `strand_stretch`, 0 to 1, draws a highlight out across the strands into a band; the roughness is then the one along
   -- them. A hair is smooth along its length: at the phone's 0.9 and 0.6 the band was too faint to see.
+  -- `scatter_red`, `_green`, `_blue`: how far light travels inside, in mm, before it comes out again. Measured on real skin
+  -- (Jensen and others 2001, their "skin1"). She stands life-size here, so they are true as they are; 3 times as much shows
+  -- her triangles.
   materials = {
+    ["Phone skin"] = { scatter_red = 3.67, scatter_green = 1.37, scatter_blue = 0.68 },
+    ["Phone lid edge"] = { scatter_red = 3.67, scatter_green = 1.37, scatter_blue = 0.68 },
     ["Phone dress"] = { roughness = 0.8, coat = 0.5, coat_roughness = 0.25 },
     ["Phone leather"] = { roughness = 0.8, coat = 0.5, coat_roughness = 0.25 },
     ["Phone hair"] = { coat = 0, roughness = 0.5, strand_stretch = 0.8 },

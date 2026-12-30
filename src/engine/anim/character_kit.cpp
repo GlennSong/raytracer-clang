@@ -92,6 +92,9 @@ constexpr MaterialNumber kMaterialNumbers[] = {
     {"coat", &CpuMaterial::clearCoat},
     {"coat_roughness", &CpuMaterial::clearCoatRoughness},
     {"strand_stretch", &CpuMaterial::strandStretch},   // (where the model says which way its strands run)
+    {"scatter_red", &CpuMaterial::scatterRed},         // (mm light travels inside, as in skin)
+    {"scatter_green", &CpuMaterial::scatterGreen},
+    {"scatter_blue", &CpuMaterial::scatterBlue},
 };
 
 void applyMaterials(const CharacterKit& kit, const std::string& body, SkinnedModel& model) {

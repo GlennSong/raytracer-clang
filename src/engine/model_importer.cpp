@@ -419,6 +419,9 @@ RenderMaterial ModelImporter::uploadMaterial(const CpuMaterial& from, Renderer& 
     mat.clearCoatRoughness = from.clearCoatRoughness;
     mat.tangentIsStrand = from.tangentIsStrand;
     mat.strandStretch = from.strandStretch;
+    mat.scatterRed = from.scatterRed;
+    mat.scatterGreen = from.scatterGreen;
+    mat.scatterBlue = from.scatterBlue;
     mat.albedoMap = upload(from.baseColorTex);
     mat.metallicRoughnessMap = upload(from.metallicRoughnessTex);
     mat.normalMap = upload(from.normalTex);

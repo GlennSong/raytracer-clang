@@ -791,6 +791,7 @@ static DrawUniforms drawUniformsOf(const RenderMaterial& m) {
                                     static_cast<float>(m.topColor.z), m.topNoiseScale);
     d.featureStrength = simd_make_float4(m.normalStrength, m.seaLevelOver, m.clearCoat, m.clearCoatRoughness);
     if (m.tangentIsStrand) d.strands = simd_make_float4(1.0f, m.strandStretch, 0.0f, 0.0f);
+    d.scatter = simd_make_float4(m.scatterRed, m.scatterGreen, m.scatterBlue, 0.0f) * 0.001f;   // (mm to m)
     if (m.flags & RenderMaterial::FLAG_CAMERA_GRID) {
         d.seaRings = simd_make_float4(m.gridCell, m.gridCells, m.gridLevels, m.emissiveMap.valid() ? 1.0f : 0.0f);
         d.seaMap = simd_make_float4(m.worldMapOrigin[0], m.worldMapOrigin[1], m.aoMap.valid() ? m.worldMapCell : 0.0f,

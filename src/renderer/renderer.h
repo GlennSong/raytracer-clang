@@ -247,6 +247,9 @@ struct RenderMaterial {
     // comes from its uv), and `strandStretch` (0 .. 1) draws a highlight out across them. Metal only so far, as the coat is.
     bool tangentIsStrand = false;
     float strandStretch = 0.0f;
+    // Light that goes in and comes out a little further on, as in skin: how far, in mm, for red, green and blue. It softens
+    // the edge of shade on a curved surface, red furthest. All 0: none. Metal only so far.
+    float scatterRed = 0.0f, scatterGreen = 0.0f, scatterBlue = 0.0f;
 
     // World-space procedural surface library (applySurface in surfaces.metal /
     // scene.cpp): an analytic material — brick, concrete, roof tiles, asphalt,

@@ -380,6 +380,15 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         const float3 slope = sign(det) * deep * ((-ha * uvDx.x + hp * uvDx.y) * r1 + (-ha * uvDy.x + hp * uvDy.y) * r2);
         if (abs(det) > 1e-12) normal = normalize(abs(det) * normal - slope);
     }
+    // LIGHT INSIDE IT (Scatter, lighting_brdf.metal): the curve's radius from how fast the mesh's normal turns
+    Scatter scatter;
+    if (any(draw.scatter.rgb > 0.0)) {
+        const float3 turnX = dfdx(normal), turnY = dfdy(normal);
+        const float turn = sqrt((dot(turnX, turnX) + dot(turnY, turnY)) / max(dot(posDx, posDx) + dot(posDy, posDy), 1e-12));
+        scatter.on = true;
+        scatter.angle = min(draw.scatter.rgb * turn, 0.5);   // (past half a radian it is no longer an edge to soften)
+        scatter.red = scatter.green = scatter.blue = normal;
+    }
     float bumpSpread = 0.0;   // the normal map's averaged-away bumps (Toksvig, ADR-0377)
     if ((tf & 4u) && uvBlend) {
         // each mapping's relief in its own frame, mixed by the second's weight (the mesh has no tangent to give)
@@ -400,6 +409,19 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         // the map's mips average its bumps, and an averaged normal is short: by how much the bumps in this pixel spread
         const float len = clamp(length(tsNormal), 1e-3, 1.0);
         bumpSpread = (1.0 - len) / len;
+        if (scatter.on) {
+            // each colour reads the map as blurred as it travels far: the mip whose texel is that wide
+            const float perUv = sqrt(length(cross(posDx, posDy)) / max(abs(uvDx.x * uvDy.y - uvDx.y * uvDy.x), 1e-12));
+            const float3 wide = draw.scatter.rgb * float(normalMap.get_width()) / max(perUv, 1e-9);
+            const float3 mip = max(log2(max(wide, 1.0)), normalMap.calculate_clamped_lod(texSampler, geom.texcoord));
+            const auto bent = [&](float at) {
+                const float3 b = normalMap.sample(texSampler, geom.texcoord, level(at)).xyz * 2.0 - 1.0;
+                return normalize(T * b.x + B * b.y + normal * b.z);
+            };
+            scatter.red = bent(mip.r);
+            scatter.green = bent(mip.g);
+            scatter.blue = bent(mip.b);
+        }
         normal = normalize(T * tsNormal.x + B * tsNormal.y + normal * tsNormal.z);
         if (pictureCard) {
             // the crown from behind: mirrored through the card, so its sides are still out and its top still up
@@ -671,7 +693,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                                            albedo, mtl, rough,
                                            f0, lightData, lamps, directShadow,
                                            (mat.flags & MaterialFlag_Indoor) ? (1.0 - giCoverage) * dot(diffuseVisibility, float3(0.2126, 0.7152, 0.0722)) : 0.0,
-                                           coat, strands);
+                                           coat, strands, scatter);
 
     // SUN THROUGH BLADES AND LEAVES, the cheap stand-in for subsurface scattering: strongest looking toward the sun,
     // only where it reaches, warmer than the leaf; for grass more at the thin tips (v runs 0 root .. 1 tip). Leaves

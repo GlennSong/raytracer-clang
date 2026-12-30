@@ -228,7 +228,8 @@ TEST_CASE(a_kit_drawn_as_made_stands_whole_at_its_own_height) {
     const float wasRough = made.front().material.roughness;
     std::ofstream(dir + "/character.lua")
         << "character = { rig = 'ours', bodies = { adult = 'one.glb' }, as_made = true,\n"
-        << "  materials = { ['" << coated << "'] = { coat = 0.5, coat_roughness = 0.25, strand_stretch = 0.75, not_one = 3 }, ['no such'] = { coat = 1 } } }";
+        << "  materials = { ['" << coated << "'] = { coat = 0.5, coat_roughness = 0.25, strand_stretch = 0.75,\n"
+        << "    scatter_red = 3, scatter_green = 2, scatter_blue = 1, not_one = 3 }, ['no such'] = { coat = 1 } } }";
     const anim::CharacterKit lacquered = anim::loadCharacterKitFrom(dir);
     CHECK(lacquered.valid());
     if (!lacquered.valid()) return;
@@ -241,7 +242,9 @@ TEST_CASE(a_kit_drawn_as_made_stands_whole_at_its_own_height) {
     CHECK(spawnCharacter(shown, *renderer, assets, spec, at, why));
     size_t coats = 0;
     shown.each<Renderable>([&](Entity, Renderable& r) {
-        coats += r.material.clearCoat == 0.5f && r.material.clearCoatRoughness == 0.25f && r.material.strandStretch == 0.75f;
+        const RenderMaterial& m = r.material;
+        coats += m.clearCoat == 0.5f && m.clearCoatRoughness == 0.25f && m.strandStretch == 0.75f &&
+                 m.scatterRed == 3.0f && m.scatterGreen == 2.0f && m.scatterBlue == 1.0f;
     });
     CHECK(coats > 0);
 

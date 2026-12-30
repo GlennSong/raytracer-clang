@@ -41,8 +41,8 @@ Catherine's Blender master had no UV map or pictures. `~/Blender/Catherine/maste
 ## The steps
 
 Each is checked on its own before the next. **Steps 1 to 3 are built (2026-12-29):** she stands in the scene, whole and
-textured, in the editor. **Step 4 has two of its three effects,** the clear coat with its reflections and
-the hair's highlight; the skin is next.
+textured, in the editor. **Step 4 has its three effects,** the clear coat with its reflections, the hair's
+highlight and the light inside her skin. What is left of it is fine-tuning them together.
 
 To see her: `./build-viewer/editor_app assets/levels/labs/character_lab.json`. The physical sky runs in Play only; while
 editing, the editor shows its own still sky. In Play, `F` frees the camera. If the view spins by itself in Play, macOS is
@@ -104,6 +104,13 @@ them, written once in the shared lighting code, with each material choosing its 
 - **A bug that came to light with it:** with no direction in the model, the shader works one out from the screen, and it came
   out exactly backwards, so bumps were dents. Tree bark used the same few lines and is right on Metal now too (hard to tell
   on an oak's trunk). Vulkan has the same lines (`derivedNormal` in `shaders/vulkan/mesh.frag`), not yet checked there.
+- **The light inside her skin is built (Metal, 2026-12-29).** Light goes into skin and comes out a little further on: 3.7 mm for
+  red, 1.4 for green and 0.7 for blue, as measured on real skin. So where the surface curves away from the sun, red reaches a
+  little way into the shade and the edge turns warm and soft: the jaw, round the nose and lips, the ear. The shader needs how
+  sharply the surface curves, which it gets from how fast the mesh's normal turns. Fine bumps blur by the same distances. She
+  is life-size in the scene, so the real numbers are right as they are, and nothing turned green. It is gentle on purpose; at 3
+  times the distance her triangles begin to show. Not done: light through a thin part from behind (an ear against the sun),
+  and the edges of shadows cast on her, which the shadow map should already blur by more than a few millimetres (not measured).
 - **The amounts are data**, by material, in the character's own file; no shader or C++ names "skin" or "Catherine". The
   material flags are full (all 32 used), so the amounts travel with the per-draw settings (`DrawUniforms`).
 - **Metal first**, written by hand as decided on 2026-12-22. Vulkan and the web draw the plain material until they are ported.

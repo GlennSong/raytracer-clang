@@ -142,12 +142,29 @@ struct Strands {
     }
 };
 
+// LIGHT INSIDE THE SURFACE, as in skin: it goes in, spreads and comes out further on, red the furthest. On a curved surface
+// that carries light past the edge of shade: by an angle, the distance over the curve's radius (Penner 2011,
+// "pre-integrated skin", worked out here and not read from a table). Bumps smaller than the distance are blurred away, so
+// each colour has a normal of its own.
+struct Scatter {
+    bool on = false;
+    float3 angle = float3(0.0);              // how far round the curve each colour gets (radians)
+    float3 red = float3(0.0), green = float3(0.0), blue = float3(0.0);   // the normal each colour is lit by
+    // max(cos, 0) blurred by the angle: right at the edge of shade (0.4 of the angle), and a cosine again away from it
+    float3 lit(float3 L) const {
+        const float3 c = float3(dot(red, L), dot(green, L), dot(blue, L)), edge = 0.8 * angle;
+        return 0.5 * (c + sqrt(c * c + edge * edge));
+    }
+    float past() const { return on ? max3(angle.x, angle.y, angle.z) : 0.0; }   // how far behind a light still counts
+};
+
 // The surface being lit, as every light sees it
 struct LitPoint {
     float3 worldPos, normal, viewDir, albedo, f0;
     float metallic, a2, NdotV, shine;
     Coat coat;
     Strands strands;
+    Scatter scatter;
 };
 
 // Light arriving from L, `radiance` its colour times how much of it gets here: GGX specular and Lambert diffuse
@@ -161,7 +178,8 @@ float3 shadeFrom(LitPoint p, float3 L, float3 radiance) {
     const float3 specular = lobe * F * p.shine;
     // Energy balance: light reflected specularly (F) doesn't also diffuse.
     const float3 diffuse = (1.0 - F) * (1.0 - p.metallic) * p.albedo * (1.0 / M_PI_F);
-    const float3 lit = (diffuse + specular) * radiance * NdotL;
+    const float3 lit = p.scatter.on ? (diffuse * p.scatter.lit(L) + specular * NdotL) * radiance
+                                    : (diffuse + specular) * radiance * NdotL;
     if (p.coat.amount <= 0.0) return lit;
     const float mirrored = p.coat.mirrors(max(dot(p.viewDir, H), 0.0));
     const float ca = max(p.coat.rough * p.coat.rough, 0.002), coatNdotL = max(dot(p.coat.normal, L), 0.0);
@@ -175,7 +193,7 @@ float3 shadeLamp(LitPoint p, GPUClusterLight lamp, float nearest) {
     const float3 to = lamp.positionIntensity.xyz - p.worldPos;
     const float dist = length(to);
     const float3 L = to / max(dist, 1e-6);
-    if (dist >= lamp.typeRange.y || dot(p.normal, L) <= 0.0) return float3(0.0);   // out of reach, or behind
+    if (dist >= lamp.typeRange.y || dot(p.normal, L) <= -p.scatter.past()) return float3(0.0);   // out of reach, or behind
     float reach = lamp.positionIntensity.w * distanceAttenuation(dist, lamp.typeRange.y, nearest);
     const int type = int(lamp.typeRange.x);
     if (type == LightType_Spot)
@@ -192,11 +210,12 @@ float3 shadeLamp(LitPoint p, GPUClusterLight lamp, float nearest) {
 float3 evaluateLighting(float3 worldPos, float3 normal, float3 viewDir,
                          float3 albedo, float metallic, float roughness,
                          float3 f0, device const LightUniforms& lightData, LampLists lamps,
-                         float3 directShadow, float bounceShare, Coat coat = Coat{}, Strands strands = Strands{}) {
+                         float3 directShadow, float bounceShare, Coat coat = Coat{}, Strands strands = Strands{},
+                         Scatter scatter = Scatter{}) {
     // Alpha floor keeps the GGX highlight finite on perfectly smooth surfaces.
     const float a = max(roughness * roughness, 0.002);
     const LitPoint p = {worldPos, normal, viewDir, albedo, f0, metallic, a * a, max(dot(normal, viewDir), 1e-4),
-                        lamps.matte ? 0.0 : 1.0, coat, strands};
+                        lamps.matte ? 0.0 : 1.0, coat, strands, scatter};
     float3 light = float3(0.0), bounce = float3(0.0);
 
     uint first, count;
