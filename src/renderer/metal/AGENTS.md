@@ -55,7 +55,7 @@ the whole graph in one command buffer:
 4. **Main color pass** — single encoder, MRT into `sceneColorTexture`
    (RGBA16Float HDR) + `viewNormalTexture` (RGBA8Unorm: `gbuffer.metal`), depth
    `depthTexture` (**reverse-Z**, far 0, test Greater), kept from the prepass. Sub-stages in order: skybox → what the
-   prepass drew (depth Equal, no write) → the rest of the opaque batches and terrain → the holed ones left over (grass,
+   prepass drew (depth Equal, no write; plain things by the shorter `fragmentPlainInstancedPrepassed`, ADR-0817: `surface_ids.glsl` lists which surfaces are plain) → the rest of the opaque batches and terrain → the holed ones left over (grass,
    far leaves: depth, then lit where Equal) → water → transparent (back-to-front) → overlays → wireframe.
    After it, the clouds, the exposure's count, and `reduceOcclusion`: the depth in 16 px tiles, which `readOcclusion`
    hands to the CPU's culling at the start of a later frame (`occlusionDepth()`; not in a headset).
@@ -245,7 +245,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `common.metal` | `Vertex`/`VertexOut`/`GBufferOut`, Fresnel/BRDF helpers, and the noise (`hash21`/`vnoise2`/`fbm2`) the surface library below is built from |
 | `gbuffer.metal` | `gbufEncode` and its readers: what the lit pass writes beside the colour. `rayShare`: how much of a pixel's reflection the rays answer for |
 | `glsl_shared.metal` | The few names GLSL has and Metal lacks, for the `shaders/vulkan/` files that follow it |
-| `../vulkan/surface_ids.glsl` | Vulkan's own file: the roads' surface ids (26 to 31), and which plain surface each is under the wet |
+| `../vulkan/surface_ids.glsl` | Vulkan's own file: the surface ids the shaders name, which plain surface each road's is under the wet, and which surfaces the shorter lit stage may draw (ADR-0817) |
 | `../vulkan/surfaces.glsl` | Vulkan's own file, loaded as it is: `surfaceAlbedo`, the colours of brick, concrete, asphalt, paving, the road's paint and the rest (ids 1 to 11, 26 to 31), and `tile1`/`surfUV` |
 | `surface_road.metal` | `surfaceReliefRoad`: lays Vulkan's `roadRelief` (surfaces.glsl) on the road's normal and roughness; `streetAt`: a street's distance from its kerbs and repairs, off its kerb map (ADR-0805) |
 | `surface_water.metal` | The sea: `seaMapAt`, `surfWater` (albedo, foam, surf), `surfaceReliefWater` (ripples). Rivers and lakes: `riverAt`, `riverColour`, `riverNormal`. Both: `waterOverBed`. After the two GLSL files |

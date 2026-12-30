@@ -91,7 +91,7 @@ struct RayWorld {
         const uint id = (s.flags >> 8u) & 0xFFu;
         if (takes(1u) && SURF_IS_ANALYTIC(id)) h.albedo = hit_surfaces::surfaceAlbedo(id, h.albedo, h.P, h.N, uv);
         // the wet darkens it, as on the screen (not the film nor the puddles)
-        if (takes(2u) && rain.g.wet.x > 0.0 && !h.indoor && id != RT_SURFACE_WATER && id != RT_SURFACE_RIVER) {
+        if (takes(2u) && rain.g.wet.x > 0.0 && !h.indoor && id != SURF_WATER && id != SURF_RIVER) {
             const float wet = rain.g.wet.x * rain.rainOpen(h.P, h.N);
             if (wet > 0.001)
                 h.albedo *= mix(1.0, rain.g.wet.y, smoothstep(0.0, rain.g.wet.z, wet) * rain.porosityOf(id, s.flags, h.metallic, h.rough).x);

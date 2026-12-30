@@ -363,7 +363,7 @@ SurfaceMaterial materialOf(VertexOut in, constant MaterialUniforms& material) {
     // the procedural coloration channel (e.g. terrain grass/rock by height/slope).
     // (a river's vertex colour is its speed, fade and depth, not a tint)
     const bool untinted = (material.flags & MaterialFlag_EmissiveVertexTint) != 0u ||
-                          ((material.flags >> 8) & 0xFFu) == RT_SURFACE_RIVER;
+                          ((material.flags >> 8) & 0xFFu) == SURF_RIVER;
     return SurfaceMaterial{untinted ? material.albedo : material.albedo * in.vertexColor, material.metallic,
                            material.roughness, material.opacity, material.flags, material.emission,
                            material.textureFlags};
@@ -416,4 +416,11 @@ fragment GBufferOut fragmentMainPrepassed(VertexOut in [[stage_in]], constant Ma
 fragment GBufferOut fragmentMainInstancedPrepassed(FragmentData in [[stage_in]], PREPASSED_BINDINGS) {
     if (camera.wireColor.w > 0.5) return wireLine(camera);
     return shadeSurface(geometryOf(in), materialOf(in), PREPASSED_ARGUMENTS);
+}
+
+// ...and the same for a plain thing (shadeSurface), nearly everything in a city
+[[early_fragment_tests]]
+fragment GBufferOut fragmentPlainInstancedPrepassed(FragmentData in [[stage_in]], PREPASSED_BINDINGS) {
+    if (camera.wireColor.w > 0.5) return wireLine(camera);
+    return shadeSurface<true>(geometryOf(in), materialOf(in), PREPASSED_ARGUMENTS);
 }

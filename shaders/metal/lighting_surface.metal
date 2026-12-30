@@ -89,6 +89,11 @@ float treadHeight(float a, float p, float2 soft) {
     return min(ring, smoothstep(0.05, 0.11 + soft.y, s));
 }
 
+// PLAIN: a built thing -- a wall, a road, a car, a person, a leaf -- under the physical sky, with no debug view on. What only the
+// ground, water, grass, a far tree, the rain's sprites, a probe's face, the older skies and the debug views need is left
+// out as it is compiled. A GPU keeps room for the whole of a program in every pixel's thread, the parts not taken too, so
+// the shorter one runs more pixels at once. One text for both; surface_ids.glsl says which surfaces and flags are plain.
+template <bool Plain = false>
 GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          constant DrawUniforms& draw,
                          constant CameraUniforms& camera,
@@ -126,6 +131,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                          StreetProbes street,
                          thread ProbeTexel* capture = nullptr) {   // (given: what the surface is, for a probe, and no light)
     // (the derivatives first: they need the whole quad, and the cuts below end parts of it)
+    const int debugView = Plain ? 0 : shadowData.debugShadow;
     const float3 posDx = dfdx(geom.worldPosition), posDy = dfdy(geom.worldPosition);
     const float2 uvDx = dfdx(geom.texcoord), uvDy = dfdy(geom.texcoord);
     const float3 faceN = cross(posDx, posDy);
@@ -134,12 +140,12 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     const bool uvBlend = (mat.flags & MaterialFlag_UvBlend) != 0u;
     const float blendWeight = clamp(geom.worldTangent.z, 0.0, 1.0);
     const float3 toEye = camera.cameraPosition - geom.worldPosition;
-    if (((mat.flags >> 8) & 0xFFu) == RT_SURFACE_RAIN_SHEET)
+    if (surfaceIs<Plain, SURF_RAINSHEET>((mat.flags >> 8) & 0xFFu))
         return rain.sheet(geom.worldPosition, geom.origin, geom.pixel, mat.albedo, mat.opacity);
     if (outsideLodBand(mat.flags, draw.lodBand, length(toEye), geom.pixel)) discard_fragment();
     // Shadow debug view: the sun's shadow factor as grayscale (white = lit,
     // black = shadowed), to inspect the shadow path in isolation.
-    if (shadowData.debugShadow == 5) {
+    if (debugView == 5) {
         float viewDepth = -(camera.view * float4(geom.worldPosition, 1.0)).z;
         float s = 1.0;
         for (uint i = 0; i < uint(lightData.lightCount); i++) {
@@ -240,7 +246,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     float mapAlpha = 1.0;   // FLAG_ALPHA_FROM_MAP (64): the albedo map's alpha shapes the fragment
     // Procedural surface library: a Surface id packed into flag bits 8..15.
     const uint surfId = (mat.flags >> 8) & 0xFFu;
-    const bool layered = surfId == RT_SURFACE_TERRAIN_LAYERS;
+    const bool layered = surfaceIs<Plain, SURF_TERRAINLAYERS>(surfId);
     // (the layered ground's slots are its layers, not an albedo, a roughness, a normal and an occlusion)
     uint tf = layered ? 0u : mat.textureFlags;
     // THE GROUND UNDER THE SEA: too deep to be seen through the water over it, so it is filled dark, not shaded layer by
@@ -254,7 +260,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     }
     // WATER (surface_water.metal): the sea reads its depth, its distance to the shore and its state here from its maps;
     // a pool has the first two in its u and v, and the one wind; a river or a lake has its own in its mesh
-    const bool isSea = surfId == RT_SURFACE_WATER, isRiver = surfId == RT_SURFACE_RIVER;
+    const bool isSea = surfaceIs<Plain, SURF_WATER>(surfId), isRiver = surfaceIs<Plain, SURF_RIVER>(surfId);
     float2 meshUV = geom.texcoord;
     SeaHere sea = {normalize(camera.windDir.xz + float2(1e-5, 0.0)), camera.cameraPosition, float3(1.0),
                    camera.windSpeed, 1.0, 24.0, -1.0, -1.0, 0.0};
@@ -292,7 +298,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                                          tf, albedo, normal);
     albedo = featureVariation(draw, geom.origin, albedo);
     // A FAR TREE (impostor_views.metal): its colour, outline and normal from the baked views about it
-    const bool manyViews = (mat.flags & MaterialFlag_ImpostorViews) != 0u && (tf & 5u) == 5u;
+    const bool manyViews = flagIs<Plain, MaterialFlag_ImpostorViews>(mat.flags) && (tf & 5u) == 5u;
     ImpostorCard farTree = {};
     ImpostorSample farSeen = {};
     if (manyViews) {
@@ -328,10 +334,10 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // when there's no baked albedo map, so a textured material (which keeps the
     // flag as provenance for save/load) lets its textures drive the look.
     if (surfId != 0u && !(tf & 1u))
-        albedo = applySurface(surfId, albedo, geom.worldPosition, normalize(geom.worldNormal),
+        albedo = applySurface<Plain>(surfId, albedo, geom.worldPosition, normalize(geom.worldNormal),
                               meshUV, camera.windTime, sea);
 
-    const bool terrain = (mat.flags & MaterialFlag_Terrain) != 0u;
+    const bool terrain = flagIs<Plain, MaterialFlag_Terrain>(mat.flags);
     if (terrain)
         meshNormal = normal = terrainMapNormal(groundNormalMap, texSampler, ground, geom.worldPosition, length(toEye), normal);
     if (layered) {
@@ -357,7 +363,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // FOLIAGE CARDS: a card lit by its own flat normal shows its orientation, its back face dark. Turn the normal to the
     // viewer, then bend it: grass mostly to its ground's normal (a meadow shades as the slope it grows on), a tree's
     // leaf cards part way to the sky. A card WITH a normal picture (a far tree) is turned after its picture is read.
-    const bool grassCard = (mat.flags & MaterialFlag_Grass) && !(mat.flags & MaterialFlag_Clutter);
+    const bool grassCard = flagIs<Plain, MaterialFlag_Grass>(mat.flags) && !(mat.flags & MaterialFlag_Clutter);
     const bool leafCard = (mat.flags & MaterialFlag_AlphaTest) &&
                           (mat.flags & (MaterialFlag_LodBand | MaterialFlag_Foliage)) != 0u;
     const bool pictureCard = leafCard && (tf & 4u) != 0u;
@@ -409,7 +415,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // Procedural relief for surfaces with no baked normal/roughness map (road,
     // water, terrain). Lives with each material in surface_*.metal.
     const float3 plainNormal = normal;
-    applySurfaceRelief(surfId, geom.worldPosition, meshUV, camera.windTime, sea, normal, rough);
+    applySurfaceRelief<Plain>(surfId, geom.worldPosition, meshUV, camera.windTime, sea, normal, rough);
     if (isSea) rough = mix(rough, 0.6, sea.foam);
     if (isRiver) normal = riverNormal(river, geom.worldPosition.xz, normal);
     // THE RAIN on it (rain.metal): rings on open water, a person's wet clothes, the wet ground and its puddles
@@ -431,7 +437,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     float3 viewDir = normalize(camera.cameraPosition - geom.worldPosition);
     // FLAG_FRONT_ONLY (128): the back of this surface does not exist.
     if ((mat.flags & MaterialFlag_FrontOnly) && dot(normal, viewDir) < 0.0) discard_fragment();
-    if (capture) {
+    if (!Plain && capture) {
         *capture = {float4(albedo, mtl), float4(normal * 0.5 + 0.5, rough),
                     float4(emit * lightData.skyPhysical3.y, length(toEye) * ((mat.flags & MaterialFlag_Indoor) ? -1.0 : 1.0))};
         return GBufferOut{};
@@ -440,7 +446,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
 
     // Albedo debug view: output the final material color (after texture + tint),
     // before any lighting, to isolate material vs lighting issues.
-    if (shadowData.debugShadow == 6) {
+    if (debugView == 6) {
         GBufferOut dbg;
         dbg.color = float4(albedo, 1.0);
         dbg.gbuffer = gbufNothing();
@@ -448,7 +454,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     }
 
     // The rain map: blue where the rain reaches, orange under cover, grey while there is none
-    if (shadowData.debugShadow == 11) {
+    if (debugView == 11) {
         GBufferOut dbg;
         dbg.color = float4(rain.g.rainMap.x < 0.5 ? float3(0.5)
                                                   : mix(float3(1.0, 0.45, 0.05), float3(0.1, 0.35, 1.0),
@@ -459,7 +465,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
 
     // Cascade debug view: tint each fragment by which shadow cascade it lands in
     // (red/green/blue/yellow for 0..3) so the cascade fit is visible on-device.
-    if (shadowData.debugShadow == 8) {
+    if (debugView == 8) {
         float viewDepth = -(camera.view * float4(geom.worldPosition, 1.0)).z;
         int count = max(shadowData.cascadeCount, 1);
         int c = count - 1;
@@ -503,7 +509,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     }
     // Under the physical sky (ADR-0367) neither is needed: a shadow is the sun's light missing, and the sky's own light
     // fills it with its own blue. All of the sun's (ADR-0653): the artistic strength let 5 % of it through walls.
-    const bool physical = env.mode == 0 && skyIsPhysical(lightData);
+    const bool physical = Plain || (env.mode == 0 && skyIsPhysical(lightData));
     float3 directShadow  = mix(float3(1.0), physical ? float3(0.0) : shadowData.shadowTint,
                                (1.0 - sunV) * (physical ? 1.0 : shadowData.shadowStrength)) * throughGlass;
     // ...and the clouds take their share of the sun on the ground under them (ADR-0387: sky_common.glsl). Of the sun
@@ -547,15 +553,15 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     }
     // Their debug views: 12 their light (15 and 16 the same, gathered otherwise), 13 where they reach -- outdoors green to
     // red at the edge, indoors a colour a grid, dimmed until it is ready -- 14 what their rays met
-    if (shadowData.debugShadow >= 12 && shadowData.debugShadow <= 16) {
+    if (debugView >= 12 && debugView <= 16) {
         const int grid = indoors && gi.onSurfaces() ? gi.roomGridAt(geom.worldPosition, normal) : -1;
         const float3 hue = fract(float3(0.13, 0.57, 0.91) * float(grid + 1) * 7.31) * 0.8 + 0.2;
         const float3 where = indoors            ? (grid >= 0 ? hue * (0.15 + 0.85 * giCoverage) : float3(0.3))
                              : giCoverage > 0.0 ? mix(float3(1.0, 0.1, 0.1), float3(0.1, 1.0, 0.2), giCoverage)
                                                 : float3(0.0);
         GBufferOut dbg;
-        dbg.color = float4(shadowData.debugShadow == 13   ? where
-                           : shadowData.debugShadow == 14 ? giLight * giCoverage
+        dbg.color = float4(debugView == 13   ? where
+                           : debugView == 14 ? giLight * giCoverage
                                                           : giLight * giCoverage * lightData.ambientTint * lightData.ambientMultiplier *
                                                                 lightData.preExposure, 1.0);
         dbg.gbuffer = gbufNothing();
@@ -610,7 +616,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
 
     // The lamps' shadows debug view (ADR-0667): the share of the lamps' light that gets past their rays, grey; dark blue
     // where no lamp reaches.
-    if (shadowData.debugShadow == 21) {
+    if (debugView == 21) {
         LampLists open = lamps;
         open.shadows = uint2(0xFFFFFFFFu);
         const float3 luma = float3(0.2126, 0.7152, 0.0722);
@@ -657,7 +663,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
 
     // Debug views as Vulkan's mesh.frag draws them: 3 how near, 10 what the surface mirrors of its surroundings, 17 the
     // occlusion as applied (magenta where none was found), 18 whose light it is: red all round, green lamps, blue the sun
-    const int view = shadowData.debugShadow;
+    const int view = debugView;
     if (view == 3 || view == 10 || view == 17 || view == 18) {
         float3 shown;
         if (view == 3) {
@@ -711,7 +717,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     }
 
     // A RAINDROP or a splash is lit as a drop is, by what stands behind it, and falls under the open sky only (ADR-0668)
-    if (surfId == RT_SURFACE_RAIN_DROP) {
+    if (surfaceIs<Plain, SURF_RAINDROP>(surfId)) {
         color = rain.rainLight(geom.worldPosition, viewDir, albedo);
         alpha *= rain.rainOpen(geom.worldPosition, float3(0.0, 1.0, 0.0));
     }

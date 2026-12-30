@@ -96,13 +96,7 @@ enum MaterialFlag : uint32_t {
     MaterialFlag_LampState          = 1u << 27,
     MaterialFlag_Indoor             = 1u << 28,
 };
-// RenderMaterial::Surface: the road, the sea, the layered ground, the rivers and lakes, the rain (asserted likewise)
-#define RT_SURFACE_ROAD_MARKINGS 11
-#define RT_SURFACE_WATER 12
-#define RT_SURFACE_TERRAIN_LAYERS 19
-#define RT_SURFACE_RIVER 20
-#define RT_SURFACE_RAIN_DROP 23
-#define RT_SURFACE_RAIN_SHEET 24
+// (the surfaces' ids: shaders/vulkan/surface_ids.glsl)
 
 struct ModelUniforms {
     simd_float4x4 model;

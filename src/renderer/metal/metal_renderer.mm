@@ -60,6 +60,7 @@
 // GPU-shared struct layouts (CameraUniforms, LightUniforms, …) — one header
 // included by both this file and the MSL source (ADR-0017 Phase 0).
 #include "../../../shaders/metal/shader_types.h"
+#include "../../../shaders/vulkan/surface_ids.glsl"   // (macros only)
 
 #ifdef RT_ENABLE_IMGUI
 #include "imgui.h"
@@ -764,12 +765,6 @@ static_assert(MaterialFlag_Indoor == RenderMaterial::FLAG_INDOOR);
 static_assert(MaterialFlag_UvBlend == RenderMaterial::FLAG_UV_BLEND);
 static_assert(MaterialFlag_ImpostorViews == RenderMaterial::FLAG_IMPOSTOR_VIEWS);
 static_assert(MaterialFlag_Terrain == RenderMaterial::FLAG_TERRAIN);
-static_assert(RT_SURFACE_ROAD_MARKINGS == static_cast<uint32_t>(RenderMaterial::Surface::RoadMarkings));
-static_assert(RT_SURFACE_RAIN_DROP == static_cast<uint32_t>(RenderMaterial::Surface::RainDrop));
-static_assert(RT_SURFACE_RAIN_SHEET == static_cast<uint32_t>(RenderMaterial::Surface::RainSheet));
-static_assert(RT_SURFACE_WATER == static_cast<uint32_t>(RenderMaterial::Surface::Water));
-static_assert(RT_SURFACE_TERRAIN_LAYERS == static_cast<uint32_t>(RenderMaterial::Surface::TerrainLayers));
-static_assert(RT_SURFACE_RIVER == static_cast<uint32_t>(RenderMaterial::Surface::River));
 // ...and what the physical sky's passes and the brightness count are given is what the shared headers fill
 static_assert(sizeof(SkyViewUniforms) == sizeof(SkyViewParams));
 static_assert(sizeof(AerialVolumeUniforms) == sizeof(AerialVolumeParams));
@@ -898,7 +893,7 @@ struct MetalRenderer::Impl {
     // THE DEPTH PREPASS (ADR-0651, lighting_prepass.metal): solid instances, those with something to cut, the ground
     id<MTLRenderPipelineState> prepassSolidPipeline, prepassCutPipeline, prepassTerrainPipeline;
     // ...and the lit pass over it, the depth tested before the shading (depthStateEqual)
-    id<MTLRenderPipelineState> litInstancedPipeline, litTerrainPipeline;
+    id<MTLRenderPipelineState> litInstancedPipeline, litPlainPipeline, litTerrainPipeline;
     id<MTLRenderPipelineState> foliageDepthPipeline;   // depth alone, inside the lit pass: what the prepass left out
     id<MTLDepthStencilState> depthStateOpaque;        // reverse-Z: Greater, write
     id<MTLDepthStencilState> depthStateEqual;         // reverse-Z: Equal, no write (the depth is already there)
@@ -1538,6 +1533,11 @@ struct MetalRenderer::Impl {
             return (first->material.flags & (RenderMaterial::FLAG_ALPHA_TEST | RenderMaterial::FLAG_LOD_BAND |
                                              RenderMaterial::FLAG_IMPOSTOR_VIEWS)) != 0;
         }
+        // Whether the shorter lit stage has all it needs (surface_ids.glsl, which shadeSurface's Plain is cut by too)
+        bool isPlain() const {
+            const uint32_t surface = static_cast<uint32_t>(first->material.surface());
+            return LIT_PLAIN_SURFACE(surface) && (first->material.flags & LIT_WHOLE_FLAGS) == 0;
+        }
     };
     std::vector<OpaqueBatch> opaqueBatches;
     std::vector<IndexRun> opaqueRuns;
@@ -1884,6 +1884,9 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         pipelineDesc.fragmentFunction = [library newFunctionWithName:@"fragmentMainInstancedPrepassed"];
         impl->litInstancedPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc error:&error];
         if (!impl->litInstancedPipeline) NSLog(@"Prepassed lit pipeline error: %@", error);
+        pipelineDesc.fragmentFunction = [library newFunctionWithName:@"fragmentPlainInstancedPrepassed"];
+        impl->litPlainPipeline = [impl->device newRenderPipelineStateWithDescriptor:pipelineDesc error:&error];
+        if (!impl->litPlainPipeline) NSLog(@"Plain lit pipeline error: %@", error);
 
         pipelineDesc.fragmentFunction = [library newFunctionWithName:@"fragmentFoliageDepthInstanced"];
         pipelineDesc.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
@@ -7462,12 +7465,18 @@ void MetalRenderer::endFrame() {
     // The opaque batches that get their depth in one way, lit (or, `lit` false, their depth alone). The camera and the
     // lights are bound for all of them just before.
     using DepthBy = Impl::DepthBy;
+    // The shorter lit stage for what is plain: under the physical sky, with no debug view (RT_NO_PLAIN=1 the A/B)
+    static const bool noPlain = [] { const char* e = std::getenv("RT_NO_PLAIN"); return e && e[0] == '1'; }();
+    const bool plainStage = !noPlain && impl->litPlainPipeline && impl->physicalOn && debugView == 0;
     auto issueOpaque = [&](DepthBy depth, id<MTLRenderPipelineState> pipeline, id<MTLDepthStencilState> depthState,
                            bool lit = true) {
-        [impl->currentEncoder setRenderPipelineState:pipeline];
+        id<MTLRenderPipelineState> set = pipeline;
+        [impl->currentEncoder setRenderPipelineState:set];
         [impl->currentEncoder setDepthStencilState:depthState];
         for (const Impl::OpaqueBatch& b : impl->opaqueBatches) {
             if (b.depth != depth) continue;
+            id<MTLRenderPipelineState> want = plainStage && pipeline == impl->litInstancedPipeline && b.isPlain() ? impl->litPlainPipeline : pipeline;
+            if (want != set) [impl->currentEncoder setRenderPipelineState:(set = want)];
             impl->drawBatch(impl->currentEncoder, b);
             if (!lit) continue;
             stats.drawCalls++;

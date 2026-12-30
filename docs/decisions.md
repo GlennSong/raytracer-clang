@@ -34875,3 +34875,31 @@ compare times only where that is the same, and never with two viewers open.
 
 **Not done.** Vulkan marches every pixel every frame and allows for no drift; the text is `clouds.metal`'s. Flying through a cloud was not
 looked at closely.
+
+## ADR-0817 — Plain things have a shorter lit stage (Metal), and one probe face is drawn a frame
+
+**Context.** The scene pass is half of an M3's frame in `ci_town`: 28 ms from the roofs, 20 in a street. In flat colour it takes about 6, with its
+materials 11 to 14. Turning off any one light (the sun's shadow, the light probes, the reflections, the haze, the wet) gave back about a
+millisecond, too little to tell from the noise: no one part of the light was to blame.
+
+**Decision.**
+- **`shadeSurface<Plain>`** (`lighting_surface.metal`). One text, compiled twice. The plain one leaves out what only the ground, water, grass, far
+  trees, the rain's sprites, a probe's face, the older skies and the debug views need. A GPU keeps room for the whole of a program in each
+  pixel's thread, the parts not taken too, so a shorter one runs more pixels at once.
+- **Which draws**: by the material's surface and flags, and only under the physical sky with no debug view on. All others keep the whole stage.
+  The lists are in `surface_ids.glsl`, which both renderers' shaders load: `LIT_PLAIN_SURFACE`, `LIT_WHOLE_SURFACE`, `LIT_WHOLE_FLAGS`. The Metal
+  renderer picks the stage by them (`OpaqueBatch::isPlain`), and the shader leaves out by them (`surfaceIs`, `flagIs`), so the two cannot disagree.
+  A test fails for a surface in neither list; until it is listed it gets the whole stage, so it is drawn right.
+- **`ProbeSystem::kFacesPerFrame`** 2 -> 1, for both renderers. A face draws the city round its probe, up to 5 ms, nearly all vertices, for 64 x 64
+  pixels. A probe now fills in over six frames, not three; all 64, after a jump across the city, over about 380, nearest first.
+
+**What it gives** (M3, the same upscaler time in the log line): the scene pass from the roofs 29 -> 25 ms, in the street 21-25 -> 16. The worst line after
+arriving in the street, for the probes' faces: 11 -> 6-7 ms. `RT_NO_PLAIN=1` is the A/B. By day, by night and under a storm's sky the two draw the same picture;
+a soaked road, and people and trees close by, were not compared.
+
+**Not done.** Vulkan's `mesh.frag` is one whole too, and could be split alike; what that would give there is not known. The crowd and the ground
+keep the whole stage. A face could be drawn from coarser meshes, or baked with the level (ADR-0374), and be cheaper still.
+
+**When the characters' branch comes in.** It adds a clear coat, stretched highlights and light inside the skin to the same `shadeSurface`, each skipped
+where its amount is 0. Skipped code still costs, so the plain stage should leave them out, and what has any of the three should get a stage of its
+own: plain, and those. Measure it then. Keep the stages to about three; a material is its numbers, not a stage.

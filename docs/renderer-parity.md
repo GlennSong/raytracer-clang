@@ -559,6 +559,8 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   - *Cost, on and off by turns, three times:* the three passes take 5.1 ms and the scene pass comes out 3 to 5 ms
     shorter (why was not looked into), so the frame is no longer with it than without.
   - *Tried first and dropped:* one ray a pixel at full size as the panes were drawn, 16 ms for the same picture.
+- **2026-12-30, a shorter lit stage for plain things on Metal (ADR-0817):** the same picture, about 5 ms less in `ci_town`'s scene pass on
+  an M3. Vulkan's `mesh.frag` still does all in one.
 - **2026-12-24, reflection probes along the streets on Metal (M3, 2056 x 1302):** `ci_town`, from `16 6 62 12 -120`.
   - *Seen, on and off* (`RT_PROBES=0`), the rays off: a tower's glass was one flat blue-green and now holds the dark shapes
     of the houses opposite, where the rays show them too. Vulkan's own pair of 2026-11 (`web/engine/img/reflections/
@@ -566,6 +568,7 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
     surfaces are matt.
   - *Cost:* about 6 ms in a frame that draws two faces, nearly all of it the vertices of big meshes; each probe is drawn
     once, when the camera comes near. Leaving out what is smaller than a face's pixel saved nothing. Relighting, under 1 ms.
+  - *Since ADR-0817* one face a frame, on both renderers.
   - *Put right with it.* A rough surface now mirrors nearer its normal, as on Vulkan. The light from all round loses what
     the surface mirrors (Fresnel). A pane's reflection is no longer dimmed by the occlusion of what stands behind it.
   - *Debug views* 9, 10 and 17 to 20 now draw on Metal, and 3, 4 and 8 use Vulkan's colours. 20 has no blue: what comes out

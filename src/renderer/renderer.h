@@ -316,6 +316,7 @@ struct RenderMaterial {
         // A CAR PARK's asphalt with its stall lines: mesh UV the metres from its aisle's middle, and along the aisle from
         // the first stall (negative: no stalls there).
         CarPark,
+        Count,   // (not a surface: how many there are. A new one goes above it, and into surface_ids.glsl's lists)
     };
     static constexpr uint32_t SURFACE_SHIFT = 8;
     static constexpr uint32_t SURFACE_MASK = 0xFF00u;

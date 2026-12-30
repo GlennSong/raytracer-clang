@@ -176,7 +176,7 @@ Water onGround(Ground at, thread float3& albedo, thread float& roughness, thread
     const float edge = max(1e-4, poolPixel + g.puddles3.x);
     float p = smoothstep(from, from + edge, pool);
     float rim = smoothstep(from - 6.0 * edge, from, pool) * (1.0 - p);   // (just outside the shore: darker)
-    if (at.surface == RT_SURFACE_ROAD_MARKINGS && at.uv.x >= 1.0 && at.uv.x <= 3.0) {
+    if (at.surface == SURF_ROADMARKINGS && at.uv.x >= 1.0 && at.uv.x <= 3.0) {
         const float e = min(at.uv.x - 1.0, 3.0 - at.uv.x);   // 0 at a kerb, 1 at the crown
         const float along = vnoise2(at.worldPos.x * 0.35 + 3.0, at.worldPos.z * 0.35 - 7.0);
         const float w = g.puddles.w * level * (0.4 + 0.8 * along), ew = max(1e-4, at.uvPixel) * 1.5;
