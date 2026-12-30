@@ -33,6 +33,14 @@ struct CharacterKit {
     struct Body {
         SkinnedModel model;
         RoleMap roles;
+        std::map<std::string, Clip> added;   // the clips that came from files of their own, by the engine's name
+    };
+    // Where a clip of the engine's name comes from. In the manifest, `walk = "Walk_Loop"` is an animation of the body's own
+    // file; `gabriela = { file = "gabriela-1.glb", clip = "gabriela-1", hold = 2 }` one of another file recorded on the
+    // same bones (no `clip`: its first), which keeps its last pose for `hold` seconds before it starts again.
+    struct ClipSource {
+        std::string animation, file;
+        Real hold = 0;
     };
 
     std::string dir, rig, forward;
@@ -44,7 +52,7 @@ struct CharacterKit {
     // Put into the bodies' meshes as they load, so whoever draws them reads one material.
     std::map<std::string, std::map<std::string, float>> materials;   // "Leather" -> "coat" -> 0.5
     std::map<std::string, Body> bodies;            // "adult" -> its rig, meshes, clips
-    std::map<std::string, std::string> clipNames;  // engine clip -> the file's animation
+    std::map<std::string, ClipSource> clips;       // by the engine's name for them
     // LOOPS ON THE SPOT by what the person is doing ("wait": stood still a while, alone): each the same length,
     // starting and ending on the stand, so a person cuts from one to another at a loop's end
     std::map<std::string, std::vector<std::string>> idleSets;

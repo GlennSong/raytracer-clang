@@ -11,6 +11,7 @@
 #include "../asset_manager.h"
 #include "../systems/dev_control_system.h"
 #include "../systems/camera_system.h"
+#include "../systems/character_system.h"
 #include "../systems/camera_panel_system.h"
 #include "../systems/planet_lab_system.h"
 #include "../systems/terrain_lod_system.h"
@@ -52,6 +53,7 @@ EditorState::EditorState(Window& window, Renderer& renderer,
     addSystem<GrassSystem>();
     addSystem<ResidencySystem>();    // what is on the GPU, by where the camera is (ADR-0095)
     addSystem<TerrainLodSystem>();   // CDLOD terrain draws (ADR-0036)
+    addSystem<CharacterSystem>(false);   // the characters that play a clip, held at their level's moment (ADR-0821)
     addSystem<LightSystem>();        // the street lamps (ADR-0362)
     addSystem<ProbeSystem>();        // the reflection probes (ADR-0374)
     addSystem<RenderSystem>();

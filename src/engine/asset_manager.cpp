@@ -49,6 +49,16 @@ MeshHandle AssetManager::acquireMesh(const RenderMesh& mesh, const std::string& 
     return handle;
 }
 
+MeshHandle AssetManager::acquirePosedMesh(const RenderMesh& mesh, const std::vector<VertexWeights>& weights) {
+    MeshRecord rec;
+    rec.handle = uploader_.uploadPosedMesh(mesh, weights);
+    rec.bounds = uploader_.getMeshBounds(rec.handle);
+    rec.refs = 1;
+    rec.bytes = mesh.vertices.size() * 56 + mesh.indices.size() * 4;   // as acquireMesh counts
+    records_[rec.handle] = rec;
+    return rec.handle;
+}
+
 MeshHandle AssetManager::acquirePrepared(PreparedMesh&& mesh, const std::string& key) {
     RT_PROFILE_ZONE_NAMED("acquirePrepared");
     if (!key.empty()) {

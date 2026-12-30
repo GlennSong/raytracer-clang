@@ -9,6 +9,7 @@
 #include "../engine/systems/camera_system.h"
 #include "../engine/systems/motion_system.h"
 #include "../engine/systems/day_night_system.h"
+#include "../engine/systems/character_system.h"
 #include "../engine/systems/cloud_map_system.h"
 #include "../engine/systems/sea_state_system.h"
 #include "../engine/systems/weather_sim_system.h"
@@ -276,6 +277,7 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
     addSystem<FireEscapeSystem>(physSys);  // the fire escapes near the player, solid
     addSystem<ElevatorSystem>(&physSys);  // kinematic cabs + hoistway doors (skyscrapers v2 M5/M6)
     addSystem<ModelMotionSystem>(&physSys);  // stamped prefabs' moving nodes: pieces and kinematic bodies follow (#191 step 8)
+    addSystem<CharacterSystem>(true, &physSys);   // the characters that play a clip, and their capsules (ADR-0821)
     addSystem<PrefabUseSystem>(&physSys);         // open, switch on, sit: what a stamped prefab offers (#191 step 9)
     addSystem<InteractionSystem>();       // sit / lie on furniture (the furniture library, M1)
     // THE INTERACTION BROKER owns E: AFTER every provider (transit, the lifts, furniture) so a frame's offers are
@@ -285,6 +287,7 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
 #else
     addSystem<ResidencySystem>();
     addSystem<TerrainLodSystem>();          // CDLOD draws only (no physics build)
+    addSystem<CharacterSystem>(true);       // the characters that play a clip (ADR-0821)
 #endif
     // LAST camera writer: when a headset tracks, rewrite the shared camera to
     // follow the head (culling/lamps/audio/Lua) and hand the gameplay camera

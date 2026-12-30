@@ -65,18 +65,20 @@ vertex PrepassData prepassVertexInstanced(
     constant DrawUniforms& draw [[buffer(3)]],
     constant CameraUniforms& last [[buffer(4)]],
     const device float4x4* lastModels [[buffer(5)]],
+    constant uint& lastPointsAt [[buffer(6)]],   // a mesh that follows bones: where last frame's points are in `vertices`; 0: none
     uint vid [[vertex_id]],
     uint iid [[instance_id]]
 ) {
     const GPUInstanceData inst = instances[iid];
     const FragmentData at = instancedVertex(vertexAt(vertices, vertexFloats, vid), camera, inst, draw);
-    // It has moved if its model has, or the wind has moved it. (a far tree's card turns with the camera, about a tree
-    // that stands still)
+    // It has moved if its model has, its bones have moved it, or the wind has. (a far tree's card turns with the camera,
+    // about a tree that stands still)
     float3 moved = float3(0.0);
     const bool windy = (inst.flags & MaterialFlag_Wind) != 0u;
-    if ((inst.lastModel != 0u || windy) && !(inst.flags & MaterialFlag_ImpostorViews)) {
+    if ((inst.lastModel != 0u || windy || lastPointsAt != 0u) && !(inst.flags & MaterialFlag_ImpostorViews)) {
         const float4x4 lastModel = inst.lastModel != 0u ? lastModels[inst.lastModel - 1u] : inst.model;
-        float3 before = (lastModel * float4(positionAt(vertices, vertexFloats, vid), 1.0)).xyz;
+        const float3 point = lastPointsAt != 0u ? positionAt(vertices + lastPointsAt, 3u, vid) : positionAt(vertices, vertexFloats, vid);
+        float3 before = (lastModel * float4(point, 1.0)).xyz;
         if (windy) before.xz += windSway(before, lastModel[3].y, (inst.flags & MaterialFlag_Grass) != 0u, last);
         moved = before - at.worldPosition;
     }

@@ -1,9 +1,9 @@
 #ifndef RAYTRACER_ENGINE_CHARACTER_SPAWN_H
 #define RAYTRACER_ENGINE_CHARACTER_SPAWN_H
 
-// ONE CHARACTER STANDING IN THE WORLD: a person of a character kit (anim/character_kit.h) held in a pose, drawn with the
-// kit's own materials and pictures, life size, with a capsule to walk into. For a character seen close, one at a time;
-// the city's people are the crowd's.
+// ONE CHARACTER IN THE WORLD: a person of a character kit (anim/character_kit.h), drawn with the kit's own materials and
+// textures, life size, with a capsule to walk into. Given a clip, it plays it (posed_character.h) where the renderer can
+// move it, and else holds one pose. For a character seen close, one at a time; the city's people are the crowd's.
 
 #include "components.h"
 #include "world.h"
@@ -18,8 +18,8 @@ class Renderer;
 struct CharacterSpec {
     std::string kit;              // its folder under assets/characters, or a full path to one
     std::string body = "adult";   // which of the kit's bodies
-    std::string clip;             // the clip it is posed from; empty: the pose it was built in
-    Real time = 0;                // ...and how far into it (s)
+    std::string clip;             // the clip it plays; empty: it stands in the pose it was built in
+    Real time = 0;                // ...how far into it (s) it is held while editing, and starts from
     bool solid = true;
 };
 

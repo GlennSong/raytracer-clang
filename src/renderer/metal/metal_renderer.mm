@@ -23,6 +23,7 @@
 
 #include "../../profile.h"
 #include "../gpu_vertex.h"
+#include "../posed_mesh.h"
 #include "../../slot_map.h"
 #include "../../engine/asset_root.h"
 #include "../../engine/xr/xr_backend.h"
@@ -84,6 +85,19 @@ struct GPUMesh {
     int materialIndex;
     BoundingSphere bounds;
     std::vector<MeshCluster> clusters;   // its indices in groups, when it is big (mesh_clusters.h)
+    // It follows bones (posed.metal; ADR-0821): `vertexBuffer` is written over each frame it is posed, its vertices and
+    // then last frame's points, from the body at rest
+    struct Posed {
+        id<MTLBuffer> rest, influences;
+        std::vector<JointReach> reaches;
+        uint32_t vertexCount = 0, joints = 0;
+        std::shared_ptr<const std::vector<float>> rows;   // its body's pose, still to be moved to; null: it is there
+        bool fresh = true;             // it jumps to that pose, and does not move there from the one it is in
+        uint64_t frame = UINT64_MAX;   // the last it was moved in
+        uint64_t shape = 1;            // counts the shapes it has had
+        uint32_t lastAt(uint32_t vertexFloats) const { return vertexCount * vertexFloats; }   // where those points are, in floats
+    };
+    std::shared_ptr<Posed> posed;
 };
 
 // A mesh's vertices and which layout they are in, for any vertex stage
@@ -1023,6 +1037,14 @@ struct MetalRenderer::Impl {
     void createClusters(id<MTLLibrary> library);
     void binLights();
     void checkClusters();
+    // THE MESHES THAT FOLLOW BONES (ADR-0821; posed.metal)
+    id<MTLComputePipelineState> posePipeline;
+    id<MTLBuffer> poseRowRing[MAX_FRAMES_IN_FLIGHT];   // the poses of the frame, one after another
+    std::vector<MeshHandle> posing;                    // the ones with a pose to be moved to, each once
+    void createPosed(id<MTLLibrary> library);
+    void encodePose(id<MTLComputeCommandEncoder> enc, const GPUMesh& mesh, id<MTLBuffer> rows, size_t rowsAt);
+    void poseMeshesNow();
+    void checkPoses();
     // THE CROWD ON THE GPU (ADR-0495, ADR-0528, ADR-0691; shaders/metal/crowd.metal): far travellers placed from their
     // routes and the clock, near walkers slid along their step and posed, each kind one indirect draw. RT_NO_GPU_CROWD=1:
     // the CPU places them, as in a headset (its two views are not the camera they are culled to).
@@ -1762,6 +1784,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/metal/sky_physical.metal",     // the physical sky, sampled
         @"shaders/metal/environment.metal",// sky/HDR providers, IBL precompute
         @"shaders/metal/sky_physical_bake.metal",// ...its pictures each frame, and the brightness count
+        @"shaders/metal/posed.metal",      // a character seen close, moved to its pose
         @"shaders/metal/crowd.metal",      // people placed, posed and drawn on the GPU
         @"shaders/metal/shadows.metal",    // shadow pass + PCF lookup
         @"shaders/metal/lighting_env.metal",     // IBL sampling + reflection probes
@@ -2119,6 +2142,7 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
     impl->createOcclusion(library);
     impl->createClusters(library);
     impl->createCrowd(library);
+    impl->createPosed(library);
     impl->createRain(library);
 
     // Volumetric cloud pipelines (cinematic-sky phase): the half-res march and
@@ -4213,14 +4237,15 @@ void MetalRenderer::Impl::buildRayScene() {
                     [this](MeshHandle handle, RayScene::Mesh& m) {
                         const GPUMesh* mesh = meshes.get(handle);
                         if (!mesh) return false;
-                        m = {mesh->vertexBuffer, mesh->indexBuffer, mesh->indexCount, mesh->vertexFloats};
+                        m = {mesh->vertexBuffer, mesh->indexBuffer, mesh->indexCount, mesh->vertexFloats,
+                             mesh->posed ? mesh->posed->shape : 0};
                         return true;
                     });
     static const bool log = std::getenv("RT_DUMP_STATS") != nullptr;
     if (log && frameCount % 300 == 0) {
         const RayScene::Stats& s = rayScene.stats;
-        NSLog(@"[rt] near scene: %u instances (%u left out), %u meshes, %u built this frame; %.0f of %.0f MB", s.instances,
-              s.leftOut, s.structures, s.built, s.bytes / 1048576.0, rayScene.budget() / 1048576.0);
+        NSLog(@"[rt] near scene: %u instances (%u left out), %u meshes, %u built and %u refitted this frame; %.0f of %.0f MB", s.instances,
+              s.leftOut, s.structures, s.built, s.refitted, s.bytes / 1048576.0, rayScene.budget() / 1048576.0);
     }
 }
 
@@ -4875,6 +4900,133 @@ void MetalRenderer::Impl::checkClusters() {
 int MetalRenderer::lightCapacity() const {
     const bool headset = impl->surface && impl->surface->xrViewCount() > 0;
     return impl->clusterPipeline && !headset ? Impl::CLUSTER_MAX_LIGHTS : 31;
+}
+
+// --- Meshes that follow bones (shaders/metal/posed.metal; ADR-0821) ---
+
+void MetalRenderer::Impl::createPosed(id<MTLLibrary> library) {
+    NSError* error = nil;
+    id<MTLFunction> f = [library newFunctionWithName:@"posePoints"];
+    posePipeline = f ? [device newComputePipelineStateWithFunction:f error:&error] : nil;
+    if (!posePipeline) NSLog(@"The posing of characters did not build, so they stand still: %@", error);
+}
+
+bool MetalRenderer::supportsPosedMeshes() const { return impl->posePipeline != nil; }
+
+MeshHandle MetalRenderer::uploadPosedMesh(const RenderMesh& mesh, const std::vector<VertexWeights>& weights) {
+    // (a tangent that is data would be turned as if it were a direction)
+    if (!impl->posePipeline || mesh.tangentIsData || mesh.vertices.empty() || weights.size() != mesh.vertices.size()) return uploadMesh(mesh);
+    PreparedMesh p;
+    p.bounds = computeBoundingSphere(mesh.vertices.data(), mesh.vertices.size());
+    p.layout = static_cast<uint32_t>(packVertices(mesh, p.vertexBytes));
+    const MeshHandle handle = impl->uploadBytes(p, mesh.indices, mesh.materialIndex);   // (whole: its groups' boxes would be the rest's)
+    GPUMesh* made = impl->meshes.get(handle);
+    if (!made) return handle;
+    std::vector<PosedInfluence> influences;
+    influences.reserve(weights.size());
+    for (const VertexWeights& w : weights) influences.push_back(packInfluence(w));
+    made->posed = std::make_shared<GPUMesh::Posed>();
+    GPUMesh::Posed& posed = *made->posed;
+    posed.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
+    posed.reaches = jointReaches(mesh.vertices, influences);
+    for (const JointReach& r : posed.reaches) posed.joints = std::max(posed.joints, r.joint + 1);
+    posed.rest = made->vertexBuffer;
+    posed.influences = [impl->device newBufferWithBytes:influences.data() length:influences.size() * sizeof(PosedInfluence)
+                                                options:MTLResourceStorageModeShared];
+    made->vertexBuffer = [impl->device newBufferWithLength:p.vertexBytes.size() + mesh.vertices.size() * 3 * sizeof(float)
+                                                   options:MTLResourceStorageModeShared];
+    std::memcpy(made->vertexBuffer.contents, p.vertexBytes.data(), p.vertexBytes.size());   // (at rest until it is posed)
+    return handle;
+}
+
+void MetalRenderer::poseMeshes(const std::vector<MeshHandle>& meshes, const std::vector<float>& rows, bool cut) {
+    const auto shared = std::make_shared<const std::vector<float>>(rows);
+    for (MeshHandle handle : meshes) {
+        GPUMesh* mesh = impl->meshes.get(handle);
+        if (!mesh || !mesh->posed || rows.size() < mesh->posed->joints * 12u) continue;
+        GPUMesh::Posed& posed = *mesh->posed;
+        if (!posed.rows) impl->posing.push_back(handle);   // (else a frame was not drawn, and this pose takes that one's place)
+        posed.rows = shared;
+        posed.fresh = posed.fresh || cut;
+        mesh->bounds = posedBounds(posed.reaches, rows.data());
+    }
+}
+
+void MetalRenderer::Impl::encodePose(id<MTLComputeCommandEncoder> enc, const GPUMesh& mesh, id<MTLBuffer> rows, size_t rowsAt) {
+    const GPUMesh::Posed& posed = *mesh.posed;
+    const PoseUniforms u = {mesh.vertexFloats, posed.lastAt(mesh.vertexFloats), posed.fresh ? 1u : 0u};
+    [enc setBuffer:posed.rest offset:0 atIndex:0];
+    [enc setBuffer:posed.influences offset:0 atIndex:1];
+    [enc setBuffer:rows offset:rowsAt atIndex:2];
+    [enc setBuffer:mesh.vertexBuffer offset:0 atIndex:3];
+    [enc setBytes:&u length:sizeof(u) atIndex:4];
+    [enc dispatchThreads:MTLSizeMake(posed.vertexCount, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+}
+
+// Before anything reads a vertex this frame.
+void MetalRenderer::Impl::poseMeshesNow() {
+    if (posing.empty()) return;
+    static const bool check = std::getenv("RT_POSE_CHECK") != nullptr;
+    if (check && frameCount % 120 == 0) checkPoses();
+    std::vector<std::pair<const std::vector<float>*, size_t>> bodies;   // a pose (its meshes share it), and where it goes
+    size_t bytes = 0;
+    const auto placeOf = [&](const std::vector<float>* rows) {
+        for (const auto& [known, at] : bodies)
+            if (known == rows) return at;
+        bodies.push_back({rows, bytes});
+        bytes += (rows->size() * sizeof(float) + 15) & ~static_cast<size_t>(15);
+        return bodies.back().second;
+    };
+    for (MeshHandle handle : posing)
+        if (const GPUMesh* mesh = meshes.get(handle)) placeOf(mesh->posed->rows.get());
+    roomFor(device, poseRowRing[frameIndex], bytes);
+    for (const auto& [rows, at] : bodies)
+        std::memcpy(static_cast<uint8_t*>(poseRowRing[frameIndex].contents) + at, rows->data(), rows->size() * sizeof(float));
+    id<MTLComputeCommandEncoder> enc = computePass("characters");
+    [enc setComputePipelineState:posePipeline];
+    for (MeshHandle handle : posing) {
+        const GPUMesh* mesh = meshes.get(handle);
+        if (!mesh) continue;   // (let go since)
+        encodePose(enc, *mesh, poseRowRing[frameIndex], placeOf(mesh->posed->rows.get()));
+        mesh->posed->rows = nullptr;
+        mesh->posed->fresh = false;
+        mesh->posed->frame = frameCount;
+        ++mesh->posed->shape;
+    }
+    [enc endEncoding];
+    posing.clear();
+}
+
+// RT_POSE_CHECK=1: the points the GPU moves against the same sum done here (posed_mesh.h), every 120 frames.
+void MetalRenderer::Impl::checkPoses() {
+    double worst = 0.0;
+    size_t points = 0;
+    for (MeshHandle handle : posing) {
+        const GPUMesh* mesh = meshes.get(handle);
+        if (!mesh) continue;
+        const std::vector<float>& rows = *mesh->posed->rows;
+        GPUMesh copy = *mesh;   // (into a buffer of its own: the real one keeps last frame's points)
+        copy.vertexBuffer = [device newBufferWithLength:mesh->vertexBuffer.length options:MTLResourceStorageModeShared];
+        id<MTLBuffer> given = [device newBufferWithBytes:rows.data() length:rows.size() * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLCommandBuffer> commands = [commandQueue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [commands computeCommandEncoder];
+        [enc setComputePipelineState:posePipeline];
+        encodePose(enc, copy, given, 0);
+        [enc endEncoding];
+        [commands commit];
+        [commands waitUntilCompleted];
+        const float* rest = static_cast<const float*>(mesh->posed->rest.contents);
+        const float* got = static_cast<const float*>(copy.vertexBuffer.contents);
+        const PosedInfluence* on = static_cast<const PosedInfluence*>(mesh->posed->influences.contents);
+        for (uint32_t i = 0; i < mesh->posed->vertexCount; ++i) {
+            const float* r = rest + i * mesh->vertexFloats;
+            const float* g = got + i * mesh->vertexFloats;
+            const Vec3 want = posedPoint(rows.data(), on[i], Vec3(r[0], r[1], r[2]));
+            worst = std::max(worst, static_cast<double>((want - Vec3(g[0], g[1], g[2])).length()));
+        }
+        points += mesh->posed->vertexCount;
+    }
+    NSLog(@"[pose] check: %zu points, the farthest %.4f mm from the processor's", points, worst * 1000.0);
 }
 
 // --- The crowd on the GPU (shaders/metal/crowd.metal) ---
@@ -6524,6 +6676,9 @@ void MetalRenderer::Impl::drawPrepass(const CameraUniforms& last, RenderStats& s
     for (const OpaqueBatch& b : opaqueBatches) {
         if (b.depth != DepthBy::PREPASS) break;   // (they come first)
         [enc setRenderPipelineState:(b.cuts() ? prepassCutPipeline : prepassSolidPipeline)];
+        const GPUMesh::Posed* posed = b.mesh->posed.get();   // (not posed this frame: it stands still)
+        const uint32_t lastPointsAt = posed && posed->frame == frameCount ? posed->lastAt(b.mesh->vertexFloats) : 0;
+        [enc setVertexBytes:&lastPointsAt length:sizeof(lastPointsAt) atIndex:6];
         drawBatch(enc, b);
         stats.prepassDraws++;
     }
@@ -6688,6 +6843,7 @@ void MetalRenderer::endFrame() {
 
     impl->currentCommandBuffer = [impl->commandQueue commandBuffer];
     impl->beginPassTimes();
+    impl->poseMeshesNow();
     impl->binLights();
     impl->placeCrowd();
 

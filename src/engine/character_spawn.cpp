@@ -1,10 +1,13 @@
 #include "character_spawn.h"
 
+#include "../log.h"
 #include "anim/character_kit.h"
 #include "asset_manager.h"
 #include "model_importer.h"
+#include "posed_character.h"
 
 #include <algorithm>
+#include <memory>
 #include <vector>
 
 namespace engine {
@@ -20,8 +23,9 @@ bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, cons
     }
     const anim::Skeleton& skeleton = body->second.model.skeleton;
     anim::Pose pose = anim::Pose::bind(skeleton);
+    const anim::Clip* clip = nullptr;
     if (!spec.clip.empty()) {
-        const anim::Clip* clip = kit.clip(spec.body, spec.clip);
+        clip = kit.clip(spec.body, spec.clip);
         if (clip == nullptr) {
             why = "no clip '" + spec.clip + "' in the character kit '" + spec.kit + "'";
             return false;
@@ -35,10 +39,23 @@ bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, cons
     std::vector<Mat4> skin = anim::skinningMatrices(skeleton, anim::worldJointMatrices(skeleton, pose));
     for (Mat4& m : skin) m = Mat4::scale(size, size, size) * m;
 
+    const bool moves = clip != nullptr && clip->valid() && renderer.supportsPosedMeshes();
+    if (clip != nullptr && !moves) LOG_INFO << "[characters] '" << spec.kit << "' stands still in '" << spec.clip << "': this renderer does not move a character";
+    PosedCharacter who;
+    if (moves) {
+        who.skeleton = std::make_shared<const anim::Skeleton>(skeleton);
+        who.clip = std::make_shared<const anim::Clip>(*clip);
+        who.at = at;
+        who.size = size;
+        who.time = spec.time;
+        who.hips = body->second.roles.joint(anim::humanoidRig(), "hips");
+    }
+
     UploadedImages uploaded;
     for (const anim::SkinnedMesh& mesh : anim::kitPersonMeshes(kit, anim::dealKitPerson(kit, spec.body, 0))) {
         Renderable drawn;
-        drawn.mesh = assets.acquireMesh(anim::skinMesh(mesh, skin));
+        drawn.mesh = moves ? assets.acquirePosedMesh(mesh.bind, mesh.influences) : assets.acquireMesh(anim::skinMesh(mesh, skin));
+        if (moves) who.meshes.push_back(drawn.mesh);
         // (a dealt person's colour is painted on its points already)
         CpuMaterial look = mesh.material;
         if (!kit.asMade) look.baseColor = Vec3(1, 1, 1);
@@ -58,17 +75,20 @@ bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, cons
         capsule.shape = ColliderShape::Capsule;
         capsule.radius = std::min(kBodyRadius, standing / 2);
         capsule.halfHeight = standing / 2 - capsule.radius;
+        who.capsuleMiddle = standing / 2;
         Transform middle = at;
-        middle.position = at.position + at.orientation.rotate(Vec3(0, standing / 2, 0));
+        middle.position = moves ? capsulePlace(who, 0) : at.position + at.orientation.rotate(Vec3(0, standing / 2, 0));
         middle.scale = Vec3(1, 1, 1);
-        RigidBody still;
-        still.motion = BodyMotion::Static;
+        RigidBody solid;
+        solid.motion = moves ? BodyMotion::Kinematic : BodyMotion::Static;
         const Entity e = world.create();
         world.add<Transform>(e, middle);
         world.add<PrevTransform>(e, PrevTransform{middle});
         world.add<Collider>(e, capsule);
-        world.add<RigidBody>(e, still);
+        world.add<RigidBody>(e, solid);
+        who.capsule = e;
     }
+    if (moves) world.add<PosedCharacter>(world.create(), std::move(who));
     return true;
 }
 

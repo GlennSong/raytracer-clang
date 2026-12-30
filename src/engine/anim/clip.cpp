@@ -34,27 +34,44 @@ Quat sampleQuat(const std::vector<Real>& times, const std::vector<Quat>& q, Real
     return Quat::slerp(q[i], q[i + 1], f);
 }
 
+// The channel's joint at `t` on the file's clock; what it does not key stays as it is in `x`
+void sampleChannel(const ClipChannel& c, Real t, Transform& x) {
+    if (!c.T.empty()) x.position = sampleVec(c.tT, c.T, t);
+    if (!c.R.empty()) x.orientation = sampleQuat(c.tR, c.R, t).normalized();
+    if (!c.S.empty()) x.scale = sampleVec(c.tS, c.S, t);
+}
+
 }  // namespace
+
+Real Clip::loopTime(Real seconds) const {
+    Real local = std::fmod(seconds, duration + hold);
+    if (local < 0) local += duration + hold;
+    return std::min(local, duration);
+}
+
+long Clip::rounds(Real seconds) const { return static_cast<long>(std::floor(seconds / (duration + hold))); }
 
 Pose sampleClip(const Skeleton& skeleton, const Clip& clip, Real seconds, bool loop) {
     Pose pose = Pose::bind(skeleton);
     if (!clip.valid()) return pose;
-    Real local = seconds;
-    if (loop) {
-        local = std::fmod(seconds, clip.duration);
-        if (local < 0) local += clip.duration;
-    } else {
-        local = std::clamp(seconds, Real(0), clip.duration);
-    }
-    const Real t = clip.start + local;
-    for (const ClipChannel& c : clip.channels) {
-        if (c.joint < 0 || c.joint >= skeleton.jointCount()) continue;
-        Transform& x = pose.locals[c.joint];
-        if (!c.T.empty()) x.position = sampleVec(c.tT, c.T, t);
-        if (!c.R.empty()) x.orientation = sampleQuat(c.tR, c.R, t).normalized();
-        if (!c.S.empty()) x.scale = sampleVec(c.tS, c.S, t);
-    }
+    const Real t = clip.start + (loop ? clip.loopTime(seconds) : std::clamp(seconds, Real(0), clip.duration));
+    for (const ClipChannel& c : clip.channels)
+        if (c.joint >= 0 && c.joint < skeleton.jointCount()) sampleChannel(c, t, pose.locals[c.joint]);
     return pose;
+}
+
+Vec3 jointPlace(const Skeleton& skeleton, const Clip& clip, int joint, Real seconds) {
+    const bool plays = clip.valid();
+    const Real t = plays ? clip.start + clip.loopTime(seconds) : 0;
+    Mat4 toRoot;
+    for (int j = joint; j >= 0; j = skeleton.joint(j).parent) {
+        Transform local = skeleton.joint(j).bindLocal;
+        if (plays)
+            for (const ClipChannel& c : clip.channels)
+                if (c.joint == j) sampleChannel(c, t, local);
+        toRoot = local.matrix() * toRoot;
+    }
+    return Vec3(toRoot.m[0][3], toRoot.m[1][3], toRoot.m[2][3]);
 }
 
 }  // namespace anim

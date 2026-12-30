@@ -51,6 +51,35 @@ Vertex vertexAt(const device float* vertices, uint floats, uint i) {
     v.color = float3(p.color.rgb) / 255.0;
     return v;
 }
+// ...and put back (vertex_pack.h's octEncode)
+short2 octEncode(float3 n) {
+    float2 e = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-30);
+    if (n.z < 0.0) e = (1.0 - abs(e.yx)) * select(float2(-1.0), float2(1.0), e >= 0.0);
+    return short2(round(clamp(e, -1.0, 1.0) * 32767.0));
+}
+void putVertex(device float* vertices, uint floats, uint i, Vertex v) {
+    device float* at = vertices + i * floats;
+    if (floats != PACKED_VERTEX_FLOATS) {
+        *reinterpret_cast<device Vertex*>(at) = v;
+        return;
+    }
+    PackedVertex p;
+    p.position = v.position;
+    p.normal = octEncode(v.normal);
+    p.tangent = octEncode(v.tangent);
+    p.texcoord = v.texcoord;
+    p.color = uchar4(uchar3(round(saturate(float3(v.color)) * 255.0)), 255);
+    *reinterpret_cast<device PackedVertex*>(at) = p;
+}
+
+// A vertex moved by its bones, whose matrices are blended into one already: a crowd's person (crowd.metal) and a character
+// seen close (posed.metal) alike
+Vertex movedVertex(Vertex v, float4x4 bones) {
+    v.position = (bones * float4(float3(v.position), 1.0)).xyz;
+    v.normal = normalize((bones * float4(float3(v.normal), 0.0)).xyz);
+    v.tangent = normalize((bones * float4(float3(v.tangent), 0.0)).xyz);
+    return v;
+}
 
 // (invariant, here and in the two below: the depth prepass and the lit pass work the same position out in two pipelines,
 // and the lit one tests EQUAL)

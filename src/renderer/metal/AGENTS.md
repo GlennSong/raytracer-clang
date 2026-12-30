@@ -167,6 +167,10 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   picks what is in it (`setRayScene`) once `supportsRayQuery` says the GPU traces in hardware. A kernel binds it with
   `RayScene::bind`, culls back faces and masks by `RayScene::SOLID` and the rest. A new vertex layout must keep the
   position first.
+- **A mesh that follows bones** (`uploadPosedMesh`, `poseMeshesNow`; ADR-0821) is an ordinary mesh whose vertex buffer a
+  compute pass writes over, first thing in `endFrame`, so no other pass knows. After its vertices the buffer holds last
+  frame's points, which `prepassVertexInstanced` reads for the motion. Its ray structure is refitted when `Posed::shape`
+  changes. It has no clusters: their boxes would be the resting body's. `RT_POSE_CHECK=1` compares its points with the CPU's.
 - **Two vertex layouts** (`../gpu_vertex.h`, which Vulkan uses too; ADR-0096, 0806): 32 bytes, or 56 where a mesh needs it.
   Shaders fetch their own vertices, so there are no pipeline twins: `bindVertices` binds a mesh's buffer and its vertex's length
   in floats, and a stage reads through `vertexAt`, or `positionAt` where that is all it wants (common.metal). Never index
@@ -254,6 +258,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `sky_physical.metal` | The physical sky, read: `skyViewRadiance`, `skyLightDisc`, `skyIrradianceSH`, `indoorSkyFill`, `throughTheAir`. After the two sky GLSL files, before `environment` |
 | `sky_physical_bake.metal` | Compute: `physicalSkyView`, `physicalSkyCube`, `physicalSkyPrefilter`, `physicalAerialVolume`, and `luminanceHistogram`. After `environment` |
 | `environment.metal` | `vertexSkybox`/`fragmentSkybox`, `fragmentEquirectBake`, compute `integrateBRDF`/`prefilterEnvMap`/`convolveIrradiance` |
+| `posed.metal` | Compute: `posePoints`, a close character's points moved to its pose (`movedVertex`, in `common`, is the crowd's too) |
 | `crowd.metal` | Compute: `crowdPlace`, the people placed and posed. Then what their vertex stages share: `crowdVertex` (skinning), `crowdInstance` |
 | `shadows.metal` | `vertexShadow`(+`Instanced`, `Crowd`), `terrainVertexShadow`, `computeShadow` (cascade select + PCF + cross-fade) |
 | `lighting_env.metal` | `envIrradiance`, `envPrefilteredRadiance`, `boxProjectReflection`, `sampleReflectionProbes` |

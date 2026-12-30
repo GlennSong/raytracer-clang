@@ -26,6 +26,9 @@ public:
     MeshHandle uploadPrepared(PreparedMesh&& mesh) override;
     void removeMesh(MeshHandle handle) override;
     BoundingSphere getMeshBounds(MeshHandle handle) const override;
+    bool supportsPosedMeshes() const override;
+    MeshHandle uploadPosedMesh(const RenderMesh& mesh, const std::vector<VertexWeights>& weights) override;
+    void poseMeshes(const std::vector<MeshHandle>& meshes, const std::vector<float>& rows, bool cut) override;
     TextureHandle uploadTexture(int width, int height, int channels,
                                 const uint8_t* data) override;
     TextureHandle uploadColorTexture(int width, int height, int channels, const uint8_t* data) override;

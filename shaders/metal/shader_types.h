@@ -245,6 +245,13 @@ struct LampShadowUniforms {
 // Where every vertex stage finds how long its mesh's vertices are, in floats (common.metal's vertexAt)
 #define RT_VERTEX_FLOATS_SLOT 30
 
+// A mesh that follows bones, moved to this frame's pose (posed.metal; ADR-0821)
+struct PoseUniforms {
+    uint32_t vertexFloats;   // as RT_VERTEX_FLOATS_SLOT's
+    uint32_t lastAt;         // where in its buffer, in floats, last frame's points stand
+    uint32_t fresh;          // 1: it has no last frame to have moved from
+};
+
 // What a ray's hit is shaded from (ray_hit.metal), one an instance of the near scene (ray_scene.h)
 // THE LIGHT PROBES' STATE (ADR-0627; gi_probes.metal says what they are), as gi_common.glsl's GiState has it but for the
 // probes' slots, which are a buffer of their own

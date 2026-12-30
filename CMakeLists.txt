@@ -236,7 +236,9 @@ add_library(engine_core STATIC
     src/engine/level_loader.cpp
     src/engine/model_spawn.cpp      # a model into the world: materials and collision shapes (#191)
     src/engine/prefab_stamp.cpp     # a prefab stamped as one entity (#191)
-    src/engine/character_spawn.cpp  # one character of a kit, held in a pose, its own pictures on it
+    src/engine/character_spawn.cpp  # one character of a kit, its own textures on it
+    src/engine/posed_character.cpp  # ...that plays a clip (ADR-0821)
+    src/engine/systems/character_system.cpp
     src/engine/model_rooms.cpp      # a model's own rooms: probes, lamps kept to them (ADR-0652)
     src/engine/prefab_batch.cpp     # copies of a prefab drawn in shared groups, no entity each (#315)
     src/engine/spot_book.cpp        # who is using which spot a body takes: the city's people and the player (ADR-0576)
@@ -983,6 +985,7 @@ add_executable(run_tests
     tests/test_skeleton.cpp
     tests/test_skin.cpp
     tests/test_character_kit.cpp
+    tests/test_posed_character.cpp
     tests/test_kit_body.cpp
     tests/test_input_map.cpp
     tests/test_ui_text.cpp   # the game UI's words; the watch's readouts (ADR-0250/0251)
@@ -1378,6 +1381,7 @@ if(RT_ENABLE_PHYSICS)
         tests/test_offroad_course.cpp
         tests/test_physics_system.cpp
         tests/test_prefab_physics.cpp   # a stamped crane's boom stops a falling box (#191 step 7)
+        tests/test_character_capsule.cpp    # a dancing character's capsule goes where the hips go (ADR-0821)
         tests/test_prefab_motion_physics.cpp   # a crane's boom, swung, sweeps a box off a post (#191 step 8)
         tests/test_fleet_springs.cpp    # every fleet car put down on its own springs (spawnHeight)
         tests/test_near_tier.cpp        # the city's cars round the player: lane cars with boxes, taken and given back (ADR-0716)

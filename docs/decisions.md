@@ -34816,10 +34816,11 @@ inside walls are a little cooler and lighter low down, as the floor and brick no
 
 ## ADR-0821 — A character moves: her points are posed on the graphics card, once a frame
 
-**Status: proposed, 2026-12-29. Nothing here is built.**
+**Status: built on Metal, 2026-12-29.** She dances in Play in `assets/levels/labs/character_lab.json`. What was found while building it is
+at the end.
 
-**The problem.** The engine has skeletal animation: it reads a clip and works out where every bone is. What it lacks is a fast way to
-make a detailed, textured body follow those bones. Catherine stands still. Her pose is worked out once, on the processor, when the level loads. To dance she needs a
+**The problem.** The engine had skeletal animation: it read a clip and worked out where every bone was. What it lacked was a fast way to
+make a detailed, textured body follow those bones. Catherine stood still. Her pose was worked out once, on the processor, when the level loaded. To dance she needs a
 new shape every frame: 49,591 points, each following up to four of her 208 bones. (So the
 number of bones hardly changes the cost of moving the points.) The city's people move already, but their way does
 not fit her. It allows 32 bones, and it keeps the bone numbers where a model's texture coordinates go, so its people cannot have textures.
@@ -34878,9 +34879,18 @@ used one structure for all of her; the engine keeps one for each of her 15 meshe
 3. Last frame's points, the bounds and the capsule. Checked by eye for smearing, and by looking at her from the edge of the view.
 4. The ray structure. Checked with the mirror from ADR-0820, with frame times before and after.
 
-**For Glenn to decide.** This is the first of the song's three parts. It lasts 60 s and ends about 1.7 m from where it starts, so
-repeating it straight away would make her jump. Suggested for now: she holds the last pose for two seconds, then starts again from her
-first place, with a clean cut. Playing all three parts with the song is the step after this one.
+**How the dance repeats.** This is the first of the song's three parts. It lasts 60 s and ends about 1.7 m from where it starts, so
+repeating it straight away would make her jump. For now she holds the last pose for two seconds, then starts again from her
+first place, with a clean cut (`hold` in `character.lua`). Playing all three parts with the song is the step after this one.
+
+**Found while building it.**
+
+- Her points on the graphics card came within 0.0006 mm of the processor's, at 13 moments of the dance (`RT_POSE_CHECK=1` runs this
+  comparison every 120 frames).
+- In the engine, moving her points took 0.01 to 0.20 ms a frame, and the ray structures (her 15 refits and the list of what is in the
+  scene) about 0.45 to 0.50 ms.
+- A refit must name the structure as its own destination. Apple's header says that leaving the destination empty does the same, but here
+  that did nothing and gave no error: the mirror kept showing her first pose while she danced. Only looking in the mirror caught it.
 
 **Look at this again if** many characters are close at once (the cost is per character), or cloth and hair need to move by themselves:
 they would be another pass over the same points.

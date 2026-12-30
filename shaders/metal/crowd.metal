@@ -183,10 +183,7 @@ uint crowdPoseOf(constant CrowdBody& body, uint row, bool lastFrame) {
 // A vertex of a crowd body as it is posed now. (A skinned one's texcoord is its joints, not a place on a map.)
 Vertex crowdVertex(Vertex v, constant CrowdBody& body, device const float4x4* rows, uint row) {
     if (body.skinned == 0u) return v;
-    const float4x4 s = crowdSkin(rows, crowdPoseOf(body, row, false), v.texcoord);
-    v.position = (s * float4(float3(v.position), 1.0)).xyz;
-    v.normal = normalize((s * float4(float3(v.normal), 0.0)).xyz);
-    v.tangent = normalize((s * float4(float3(v.tangent), 0.0)).xyz);
+    v = movedVertex(v, crowdSkin(rows, crowdPoseOf(body, row, false), v.texcoord));
     v.texcoord = float2(0.0);
     return v;
 }

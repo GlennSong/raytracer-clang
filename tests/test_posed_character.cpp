@@ -1,0 +1,128 @@
+// A character that moves (ADR-0821): a clip from a file of its own, held at its end; its points as the GPU is given the sum
+// for them against the engine's own skinning; the bounds of a pose; one joint's place without the rest of the pose.
+#include "test_framework.h"
+#include "../src/engine/anim/character_kit.h"
+#include "../src/engine/anim/skinned_mesh.h"
+#include "../src/engine/posed_character.h"
+#include "../src/renderer/posed_mesh.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace engine;
+namespace anim = engine::anim;
+
+namespace {
+
+const anim::CharacterKit& people() {
+    static const anim::CharacterKit kit = anim::loadCharacterKit("lowpoly");
+    return kit;
+}
+
+PosedCharacter walker(const char* clip, Real size) {
+    PosedCharacter who;
+    const anim::CharacterKit::Body& body = people().bodies.at("adult");
+    who.skeleton = std::make_shared<const anim::Skeleton>(body.model.skeleton);
+    who.clip = std::make_shared<const anim::Clip>(*people().clip("adult", clip));
+    who.size = size;
+    return who;
+}
+
+}  // namespace
+
+TEST_CASE(a_posed_mesh_is_where_the_engine_skins_it_and_inside_its_bounds) {
+    CHECK(people().valid());
+    if (!people().valid()) return;
+    const PosedCharacter who = walker("walk", 1.3);
+    const Real step = who.clip->duration / 7;
+    for (int moment = 0; moment < 7; ++moment) {
+        const std::vector<float> rows = poseRows(who, moment * step);
+        CHECK(rows.size() == static_cast<size_t>(who.skeleton->jointCount()) * 12);
+        std::vector<Mat4> skin = anim::skinningMatrices(
+            *who.skeleton, anim::worldJointMatrices(*who.skeleton, anim::sampleClip(*who.skeleton, *who.clip, moment * step)));
+        for (Mat4& m : skin) m = Mat4::scale(who.size, who.size, who.size) * m;
+        Real farthest = 0, outside = 0;
+        for (const anim::SkinnedMesh& mesh : people().bodies.at("adult").model.meshes) {
+            std::vector<PosedInfluence> on;
+            for (const VertexWeights& w : mesh.influences) on.push_back(packInfluence(w));
+            const BoundingSphere bounds = posedBounds(jointReaches(mesh.bind.vertices, on), rows.data());
+            const RenderMesh want = anim::skinMesh(mesh, skin);
+            for (size_t i = 0; i < on.size(); ++i) {
+                const Vec3 at = posedPoint(rows.data(), on[i], mesh.bind.vertices[i].position);
+                farthest = std::max(farthest, (at - want.vertices[i].position).length());
+                outside = std::max({outside, bounds.boxMin.x - at.x, bounds.boxMin.y - at.y, bounds.boxMin.z - at.z,
+                                    at.x - bounds.boxMax.x, at.y - bounds.boxMax.y, at.z - bounds.boxMax.z,
+                                    (at - bounds.center).length() - bounds.radius});
+            }
+        }
+        CHECK_APPROX(farthest, 0.0, 0.0005);
+        CHECK_APPROX(outside, 0.0, 1e-5);
+    }
+}
+
+TEST_CASE(packed_influences_always_come_to_the_whole) {
+    VertexWeights w;
+    const PosedInfluence none = packInfluence(w);
+    CHECK(none.joints[0] == 0 && none.weights[0] == 65535);
+    for (int i = 1; i < 101; ++i) {   // (at 101 they are all nothing again)
+        for (int k = 0; k < 4; ++k) {
+            w.joints[k] = static_cast<uint16_t>(200 + k);
+            w.weights[k] = static_cast<float>((i * (k + 3) * 37) % 101) / 101.0f;
+        }
+        const PosedInfluence p = packInfluence(w);
+        CHECK(p.weights[0] + p.weights[1] + p.weights[2] + p.weights[3] == 65535);
+        CHECK(p.joints[3] == 203);
+    }
+}
+
+TEST_CASE(one_joints_place_is_the_whole_poses) {
+    if (!people().valid()) return;
+    const PosedCharacter who = walker("walk", 1);
+    const int foot = who.skeleton->find("foot.L");
+    CHECK(foot >= 0);
+    for (int i = 0; i < 9; ++i) {
+        const Real t = who.clip->duration * i / 6;   // (into the second round too)
+        const std::vector<Mat4> world = anim::worldJointMatrices(*who.skeleton, anim::sampleClip(*who.skeleton, *who.clip, t));
+        CHECK_APPROX((anim::jointPlace(*who.skeleton, *who.clip, foot, t) - world[foot].transformPoint(Vec3(0, 0, 0))).length(), 0.0, 1e-9);
+    }
+}
+
+TEST_CASE(a_clip_may_come_from_a_file_of_its_own_and_hold_its_end) {
+    if (!people().valid()) return;
+    const std::string dir = "test_added_clip_kit";
+    std::filesystem::create_directories(dir);
+    for (const char* file : {"/one.glb", "/moves.glb"})
+        std::filesystem::copy_file(people().dir + "/adult.glb", dir + file, std::filesystem::copy_options::overwrite_existing);
+    const std::string walk = people().clips.at("walk").animation;
+    std::ofstream(dir + "/character.lua")
+        << "character = { rig = 'ours', bodies = { adult = 'one.glb' }, as_made = true, clips = {\n"
+        << "  walk = '" << walk << "', dance = { file = 'moves.glb', clip = '" << walk << "', hold = 2 },\n"
+        << "  lost = { file = 'not_here.glb' } } }";
+    const anim::CharacterKit kit = anim::loadCharacterKitFrom(dir);
+    CHECK(kit.valid());
+    if (!kit.valid()) return;
+    const anim::Clip* own = kit.clip("adult", "walk");
+    const anim::Clip* dance = kit.clip("adult", "dance");
+    CHECK(own != nullptr && dance != nullptr);
+    CHECK(kit.clip("adult", "lost") == nullptr);
+    if (own != nullptr && dance != nullptr) {
+        const anim::Skeleton& bones = kit.bodies.at("adult").model.skeleton;
+        CHECK_APPROX(own->hold, 0.0, 1e-12);
+        CHECK_APPROX(dance->duration, own->duration, 1e-9);
+        const int foot = bones.find("foot.L");
+        const Real half = own->duration / 2;
+        const auto footOf = [&](const anim::Clip& c, Real t) { return anim::jointPlace(bones, c, foot, t); };
+        CHECK_APPROX((footOf(*dance, half) - footOf(*own, half)).length(), 0.0, 1e-9);   // the same keys, matched by name
+        // its last pose for two seconds, and then its first
+        CHECK_APPROX(dance->loopTime(dance->duration + 1.9), dance->duration, 1e-9);
+        CHECK(dance->rounds(dance->duration + 1.9) == 0);
+        CHECK_APPROX(dance->loopTime(dance->duration + 2 + half), half, 1e-9);
+        CHECK(dance->rounds(dance->duration + 2 + half) == 1);
+        CHECK_APPROX(own->loopTime(own->duration + half), half, 1e-9);   // (one that ends as it began runs straight on)
+    }
+    std::filesystem::remove_all(dir);
+}

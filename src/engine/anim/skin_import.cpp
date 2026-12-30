@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -35,20 +36,25 @@ Transform nodeTransform(const tinygltf::Node& node) {
     return t;
 }
 
-}  // namespace
-
-SkinnedModel loadSkinnedModel(const std::string& path) {
-    tinygltf::Model model;
+bool openGltf(const std::string& path, tinygltf::Model& model) {
     tinygltf::TinyGLTF loader;
     std::string err, warn;
     bool binary = path.size() > 4 && path.substr(path.size() - 4) == ".glb";
     bool ok = binary ? loader.LoadBinaryFromFile(&model, &err, &warn, path)
                      : loader.LoadASCIIFromFile(&model, &err, &warn, path);
     if (!warn.empty()) LOG_WARN << "glTF skin: " << warn;
-    if (!ok) {
-        LOG_ERROR << "glTF skin: failed to load '" << path << "': " << err;
-        return {};
-    }
+    if (!ok) LOG_ERROR << "glTF skin: failed to load '" << path << "': " << err;
+    return ok;
+}
+
+// The file's animations, each channel keying the T / R / S of the joint its node is (`jointOf`; -1: none, and it is dropped)
+std::vector<Clip> readClips(const tinygltf::Model& model, const std::function<int(int node)>& jointOf);
+
+}  // namespace
+
+SkinnedModel loadSkinnedModel(const std::string& path) {
+    tinygltf::Model model;
+    if (!openGltf(path, model)) return {};
     if (model.skins.empty()) {
         LOG_ERROR << "glTF skin: '" << path << "' has no skin";
         return {};
@@ -219,18 +225,49 @@ SkinnedModel loadSkinnedModel(const std::string& path) {
         }
     }
 
-    // Animations -> clips: each channel's target node, if it is a joint, keys that joint's T / R / S.
+    result.clips = readClips(model, [&](int node) {
+        const std::unordered_map<int, int>::const_iterator js = jointSet.find(node);
+        return js == jointSet.end() ? -1 : jointToSkeleton[js->second];
+    });
+
+    if (result.meshes.empty()) {
+        LOG_ERROR << "glTF skin: '" << path << "' has no skinned primitives";
+        return {};
+    }
+    LOG_INFO << "glTF skin: '" << path << "' -> "
+             << result.skeleton.jointCount() << " joints, "
+             << result.meshes.size() << " skinned mesh(es), "
+             << result.clips.size() << " clip(s)";
+    return result;
+}
+
+std::vector<Clip> loadClips(const std::string& path, const Skeleton& skeleton) {
+    tinygltf::Model model;
+    if (!openGltf(path, model)) return {};
+    std::vector<Clip> clips = readClips(model, [&](int node) {
+        return node >= 0 && node < static_cast<int>(model.nodes.size()) ? skeleton.find(model.nodes[node].name) : -1;
+    });
+    if (clips.empty()) LOG_ERROR << "glTF skin: '" << path << "' has no animation of these bones";
+    for (const Clip& c : clips)
+        LOG_INFO << "glTF skin: '" << path << "' -> clip '" << c.name << "', " << c.duration << " s, " << c.channels.size()
+                 << " of " << skeleton.jointCount() << " joints";
+    return clips;
+}
+
+namespace {
+
+std::vector<Clip> readClips(const tinygltf::Model& model, const std::function<int(int node)>& jointOf) {
+    std::vector<Clip> clips;
     for (const tinygltf::Animation& anim : model.animations) {
         Clip clip;
         clip.name = anim.name;
         Real first = 1e30, last = -1e30;
         std::unordered_map<int, size_t> byJoint;   // skeleton joint -> channel index
         for (const tinygltf::AnimationChannel& ch : anim.channels) {
-            std::unordered_map<int, int>::const_iterator js = jointSet.find(ch.target_node);
-            if (js == jointSet.end() || ch.sampler < 0 ||
+            const int joint = jointOf(ch.target_node);
+            if (joint < 0 || ch.sampler < 0 ||
                 ch.sampler >= static_cast<int>(anim.samplers.size()))
                 continue;
-            const int joint = jointToSkeleton[js->second];
             const tinygltf::AnimationSampler& smp = anim.samplers[ch.sampler];
             const tinygltf::Accessor& inAcc = model.accessors[smp.input];
             const tinygltf::Accessor& outAcc = model.accessors[smp.output];
@@ -279,19 +316,12 @@ SkinnedModel loadSkinnedModel(const std::string& path) {
         if (clip.channels.empty() || last <= first) continue;
         clip.start = first;
         clip.duration = last - first;
-        result.clips.push_back(std::move(clip));
+        clips.push_back(std::move(clip));
     }
-
-    if (result.meshes.empty()) {
-        LOG_ERROR << "glTF skin: '" << path << "' has no skinned primitives";
-        return {};
-    }
-    LOG_INFO << "glTF skin: '" << path << "' -> "
-             << result.skeleton.jointCount() << " joints, "
-             << result.meshes.size() << " skinned mesh(es), "
-             << result.clips.size() << " clip(s)";
-    return result;
+    return clips;
 }
+
+}  // namespace
 
 }  // namespace anim
 }  // namespace engine

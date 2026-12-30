@@ -55,10 +55,11 @@ not letting the editor re-centre the mouse: allow the app you started it from un
 3. **The scene**, `assets/levels/labs/character_lab.json`: a solid floor, the physical sky at a fixed clear morning, a player
    start, and Catherine standing still. The first time she can be looked at, in `editor_app`.
 4. **Her materials** (below), judged while she stands still under the sky.
-5. **Moving her.** A compute pass on the graphics card poses all her points once a frame into an ordinary mesh. Shadows,
-   reflections and the main picture then draw that mesh like any other, so none of them need to know about bones. All 208
-   bones, no 24- or 32-bone limit. The design is ADR-0821, proposed on 2026-12-29. The crowd's path stays as it is.
-6. **The dance**, looping, and then the song.
+5. **Moving her** (built on Metal, 2026-12-29, ADR-0821). A compute pass on the graphics card poses all her points once a frame
+   into an ordinary mesh. Shadows, reflections and the main picture then draw that mesh like any other, so none of them need to
+   know about bones. All 208 bones, no 24- or 32-bone limit. The crowd's path stays as it is.
+6. **The dance.** Its first part plays and repeats (`gabriela-1.glb`, the last pose held for two seconds). Her face is in it too:
+   her eyelids, eyes, jaw, lips and brows are bones like the rest. Still to come: the other two parts, and the song.
 
 ## Her materials
 

@@ -81,6 +81,52 @@ std::map<std::string, std::string> stringMap(lua_State* L, int idx) {
     return out;
 }
 
+std::map<std::string, CharacterKit::ClipSource> clipSources(lua_State* L, int idx) {
+    std::map<std::string, CharacterKit::ClipSource> out;
+    if (!lua_istable(L, idx)) return out;
+    lua_pushnil(L);
+    while (lua_next(L, idx < 0 ? idx - 1 : idx)) {
+        if (lua_type(L, -2) == LUA_TSTRING) {
+            CharacterKit::ClipSource from;
+            if (lua_type(L, -1) == LUA_TSTRING) from.animation = lua_tostring(L, -1);
+            if (lua_istable(L, -1)) {
+                lua_getfield(L, -1, "file");
+                if (lua_type(L, -1) == LUA_TSTRING) from.file = lua_tostring(L, -1);
+                lua_pop(L, 1);
+                lua_getfield(L, -1, "clip");
+                if (lua_type(L, -1) == LUA_TSTRING) from.animation = lua_tostring(L, -1);
+                lua_pop(L, 1);
+                lua_getfield(L, -1, "hold");
+                if (lua_isnumber(L, -1)) from.hold = std::max(static_cast<Real>(lua_tonumber(L, -1)), Real(0));
+                lua_pop(L, 1);
+            }
+            out[lua_tostring(L, -2)] = std::move(from);
+        }
+        lua_pop(L, 1);
+    }
+    return out;
+}
+
+// The clips of a body that come from files of their own, and the holds
+void addClips(const CharacterKit& kit, const std::string& name, CharacterKit::Body& body) {
+    for (const std::pair<const std::string, CharacterKit::ClipSource>& row : kit.clips) {
+        const CharacterKit::ClipSource& from = row.second;
+        if (from.file.empty()) {
+            for (Clip& c : body.model.clips)
+                if (c.name == from.animation) c.hold = from.hold;
+            continue;
+        }
+        for (Clip& c : loadClips(kit.dir + "/" + from.file, body.model.skeleton)) {
+            if (!from.animation.empty() && c.name != from.animation) continue;
+            c.hold = from.hold;
+            body.added[row.first] = std::move(c);
+            break;
+        }
+        if (!body.added.count(row.first))
+            LOG_WARN << "[characters] " << kit.dir << ": body '" << name << "' goes without the clip '" << row.first << "' (" << from.file << ")";
+    }
+}
+
 // The numbers a manifest may set on a material (character.lua `materials`)
 struct MaterialNumber {
     const char* name;
@@ -164,7 +210,7 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
     files = stringMap(L, -1);
     lua_pop(L, 1);
     lua_getfield(L, -1, "clips");
-    kit.clipNames = stringMap(L, -1);
+    kit.clips = clipSources(L, -1);
     lua_pop(L, 1);
     lua_getfield(L, -1, "idles");   // idles = { wait = { "look_about", ... } }
     if (lua_istable(L, -1)) {
@@ -277,8 +323,11 @@ std::string pickKey(const Map& m, Deal& d) {
 const Clip* CharacterKit::clip(const std::string& body, const std::string& name) const {
     std::map<std::string, Body>::const_iterator b = bodies.find(body);
     if (b == bodies.end()) return nullptr;
-    std::map<std::string, std::string>::const_iterator n = clipNames.find(name);
-    return b->second.model.clip(n == clipNames.end() ? name : n->second);
+    const std::map<std::string, ClipSource>::const_iterator from = clips.find(name);
+    if (from == clips.end()) return b->second.model.clip(name);
+    if (from->second.file.empty()) return b->second.model.clip(from->second.animation);
+    const std::map<std::string, Clip>::const_iterator own = b->second.added.find(name);
+    return own == b->second.added.end() ? nullptr : &own->second;
 }
 
 CharacterKit loadCharacterKitFrom(const std::string& dir) {
@@ -317,6 +366,7 @@ CharacterKit loadCharacterKitFrom(const std::string& dir) {
             continue;
         }
         applyMaterials(kit, body, b.model);
+        addClips(kit, body, b);
         kit.bodies[body] = std::move(b);
     }
     if (kit.bodies.empty()) {

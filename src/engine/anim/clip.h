@@ -24,14 +24,22 @@ struct Clip {
     std::string name;
     Real start = 0;                 // the first key's time (Blender exports start at frame 1 = 1/30 s)
     Real duration = 0;              // last key - first key
+    // A CLIP THAT ENDS ELSEWHERE THAN IT BEGAN (a dance): looping, it keeps its last pose this long (s) and then jumps to
+    // its first. 0: it ends as it began, and runs straight on.
+    Real hold = 0;
     std::vector<ClipChannel> channels;
 
     bool valid() const { return duration > 0 && !channels.empty(); }
+    // How far into itself it is after `seconds` of looping, and how many times it has been through
+    Real loopTime(Real seconds) const;
+    long rounds(Real seconds) const;
 };
 
 // The pose `seconds` into the clip (0 = its first key). Looping wraps the time into [0, duration); otherwise it
 // holds the last key.
 Pose sampleClip(const Skeleton& skeleton, const Clip& clip, Real seconds, bool loop = true);
+// Where one joint is in that pose, looping, without working out the rest (in the skeleton's own space)
+Vec3 jointPlace(const Skeleton& skeleton, const Clip& clip, int joint, Real seconds);
 
 }  // namespace anim
 }  // namespace engine

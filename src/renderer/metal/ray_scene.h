@@ -38,6 +38,7 @@ public:
         id<MTLBuffer> vertices, indices;
         uint32_t indexCount = 0;
         uint32_t vertexFloats = 0;   // a vertex's length (common.metal's vertexAt)
+        uint64_t shape = 0;          // of a mesh whose points move (ADR-0821): another number, another shape. 0: they do not
     };
     using MeshOf = std::function<bool(MeshHandle, Mesh&)>;
     using Pass = std::function<id<MTLAccelerationStructureCommandEncoder>()>;   // opens one in the frame's commands
@@ -72,6 +73,7 @@ public:
             it = next;
         }
         std::vector<Build> builds;
+        refits_.clear();
         size_t scratch = 0;
         uint64_t triangles = 0;
         const auto place = [&](const Instance& in, std::vector<Row>& rows, std::vector<RaySurface>& surfaces, Pictures& pictures) {   // false: it waits, or does not fit
@@ -115,17 +117,21 @@ public:
         }
         stats.leftOut += stillLeftOut_;
 
-        if (!builds.empty()) {
+        if (!builds.empty() || !refits_.empty()) {
             if (scratch_.length < scratch) scratch_ = [device_ newBufferWithLength:scratch options:MTLResourceStorageModePrivate];
             id<MTLAccelerationStructureCommandEncoder> enc = pass();
             for (const Build& b : builds)
                 [enc buildAccelerationStructure:slots_[b.slot].structure descriptor:b.what scratchBuffer:scratch_ scratchBufferOffset:b.scratchAt];
+            // (onto itself, by name: with a destination of nil this did nothing, and a mirror kept her first pose)
+            for (const Build& b : refits_)
+                [enc refitAccelerationStructure:slots_[b.slot].structure descriptor:b.what destination:slots_[b.slot].structure scratchBuffer:scratch_ scratchBufferOffset:b.scratchAt];
             [enc endEncoding];
             stats.built = static_cast<uint32_t>(builds.size());
         }
+        stats.refitted = static_cast<uint32_t>(refits_.size());
         stats.structures = static_cast<uint32_t>(slotOf_.size());
         stats.bytes = used_ + scratch_.length + topScratch_.length + top_.size;
-        if (builds.empty() && !stillAgain && !moversChanged_ && !slotsChanged_) return;   // as it was
+        if (builds.empty() && refits_.empty() && !stillAgain && !moversChanged_ && !slotsChanged_) return;   // as it was
         moversChanged_ = slotsChanged_ = false;
         buildTop(pass, ring);
     }
@@ -155,7 +161,7 @@ public:
 
     struct Stats {
         uint32_t instances = 0, leftOut = 0;   // in the top level; near, but over the budget or waiting to be built
-        uint32_t structures = 0, built = 0;    // held; made this frame
+        uint32_t structures = 0, built = 0, refitted = 0;   // held; made this frame, and stretched to a new shape
         size_t bytes = 0;
     } stats;
     size_t budget() const { return budget_; }
@@ -170,6 +176,11 @@ private:
         uint64_t lastUsed = 0;
         id<MTLBuffer> vertices, indices;
         uint32_t vertexFloats = 0;
+        // Of a mesh whose points move: the shape it was last fitted to, and what fits it to the next. A refit keeps which
+        // triangles stand together and moves their boxes, for about a tenth of what building it again costs.
+        uint64_t shape = 0;
+        MTLPrimitiveAccelerationStructureDescriptor* what = nil;
+        size_t refitScratch = 0;
     };
     struct Pictures {   // each once
         std::vector<id<MTLTexture>> each;
@@ -192,11 +203,17 @@ private:
     // The mesh's structure, asked for now if it has none yet and the budgets allow; -1: not this frame
     int slotFor(MeshHandle mesh, uint64_t frame, const MeshOf& meshOf, std::vector<Build>& builds, size_t& scratch, uint64_t& triangles) {
         const auto found = slotOf_.find(keyOf(mesh));
+        Mesh m;
         if (found != slotOf_.end()) {
-            slots_[found->second].lastUsed = frame;
+            Slot& slot = slots_[found->second];
+            slot.lastUsed = frame;
+            if (slot.shape != 0 && meshOf(mesh, m) && m.shape != slot.shape) {
+                slot.shape = m.shape;
+                refits_.push_back({found->second, slot.what, scratch});
+                scratch += (slot.refitScratch + 255) & ~static_cast<size_t>(255);
+            }
             return found->second;
         }
-        Mesh m;
         if (!meshOf(mesh, m) || m.indexCount < 3) return -1;
         const uint32_t count = m.indexCount / 3;
         if (!builds.empty() && triangles + count > TRIANGLES_A_FRAME) return -1;
@@ -209,6 +226,7 @@ private:
         geometry.opaque = YES;
         MTLPrimitiveAccelerationStructureDescriptor* what = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
         what.geometryDescriptors = @[ geometry ];
+        if (m.shape != 0) what.usage = MTLAccelerationStructureUsageRefit;
         const MTLAccelerationStructureSizes sizes = [device_ accelerationStructureSizesWithDescriptor:what];
         if (used_ + sizes.accelerationStructureSize + scratch + sizes.buildScratchBufferSize + top_.size + topScratch_.length > budget_) return -1;
         id<MTLAccelerationStructure> made = [device_ newAccelerationStructureWithSize:sizes.accelerationStructureSize];
@@ -216,7 +234,7 @@ private:
         int slot = 0;
         while (slot < static_cast<int>(slots_.size()) && slots_[slot].structure) ++slot;
         if (slot == static_cast<int>(slots_.size())) slots_.emplace_back();
-        slots_[slot] = {made, frame, m.vertices, m.indices, m.vertexFloats};
+        slots_[slot] = {made, frame, m.vertices, m.indices, m.vertexFloats, m.shape, m.shape != 0 ? what : nil, sizes.refitScratchBufferSize};
         slotOf_[keyOf(mesh)] = slot;
         used_ += made.size;
         triangles += count;
@@ -283,6 +301,7 @@ private:
     Pictures stillPictures_, moverPictures_;                  // what those name
     bool stillPlaced_ = false, moversChanged_ = false, slotsChanged_ = false;
     uint32_t stillLeftOut_ = 0;
+    std::vector<Build> refits_;                    // this frame's
     std::vector<Slot> slots_;                      // a row names its structure by its place here
     std::unordered_map<uint64_t, int> slotOf_;     // by mesh
     id<MTLBuffer> scratch_, topScratch_, rows_[RING], surfaces_[RING + 1];

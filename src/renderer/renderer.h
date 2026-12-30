@@ -448,6 +448,13 @@ struct RenderMesh {
     RenderMesh() : materialIndex(0) {}
 };
 
+// The bones a vertex hangs from: up to four joints and how much of it follows each (glTF's JOINTS_0 / WEIGHTS_0). The
+// joints are anim::Skeleton's numbers.
+struct VertexWeights {
+    uint16_t joints[4] = {0, 0, 0, 0};
+    float weights[4] = {0, 0, 0, 0};
+};
+
 // A mesh made ready to upload OFF the render thread (ADR-0096). Renderer::prepareMesh converts
 // it to the backend's GPU vertex layout on any thread -- no device calls -- and uploadPrepared
 // hands the bytes to the upload queue on the render thread, which is then only a copy. A
@@ -1027,6 +1034,14 @@ public:
     virtual MeshHandle uploadPrepared(PreparedMesh&& mesh) { return uploadMesh(mesh.raw); }
     virtual void removeMesh(MeshHandle handle) = 0;
     virtual BoundingSphere getMeshBounds(MeshHandle handle) const = 0;
+    // A MESH THAT FOLLOWS BONES (ADR-0821): a character seen close, moved to its pose on the GPU. `mesh` is the body at
+    // rest, `weights` one a vertex. It is drawn as any mesh is, and poseMeshes, once a frame before it is drawn, says
+    // where its bones are: for every mesh of one body, `rows` has 12 floats a joint, the three rows of the matrix that
+    // takes a resting point to where that joint has it. `cut`: it jumped there, and did not move there from last frame's.
+    // A backend without it says so, and the mesh stays as it was uploaded.
+    virtual bool supportsPosedMeshes() const { return false; }
+    virtual MeshHandle uploadPosedMesh(const RenderMesh& mesh, const std::vector<VertexWeights>& /*weights*/) { return uploadMesh(mesh); }
+    virtual void poseMeshes(const std::vector<MeshHandle>& /*meshes*/, const std::vector<float>& /*rows*/, bool /*cut*/) {}
     // (`channels` 2 keeps two channels on the GPU where the backend can: a normal's x and z, Vulkan's RG8; the others
     // read the same .rg from RGBA)
     virtual TextureHandle uploadTexture(int width, int height, int channels,

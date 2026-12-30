@@ -16,6 +16,8 @@ public:
     // Two-phase upload (renderer.h, PreparedMesh): prepare on any thread, upload on the render thread.
     virtual PreparedMesh prepareMesh(RenderMesh&& mesh) const { return prepareRawMesh(std::move(mesh)); }
     virtual MeshHandle uploadPrepared(PreparedMesh&& mesh) { return uploadMesh(mesh.raw); }
+    // One that follows bones (renderer.h, uploadPosedMesh)
+    virtual MeshHandle uploadPosedMesh(const RenderMesh& mesh, const std::vector<VertexWeights>& /*weights*/) { return uploadMesh(mesh); }
     virtual void removeMesh(MeshHandle handle) = 0;
     virtual BoundingSphere getMeshBounds(MeshHandle handle) const = 0;
 };
@@ -33,6 +35,9 @@ public:
         return static_cast<const Renderer&>(renderer_).prepareMesh(std::move(mesh));
     }
     MeshHandle uploadPrepared(PreparedMesh&& mesh) override { return renderer_.uploadPrepared(std::move(mesh)); }
+    MeshHandle uploadPosedMesh(const RenderMesh& mesh, const std::vector<VertexWeights>& weights) override {
+        return renderer_.uploadPosedMesh(mesh, weights);
+    }
     void removeMesh(MeshHandle handle) override { renderer_.removeMesh(handle); }
     BoundingSphere getMeshBounds(MeshHandle handle) const override {
         return renderer_.getMeshBounds(handle);

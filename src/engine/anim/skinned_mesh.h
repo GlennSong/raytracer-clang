@@ -12,13 +12,9 @@
 namespace engine {
 namespace anim {
 
-// A vertex's skinning influences: up to four joints and their blend weights
-// (the glTF JOINTS_0/WEIGHTS_0 model). Joint indices are anim::Skeleton
-// indices (the importer remaps from glTF's skin-local numbering).
-struct VertexWeights {
-    uint16_t joints[4] = {0, 0, 0, 0};
-    float weights[4] = {0, 0, 0, 0};
-};
+// A vertex's skinning influences (renderer.h: the renderer poses by them too). The importer remaps their joints from
+// glTF's skin-local numbering to anim::Skeleton's.
+using engine::VertexWeights;
 
 // A mesh that deforms with a Skeleton (character-posing-plan P2): bind-pose
 // geometry plus per-vertex influences, parallel arrays. `bind` is ordinary

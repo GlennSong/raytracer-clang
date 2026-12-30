@@ -1547,7 +1547,7 @@ static void loadEntities(const json& entities, const json& root, World& world,
             loadTreeEntity(ent, world, renderer, assets, treeIndex++);
             continue;
         }
-        // One character held in a pose: { "shape": "character", "character": { "kit", "body"?, "clip"?, "time"?, "solid"? } }.
+        // One character, playing a clip (held at "time" while editing): { "shape": "character", "character": { "kit", "body"?, "clip"?, "time"?, "solid"? } }.
         if (ent.value("shape", std::string()) == "character") {
             const json who = ent.value("character", json::object());
             // the document entity stands whether or not the kit is here, so saving the level never drops the character

@@ -29,6 +29,8 @@ public:
     // above; an empty key always uploads a fresh, unshared mesh (a one-off
     // generated mesh with no reuse). Refcount is bumped on every call.
     MeshHandle acquireMesh(const RenderMesh& mesh, const std::string& key = "");
+    // One that follows bones (renderer.h, uploadPosedMesh): one body's own, never shared.
+    MeshHandle acquirePosedMesh(const RenderMesh& mesh, const std::vector<VertexWeights>& weights);
 
     // The same in two halves (renderer.h, PreparedMesh): prepareMesh converts the mesh for the
     // GPU and is safe on ANY thread (a residency worker, ADR-0096); acquirePrepared uploads it on
