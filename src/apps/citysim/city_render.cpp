@@ -390,9 +390,12 @@ bool CityRenderSystem::agentGhostPose(int agentId, Vec3& outPos, Vec2& outHeadin
 bool CityRenderSystem::build(World& world, AssetManager* assets,
                              std::function<double(double, double)> ground) {
     struct StartupTotal {
+        const bool& built;   // (a level with no streets is tried again every frame: only a city that was built is logged)
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-        ~StartupTotal() { LOG_INFO << "[citysim] startup: CityRenderSystem::build total " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s"; }
-    } startupTotal;
+        ~StartupTotal() {
+            if (built) LOG_INFO << "[citysim] startup: CityRenderSystem::build total " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s";
+        }
+    } startupTotal{built_};
     // Level-authored settings (ADR-0063): a CitySimConfig entity — the level's
     // top-level "citysim" block — overrides the constructor params, so each level
     // picks its own population, seed, clock rate, reliability, and whether the
