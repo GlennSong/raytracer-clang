@@ -390,7 +390,9 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     } else if (manyViews) {
         normal = normalize(mix(farSeen.normal, float3(0.0, 1.0, 0.0), 0.2));   // (a little sky, as the near crowns get)
     } else if (tf & 4u) {
-        float3 T = normalize(geom.worldTangent - normal * dot(normal, geom.worldTangent));
+        // (where the tangent says how strands run, the map's frame is from its uv)
+        float3 T = draw.strands.x > 0.5 ? derivedTangent(normal, posDx, posDy, uvDx, uvDy)
+                                        : normalize(geom.worldTangent - normal * dot(normal, geom.worldTangent));
         float3 B = cross(normal, T);
         float3 tsNormal = normalMap.sample(texSampler, geom.texcoord).xyz * 2.0 - 1.0;
         // an indoor finish is polished: a twelfth of the outdoor bake's relief
@@ -518,7 +520,19 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
     // A rough surface's reflection comes from nearer its normal than a mirror's would (Lagarde & de Rousiers 2014): by the
     // mirror's direction a road seen at a low angle showed a smear of the houses beside it, not the sky above
     const float smoothness = 1.0 - rough;
-    float3 reflectDir = normalize(mix(normal, reflect(-viewDir, normal), smoothness * (sqrt(smoothness) + rough)));
+    // (the strands lie in the surface as its relief leaves it, and lean what it mirrors: Strands, lighting_brdf.metal)
+    Strands strands;
+    float3 mirrorNormal = normal;
+    if (draw.strands.x > 0.5 && draw.strands.y > 0.0) {
+        const float3 along = geom.worldTangent - normal * dot(normal, geom.worldTangent);
+        if (dot(along, along) > 1e-6) {
+            strands.stretch = saturate(draw.strands.y);
+            strands.along = normalize(along);
+            strands.across = cross(normal, strands.along);
+            mirrorNormal = strands.leaned(normal, viewDir, rough);
+        }
+    }
+    float3 reflectDir = normalize(mix(mirrorNormal, reflect(-viewDir, mirrorNormal), smoothness * (sqrt(smoothness) + rough)));
     float3 f0 = mix(float3(0.04), albedo, mtl);
     // a film of water reflects 2 % head-on, not a dielectric's 4 %; a puddle, its floor's own sheen under it (ADR-0614)
     f0 = mix(f0, float3(0.02), rainWater.film * (1.0 - mtl));
@@ -657,7 +671,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
                                            albedo, mtl, rough,
                                            f0, lightData, lamps, directShadow,
                                            (mat.flags & MaterialFlag_Indoor) ? (1.0 - giCoverage) * dot(diffuseVisibility, float3(0.2126, 0.7152, 0.0722)) : 0.0,
-                                           coat);
+                                           coat, strands);
 
     // SUN THROUGH BLADES AND LEAVES, the cheap stand-in for subsurface scattering: strongest looking toward the sun,
     // only where it reaches, warmer than the leaf; for grass more at the thin tips (v runs 0 root .. 1 tip). Leaves

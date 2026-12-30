@@ -206,6 +206,23 @@ bool readGltfPrimitive(const tinygltf::Model& model, const tinygltf::Primitive& 
             if (!hasTangent && !renderMesh.indices.empty())
                 computeTangents(renderMesh.vertices, renderMesh.indices);
 
+            // Which way painted strands run (_STRAND, a direction a vertex) takes the tangents' place. An exporter writes it
+            // for every part of a mesh, zero where there are none: a part of nothing but zeros has no strands.
+            auto strandIt = prim.attributes.find("_STRAND");
+            if (strandIt != prim.attributes.end()) {
+                const auto& acc = model.accessors[strandIt->second];
+                if (acc.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT && acc.type == TINYGLTF_TYPE_VEC3) {
+                    const uint8_t* data = accessorData(model, acc);
+                    const size_t stride = accessorStride(model, acc);
+                    for (size_t i = 0; i < vertexCount && i < acc.count; i++) {
+                        const Vec3 along = readVec3(data + i * stride);
+                        if (along.lengthSquared() < 0.25) continue;
+                        renderMesh.vertices[i].tangent = normalize(along);
+                        mat.tangentIsStrand = true;
+                    }
+                }
+            }
+
             // No indices — generate a trivial index buffer, emitting each triangle
             // reversed to match the renderer's CW front-facing winding (glTF is CCW).
             if (renderMesh.indices.empty()) {
@@ -400,6 +417,8 @@ RenderMaterial ModelImporter::uploadMaterial(const CpuMaterial& from, Renderer& 
     mat.emission = from.emission;
     mat.clearCoat = from.clearCoat;
     mat.clearCoatRoughness = from.clearCoatRoughness;
+    mat.tangentIsStrand = from.tangentIsStrand;
+    mat.strandStretch = from.strandStretch;
     mat.albedoMap = upload(from.baseColorTex);
     mat.metallicRoughnessMap = upload(from.metallicRoughnessTex);
     mat.normalMap = upload(from.normalTex);

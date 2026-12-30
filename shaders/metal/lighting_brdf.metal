@@ -117,11 +117,37 @@ struct Coat {
     float mirrors(float cosTheta) const { return amount * fresnelSchlick(cosTheta, 0.04); }
 };
 
+// STRANDS, as hair has: rough across them and smooth along them, so a highlight is drawn out sideways into the band that
+// lies round a head of hair. (GGX with a roughness each way, Burley 2012; how far by the stretch, as glTF's
+// KHR_materials_anisotropy has it.)
+struct Strands {
+    float stretch = 0.0;   // 0: none, and nothing below is used
+    float3 along = float3(0.0), across = float3(0.0);
+    // the specular term but for its Fresnel; `a` the surface's own roughness, squared
+    float lobe(float3 N, float3 V, float3 L, float3 H, float a) const {
+        const float wide = mix(a, 1.0, stretch * stretch), NdotL = max(dot(N, L), 0.0), NdotV = max(dot(N, V), 1e-4);
+        const float3 h = float3(dot(across, H) / wide, dot(along, H) / a, dot(N, H));
+        const float spread = dot(h, h);
+        const float gv = NdotL * length(float3(wide * dot(across, V), a * dot(along, V), NdotV));
+        const float gl = NdotV * length(float3(wide * dot(across, L), a * dot(along, L), NdotL));
+        return 1.0 / max(M_PI_F * wide * a * spread * spread, 1e-6) * 0.5 / max(gv + gl, 1e-5);
+    }
+    // The normal its reflection of all round is taken by: leaned toward the eye across the strands, which blurs what it
+    // mirrors that way (as Filament and the glTF sample viewer do)
+    float3 leaned(float3 N, float3 V, float rough) const {
+        const float3 facing = cross(along, cross(V, along));   // of the normals a strand has all round it, the one most to the eye
+        if (dot(facing, facing) < 1e-6) return N;
+        const float keep = 1.0 - stretch * (1.0 - rough);
+        return normalize(mix(normalize(facing), N, keep * keep * keep * keep));
+    }
+};
+
 // The surface being lit, as every light sees it
 struct LitPoint {
     float3 worldPos, normal, viewDir, albedo, f0;
     float metallic, a2, NdotV, shine;
     Coat coat;
+    Strands strands;
 };
 
 // Light arriving from L, `radiance` its colour times how much of it gets here: GGX specular and Lambert diffuse
@@ -129,7 +155,10 @@ float3 shadeFrom(LitPoint p, float3 L, float3 radiance) {
     const float NdotL = max(dot(p.normal, L), 0.0);
     const float3 H = normalize(L + p.viewDir);
     const float3 F = fresnelSchlickVec(max(dot(p.viewDir, H), 0.0), p.f0);
-    const float3 specular = distributionGGX(max(dot(p.normal, H), 0.0), p.a2) * visibilitySmithGGX(p.NdotV, NdotL, p.a2) * F * p.shine;
+    const float lobe = p.strands.stretch > 0.0
+                           ? p.strands.lobe(p.normal, p.viewDir, L, H, sqrt(p.a2))
+                           : distributionGGX(max(dot(p.normal, H), 0.0), p.a2) * visibilitySmithGGX(p.NdotV, NdotL, p.a2);
+    const float3 specular = lobe * F * p.shine;
     // Energy balance: light reflected specularly (F) doesn't also diffuse.
     const float3 diffuse = (1.0 - F) * (1.0 - p.metallic) * p.albedo * (1.0 / M_PI_F);
     const float3 lit = (diffuse + specular) * radiance * NdotL;
@@ -163,11 +192,11 @@ float3 shadeLamp(LitPoint p, GPUClusterLight lamp, float nearest) {
 float3 evaluateLighting(float3 worldPos, float3 normal, float3 viewDir,
                          float3 albedo, float metallic, float roughness,
                          float3 f0, device const LightUniforms& lightData, LampLists lamps,
-                         float3 directShadow, float bounceShare, Coat coat = Coat{}) {
+                         float3 directShadow, float bounceShare, Coat coat = Coat{}, Strands strands = Strands{}) {
     // Alpha floor keeps the GGX highlight finite on perfectly smooth surfaces.
     const float a = max(roughness * roughness, 0.002);
     const LitPoint p = {worldPos, normal, viewDir, albedo, f0, metallic, a * a, max(dot(normal, viewDir), 1e-4),
-                        lamps.matte ? 0.0 : 1.0, coat};
+                        lamps.matte ? 0.0 : 1.0, coat, strands};
     float3 light = float3(0.0), bounce = float3(0.0);
 
     uint first, count;

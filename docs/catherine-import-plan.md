@@ -41,7 +41,8 @@ Catherine's Blender master had no UV map or pictures. `~/Blender/Catherine/maste
 ## The steps
 
 Each is checked on its own before the next. **Steps 1 to 3 are built (2026-12-29):** she stands in the scene, whole and
-textured, in the editor. **Step 4 has its first effect,** the clear coat and its reflections; the hair is next, then the skin.
+textured, in the editor. **Step 4 has two of its three effects,** the clear coat with its reflections and
+the hair's highlight; the skin is next.
 
 To see her: `./build-viewer/editor_app assets/levels/labs/character_lab.json`. The physical sky runs in Play only; while
 editing, the editor shows its own still sky. In Play, `F` frees the camera. If the view spins by itself in Play, macOS is
@@ -94,9 +95,15 @@ them, written once in the shared lighting code, with each material choosing its 
   first did nothing: rays pick what they meet by draw class, and a level's plain boxes had none, so her floor was in no
   reflection and bounced no light. The level loader now gives every plain shape a class. On a grey floor under open sky the
   effect is slight; beside a sunlit wall it is plain to see.
-- **Her hair cannot use the picture's own direction.** Its pieces are packed into one picture at all angles, so a highlight
-  stretched along the picture's axis (as the phone app does it) would run the wrong way on about a quarter to a third of it.
-  The painted strands are clear on nine tenths of it, so the export is to work out their direction and store it.
+- **The hair's stretched highlight is built (Metal, 2026-12-29).** Her hair cannot use the picture's own direction, as the
+  phone app does: its pieces are packed into one picture at all angles, so the highlight would run the wrong way on about a
+  quarter to a third of it. The export reads which way the painted strands run and writes it beside each vertex (`_STRAND`;
+  name the hair's material when exporting), and any model that has it can use it. Of neighbouring vertices, 94 % agree within
+  30 degrees and 1 % still point opposite ways. The phone's amounts (roughness 0.9, stretch 0.6) spread the light too thin to
+  see, so hers are 0.5 and 0.8: a hair is smooth along its length. What it mirrors of the sky is bent the same way.
+- **A bug that came to light with it:** with no direction in the model, the shader works one out from the screen, and it came
+  out exactly backwards, so bumps were dents. Tree bark used the same few lines and is right on Metal now too (hard to tell
+  on an oak's trunk). Vulkan has the same lines (`derivedNormal` in `shaders/vulkan/mesh.frag`), not yet checked there.
 - **The amounts are data**, by material, in the character's own file; no shader or C++ names "skin" or "Catherine". The
   material flags are full (all 32 used), so the amounts travel with the per-draw settings (`DrawUniforms`).
 - **Metal first**, written by hand as decided on 2026-12-22. Vulkan and the web draw the plain material until they are ported.

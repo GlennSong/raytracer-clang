@@ -243,6 +243,10 @@ struct RenderMaterial {
     // much of it there is (0 none .. 1 all over), with a roughness of its own; it follows the mesh, not the normal map
     // under it. Metal only so far: Vulkan and WebGPU draw what is under it.
     float clearCoat = 0.0f, clearCoatRoughness = 0.0f;
+    // Strands, as hair has: the mesh's tangents say which way they run (`tangentIsStrand`, and the normal map's frame then
+    // comes from its uv), and `strandStretch` (0 .. 1) draws a highlight out across them. Metal only so far, as the coat is.
+    bool tangentIsStrand = false;
+    float strandStretch = 0.0f;
 
     // World-space procedural surface library (applySurface in surfaces.metal /
     // scene.cpp): an analytic material — brick, concrete, roof tiles, asphalt,

@@ -69,10 +69,15 @@ void featureTopLayer(constant DrawUniforms& draw, float3 wp, float3 normal, floa
 }
 
 // A normal map's relief with no mesh tangent: its frame from how the position and the UV change across the screen.
-float3 derivedNormal(float3 N, float3 posDx, float3 posDy, float2 uvDx, float2 uvDy, float3 tsN) {
+float3 derivedTangent(float3 N, float3 posDx, float3 posDy, float2 uvDx, float2 uvDy) {
     float3 T = cross(posDy, N) * uvDx.x + cross(N, posDx) * uvDy.x;
     T -= N * dot(N, T);
-    if (dot(T, T) < 1e-20) return N;
-    T = normalize(T);
+    // (the screen's y runs down, so across and down turn against the normal: without this every bump was a dent)
+    T *= sign(dot(N, cross(posDx, posDy)));
+    return dot(T, T) < 1e-20 ? float3(0.0) : normalize(T);   // (nothing: the uv stands still here)
+}
+float3 derivedNormal(float3 N, float3 posDx, float3 posDy, float2 uvDx, float2 uvDy, float3 tsN) {
+    const float3 T = derivedTangent(N, posDx, posDy, uvDx, uvDy);
+    if (all(T == 0.0)) return N;
     return normalize(T * tsN.x + cross(N, T) * tsN.y + N * tsN.z);
 }

@@ -91,6 +91,7 @@ constexpr MaterialNumber kMaterialNumbers[] = {
     {"metallic", &CpuMaterial::metallic},     // (the same)
     {"coat", &CpuMaterial::clearCoat},
     {"coat_roughness", &CpuMaterial::clearCoatRoughness},
+    {"strand_stretch", &CpuMaterial::strandStretch},   // (where the model says which way its strands run)
 };
 
 void applyMaterials(const CharacterKit& kit, const std::string& body, SkinnedModel& model) {

@@ -33,6 +33,8 @@ struct CpuMaterial {
     float metallic = 1.0f, roughness = 1.0f, opacity = 1.0f;
     Vec3 emission{0, 0, 0};
     float clearCoat = 0.0f, clearCoatRoughness = 0.0f;   // (glTF's KHR_materials_clearcoat; its pictures are not read)
+    bool tangentIsStrand = false;   // its mesh says which way its strands run (_STRAND, tools/export_character.py)
+    float strandStretch = 0.0f;     // how far a highlight is drawn out across them, 0 .. 1 (no file says; a kit may)
     CpuImage baseColorTex, normalTex, metallicRoughnessTex, aoTex, emissiveTex;
     // What the file says about the material itself, for a reader that keeps materials apart (a model's table):
     std::string name;

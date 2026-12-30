@@ -21,7 +21,8 @@ struct TempSkinGltf {
     std::string gltfPath = "test_skin_model.gltf";
     std::string binPath = "test_skin_model.bin";
 
-    TempSkinGltf() {
+    // `strand`: which way painted strands run, the same at every vertex (null: the file does not say)
+    explicit TempSkinGltf(const Vec3* strand = nullptr) {
         std::vector<uint8_t> bin;
         auto putF = [&](float f) {
             const uint8_t* p = reinterpret_cast<const uint8_t*>(&f);
@@ -60,11 +61,14 @@ struct TempSkinGltf {
         for (float f : invTip) putF(f);
         // uvs @416 (48 B): u across, v down, so the picture's own +u runs along +X
         for (int i = 0; i < 6; i++) { putF(px[i] + 0.5f); putF(1.0f - py[i] / 2.0f); }
+        // strands @464 (72 B)
+        for (int i = 0; strand && i < 6; i++)
+            for (double d : {strand->x, strand->y, strand->z}) putF(static_cast<float>(d));
 
         std::ofstream(binPath, std::ios::binary)
             .write(reinterpret_cast<const char*>(bin.data()), bin.size());
 
-        std::ofstream(gltfPath) << R"({
+        std::string gltf = R"({
   "asset": {"version": "2.0"},
   "scene": 0,
   "scenes": [{"nodes": [0, 2]}],
@@ -106,6 +110,16 @@ struct TempSkinGltf {
     {"bufferView": 6, "componentType": 5126, "count": 6, "type": "VEC2"}
   ]
 })";
+        const auto put = [&](const std::string& was, const std::string& now) { gltf.replace(gltf.find(was), was.size(), now); };
+        if (strand) {
+            put(R"("TEXCOORD_0": 6)", R"("TEXCOORD_0": 6, "_STRAND": 7)");
+            put(R"("byteLength": 464)", R"("byteLength": 536)");
+            put(R"("byteOffset": 416, "byteLength": 48})", R"("byteOffset": 416, "byteLength": 48},
+    {"buffer": 0, "byteOffset": 464, "byteLength": 72})");
+            put(R"("type": "VEC2"})", R"("type": "VEC2"},
+    {"bufferView": 7, "componentType": 5126, "count": 6, "type": "VEC3"})");
+        }
+        std::ofstream(gltfPath) << gltf;
     }
     ~TempSkinGltf() {
         std::remove(gltfPath.c_str());
@@ -217,6 +231,34 @@ TEST_CASE(skin_import_keeps_the_uv_map_the_material_and_its_pictures) {
         mesh, anim::skinningMatrices(model.skeleton, anim::worldJointMatrices(model.skeleton, pose)));
     CHECK_APPROX((posed.vertices[4].tangent - Vec3(0, 1, 0)).length(), 0.0, 1e-6);
     CHECK_APPROX(posed.vertices[4].v, 0.0, 1e-6);
+}
+
+// Which way painted strands run takes the tangent's place and turns with the bone. The exporter writes it for a whole
+// mesh, zero where there are none, so a part of nothing but zeros keeps the tangent its normal map needs.
+TEST_CASE(skin_import_reads_which_way_strands_run) {
+    const Vec3 up(0, 1, 0), none(0, 0, 0);
+    {
+        TempSkinGltf file(&up);
+        const anim::SkinnedModel model = anim::loadSkinnedModel(file.gltfPath);
+        CHECK(model.valid());
+        if (!model.valid()) return;
+        const anim::SkinnedMesh& mesh = model.meshes[0];
+        CHECK(mesh.material.tangentIsStrand);
+        CHECK_APPROX((mesh.bind.vertices[4].tangent - up).length(), 0.0, 1e-6);
+        anim::Pose pose = anim::Pose::bind(model.skeleton);
+        pose.locals[model.skeleton.find("tip")].orientation = Quat::fromAxisAngle(Vec3(0, 0, 1), M_PI / 2.0);
+        const RenderMesh posed = anim::skinMesh(
+            mesh, anim::skinningMatrices(model.skeleton, anim::worldJointMatrices(model.skeleton, pose)));
+        CHECK_APPROX((posed.vertices[4].tangent - Vec3(-1, 0, 0)).length(), 0.0, 1e-6);
+    }
+    for (const Vec3* strand : {&none, static_cast<const Vec3*>(nullptr)}) {
+        TempSkinGltf file(strand);
+        const anim::SkinnedModel model = anim::loadSkinnedModel(file.gltfPath);
+        CHECK(model.valid());
+        if (!model.valid()) return;
+        CHECK(!model.meshes[0].material.tangentIsStrand);
+        CHECK_APPROX((model.meshes[0].bind.vertices[4].tangent - Vec3(1, 0, 0)).length(), 0.0, 1e-6);
+    }
 }
 
 TEST_CASE(skin_import_rejects_missing_or_unskinned_files) {
