@@ -112,31 +112,34 @@ fragment CloudsResolved fragmentCloudsResolve(CloudsOut in [[stage_in]],
     float4 cur = current.read(mine);
     if (u.frame.y <= 0.0 && turn.young <= 0.0) return {cur, 1.0};   // (no history kept: every pixel is marched)
 
-    // the range of the 3 x 3 marched pixels round this one, which the history is held to: no ghost where a cloud's edge or
+    // the range of those of the 3 x 3 marched pixels round this one that see as far, which the history is held to: no ghost where a cloud's edge or
     // a hill's outline has moved. And what they make of a pixel not marched: the near ones, of what stands as far off
     const float2 ndc = cloudNdc(in.uv);
     const float depth = cloudSceneDepth(sceneDepth, in.uv);
     float cloud = cloudDepth.read(mine).r;
-    float4 lo = cur, hi = cur, sum = float4(0.0), fill = float4(0.0);
+    float4 lo = float4(INFINITY), hi = float4(-INFINITY), sum = float4(0.0), fill = float4(0.0);
     float fillW = 0.0, cloudSum = 0.0, cloudW = 0.0;
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) {
             const uint2 m = uint2(clamp(int2(mine) + int2(x, y), int2(0), last));
             const float4 s = current.read(m);
-            lo = min(lo, s);
-            hi = max(hi, s);
             sum += s;
             const float2 at = float2(cloudDue(turn, m)) + 0.5, off = at - in.position.xy;
             const float there = cloudSceneDepth(sceneDepth, at / float2(turn.size));
             // (reverse-Z: the depths' ratio is the distances', and 0 is the open sky)
             const float rel = max(depth, there) > 0.0 ? min(depth, there) / max(depth, there) - 1.0 : 0.0;
             const float alike = exp(-50.0 * rel * rel) + 1e-6, w = exp(-0.5 * dot(off, off)) * alike;   // (off: in the clouds' pixels)
+            if (alike > 0.1) {   // (else a tower's edge could keep the cloud that was seen there before it)
+                lo = min(lo, s);
+                hi = max(hi, s);
+            }
             fill += s * w;
             fillW += w;
             const float c = cloudDepth.read(m).r;
             if (c > 0.0) { cloudSum += c * w; cloudW += w; }
         }
     const float4 soft = fill / fillW;
+    if (any(lo > hi)) lo = hi = soft;   // (nothing marched near is as far off as this)
     if (!marched) {
         cur = soft;
         cloud = cloudW > 0.25 * fillW ? cloudSum / cloudW : -1.0;

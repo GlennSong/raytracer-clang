@@ -34863,6 +34863,8 @@ clouds' half-size picture, a different one each time. The others are last frame'
 - *New sky.* Each pixel counts its rays. One that has just come into view goes by the few it has had, the latest most, and is
   softened by its neighbours until it has had four. Before, its first ray's grain stayed for as long as an old pixel keeps its history; Glenn saw it swinging
   the camera round. This holds at every setting.
+- *Edges.* The history is held to the marched pixels round it that see about as far. With all of them, a tower that came into view kept
+  the cloud that had been seen there before it, in steps along its edge.
 - After a jump of the camera, and in a headset, every ray is marched.
 
 `clouds every <1|2|4>` and the Debug window's Clouds switch it live.
