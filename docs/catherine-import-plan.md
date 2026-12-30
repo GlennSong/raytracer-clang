@@ -57,7 +57,7 @@ not letting the editor re-centre the mouse: allow the app you started it from un
 4. **Her materials** (below), judged while she stands still under the sky.
 5. **Moving her.** A compute pass on the graphics card poses all her points once a frame into an ordinary mesh. Shadows,
    reflections and the main picture then draw that mesh like any other, so none of them need to know about bones. All 208
-   bones, no 24- or 32-bone limit. Needs an ADR, because it adds to the renderer's interface. The crowd's path stays as it is.
+   bones, no 24- or 32-bone limit. The design is ADR-0821, proposed on 2026-12-29. The crowd's path stays as it is.
 6. **The dance**, looping, and then the song.
 
 ## Her materials

@@ -34813,3 +34813,74 @@ inside walls are a little cooler and lighter low down, as the floor and brick no
 
 **Not done.** Vulkan and WebGPU; relief (the normal map) at a hit; holes in leaf pictures, which a ray still meets as solid.
 `RT_GI_HIT_PICTURES=0` is the A/B.
+
+## ADR-0821 — A character moves: her points are posed on the graphics card, once a frame
+
+**Status: proposed, 2026-12-29. Nothing here is built.**
+
+**The problem.** The engine has skeletal animation: it reads a clip and works out where every bone is. What it lacks is a fast way to
+make a detailed, textured body follow those bones. Catherine stands still. Her pose is worked out once, on the processor, when the level loads. To dance she needs a
+new shape every frame: 49,591 points, each following up to four of her 208 bones. (So the
+number of bones hardly changes the cost of moving the points.) The city's people move already, but their way does
+not fit her. It allows 32 bones, and it keeps the bone numbers where a model's texture coordinates go, so its people cannot have textures.
+
+**Words used here.**
+
+- *Pose*: where every bone is at one moment. *Clip*: a recorded movement, such as the dance, as poses over time.
+- *Skinning*: moving each point of the body with the bones it hangs from.
+- *Compute pass*: a job for the graphics card that works numbers out and draws nothing.
+- *Ray structure*: the sorted copy of a mesh that lets a ray find what it hits quickly. *Refit*: stretch the one there is to a new
+  shape. *Rebuild*: sort it again from nothing.
+
+**Decision.** Once a frame, before anything is drawn, a compute pass writes her points for the current pose into an ordinary mesh.
+Shadows, reflections, bounced light and the main picture then draw that mesh as they draw any other, and none of them learn about bones.
+
+1. *The processor finds the pose.* It reads the clip at the exact time of the frame being drawn, not of the last simulation step, so
+   she moves smoothly at any frame rate. This is `sampleClip` and `skinningMatrices`, which exist. It sends one small table, about
+   10 KB, that all 15 of her meshes share.
+2. *The compute pass moves the points.* The formula that turns a point by its bones is written once and shared with the crowd's shader.
+3. *It keeps where each point was last frame.* The smoothing between frames needs to know how everything moved, or she smears. In the
+   dance some point usually moves 7 cm in a thirtieth of a second, and 23 cm at the most.
+4. *Her ray structure is refitted every frame,* so a mirror shows the pose she is in.
+5. *Her bounds follow the pose,* worked out from the bones, so she is never dropped from view with an arm still in it. Her meshes are
+   not cut into pieces (ADR-0807), since the pieces' boxes would be the standing pose's.
+6. *The capsule you bump into follows her hips.* The dance carries her about 2 m from where she starts.
+
+**What is added to the renderer's interface.** Three calls: whether this backend can do it; upload a mesh together with its bones and
+weights; and set the pose of a group of such meshes. The type that holds a point's bones and weights moves down to the renderer, so
+there is still only one. Vulkan and the web answer no to the first, and there she stands still, as today, with a line in the log.
+
+**What is data.** A clip may come from a file of its own, named in `character.lua`, so any character with the same bones can use a dance.
+The level says which clip she plays. While editing she holds the level's chosen moment; she dances in Play.
+
+**Measured** on this M3 with her real mesh and three poses from the dance, in a test program outside the engine. Best and middle
+of 51, over two runs, on a busy machine:
+
+| | best | middle |
+|---|---|---|
+| Moving all her points | 0.05 to 0.06 ms | 0.11 to 0.18 ms |
+| Refitting her ray structure | 0.32 to 0.33 ms | 0.63 to 0.71 ms |
+| Rebuilding it instead | 3.2 to 3.6 ms | 5.7 to 5.9 ms |
+
+So: refit. A million rays took about as long against the refitted structure as against a fresh one, and hit the same things. The test
+used one structure for all of her; the engine keeps one for each of her 15 meshes, which may cost a little more.
+
+**Other ways considered.**
+
+- *Pose her on the processor.* About 3 ms a frame, and all her points sent across every frame. Kept as what the tests compare with.
+- *Widen the crowd's way,* where each pass that draws a person poses them as it goes. Every pass would pose her again, each would need
+  a version that knows about bones, and rays could not see the pose at all. It stays right for hundreds of people at a distance.
+
+**How it is built, each step checked before the next.**
+
+1. The compute pass and the three calls. Test: her points match the processor's within 0.5 mm, at several moments of the dance.
+2. The clip from its own file, and the clock. She dances in the editor.
+3. Last frame's points, the bounds and the capsule. Checked by eye for smearing, and by looking at her from the edge of the view.
+4. The ray structure. Checked with the mirror from ADR-0820, with frame times before and after.
+
+**For Glenn to decide.** This is the first of the song's three parts. It lasts 60 s and ends about 1.7 m from where it starts, so
+repeating it straight away would make her jump. Suggested for now: she holds the last pose for two seconds, then starts again from her
+first place, with a clean cut. Playing all three parts with the song is the step after this one.
+
+**Look at this again if** many characters are close at once (the cost is per character), or cloth and hair need to move by themselves:
+they would be another pass over the same points.
