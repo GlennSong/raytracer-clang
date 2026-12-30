@@ -7,6 +7,7 @@
 //   shaders/vulkan/sea_waves.glsl  the sea's height (seaWaves, seaWaveAmp): the swimmer rides the drawn sea
 //   shaders/vulkan/sea_caps.glsl   the sea's wave trains' phases and its whitecaps: the spray rises where they break
 //   shaders/vulkan/lamp_shadows.glsl  a lamp's falloff, the lamp shadows' pick ranking and their mask's slots (ADR-0667)
+//   shaders/vulkan/local_exposure.glsl  how far bright and dark parts of the picture are turned down and up (ADR-0812)
 // Floats on purpose, as the GPU's. Change those files, not this one; a stand-in added here is for the subset they
 // may use (each file's header says which).
 
@@ -32,6 +33,8 @@ inline float dot(const vec2& a, const vec2& b) { return a.x * b.x + a.y * b.y; }
 inline float sin(float v) { return std::sin(v); }
 inline float cos(float v) { return std::cos(v); }
 inline float exp(float v) { return std::exp(v); }
+inline float exp2(float v) { return std::exp2(v); }
+inline float tanh(float v) { return std::tanh(v); }
 inline float sqrt(float v) { return std::sqrt(v); }
 inline float pow(float a, float b) { return std::pow(a, b); }
 inline float floor(float v) { return std::floor(v); }
@@ -55,6 +58,7 @@ inline uint floatBitsToUint(float f) {
 #include "../../shaders/vulkan/sea_waves.glsl"
 #include "../../shaders/vulkan/sea_caps.glsl"
 #include "../../shaders/vulkan/lamp_shadows.glsl"
+#include "../../shaders/vulkan/local_exposure.glsl"
 #undef SEA_INLINE
 #undef SHARED_INLINE
 

@@ -192,8 +192,10 @@ void WeatherSim::subStep(const WeatherSimInputs& in, double dt) {
     for (std::size_t k = 0; k < c_.size(); ++k) {
         const double sat = q_[k] + kLiftMoisture * lift_[k] - kSaturation;
         const double above = smoothstep(inv - 250.0, inv + 250.0, h_[k]);
-        // (a front's deck, ADR-0637: at least that much cloud, over land and sea, by day and night)
-        const double want = std::max(smoothstep(0.0, 0.12, sat), static_cast<double>(w.deck)) * (1.0 - above);
+        // (a front's deck, ADR-0637: at least that much cloud, over land and sea, by day and night; and never
+        //  more than the weather lets form, ADR-0809: a clear day has none, over a mountain either)
+        const double want = std::min(std::max(smoothstep(0.0, 0.12, sat), static_cast<double>(w.deck)),
+                                     static_cast<double>(w.mostCloud)) * (1.0 - above);
         const double tau = want > c_[k] ? kCondense : kEvaporate;
         c_[k] += static_cast<float>((want - c_[k]) * std::min(1.0, dt / tau));
         // THE RAIN out of it: thick cloud past the weather's cover, in saturated air; the falling rain dries the air

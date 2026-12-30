@@ -599,6 +599,7 @@ struct CompositeUniforms {
     float   gradeSaturation;// saturation around luma (1 = neutral)
     simd_float4 underwater;       // x 1: the eye is under water, y the surface over it, z how far one sees (m), w the wind's clock (s)
     simd_float3 underwaterColor;  // the water's own colour
+    simd_float4 localExposure;    // Renderer::LocalExposure: x the bright parts, y the dark, z the most (stops); w 1: on (ADR-0812)
     // (No cloudMode. The volumetric overlay is composited onto the SCENE target
     // by fragmentCloudComposite, a fullscreen pass — so sky pixels carry it too,
     // and this pass just passes them through. It only needed a flag back when

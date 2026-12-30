@@ -1326,6 +1326,12 @@ public:
     // The physical sky (ADR-0367) drawn, its real-units light and night exposure with it: where it is not,
     // DayNightSystem runs the classic day model instead (a physical night under the old shaders is a white screen).
     // Vulkan and Metal; WebGPU runs the classic day.
+    // LOCAL EXPOSURE (ADR-0812): how much of the way the picture's wide bright parts, and its wide dark ones, are brought
+    // toward mid grey, and the most either is moved (stops). Zeros: one exposure for all of it. Metal so far.
+    struct LocalExposure {
+        float highlights = 0.0f, shadows = 0.0f, most = 1.5f;
+    };
+    LocalExposure localExposure;
     virtual bool supportsPhysicalSky() const { return false; }
     // FLAG_LOD_BAND drawn (the dithered band): without it a surface draws whole, so a caller crossfading two
     // models with it would draw both at once

@@ -36,9 +36,11 @@ vec3 lensFlare(sampler2D bright, vec2 uv, vec2 sunUv, float aspect, float white)
     const float r = length(d), angle = atan(d.y, d.x);
     // the veil: light scattered inside the glass, over everything near the sun
     vec3 flare = vec3(0.10 * exp(-r * 5.0) + 0.015 * exp(-r * 1.5));
-    // the streaks: twelve, from the opening's six straight edges, uneven as a real one's
-    const float ray = pow(abs(cos(angle * 3.0 + 0.3)), 90.0) + 0.5 * pow(abs(cos(angle * 3.0 + 1.75)), 160.0);
-    flare += vec3(1.0, 0.96, 0.90) * (ray * 0.16 * exp(-r * 9.0) * smoothstep(0.0, 0.03, r));
+    // the streaks: twelve, from the opening's six straight edges, uneven as a real one's. Broad and soft, each with a
+    // brighter line down its middle (Glenn, 2026-12-29: "the sunbeams could be wider"; as hairlines they looked drawn on)
+    const float one = abs(cos(angle * 3.0 + 0.3)), two = abs(cos(angle * 3.0 + 1.75));
+    const float ray = 0.7 * pow(one, 14.0) + 0.3 * pow(one, 70.0) + 0.5 * (0.7 * pow(two, 22.0) + 0.3 * pow(two, 110.0));
+    flare += vec3(1.0, 0.96, 0.90) * (ray * 0.13 * exp(-r * 7.0) * smoothstep(0.0, 0.03, r));
     // the discs: reflections between the lenses, through the middle and out the other side, each its coating's colour
     flare += vec3(0.30, 0.60, 1.00) * (0.020 * flareDisc(p, s * 0.45, 0.035));
     flare += vec3(1.00, 0.65, 0.30) * (0.016 * flareDisc(p, s * -0.25, 0.060));

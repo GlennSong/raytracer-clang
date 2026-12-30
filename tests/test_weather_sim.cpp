@@ -90,6 +90,24 @@ TEST_CASE(weather_sim_the_land_clears_by_night) {
     CHECK(meanCover(night, onLand) < 0.5f * meanCover(day, onLand));
 }
 
+// CLEAR IS CLEAR (ADR-0809): neither the sun on the land nor a mountain in the wind makes a cloud
+TEST_CASE(weather_sim_a_clear_day_has_no_cloud) {
+    const WeatherTargets clear = weatherTargets(WeatherKind::Clear);
+    for (float sunUp : {-0.4f, 0.1f, 0.9f}) {
+        WeatherSim s;
+        s.init(madeWorld(), 0.0, 128);
+        WeatherSimInputs in = fairAfternoon();
+        in.sunUp = sunUp;
+        in.weather.humidity = clear.humidity;
+        in.weather.inversion = clear.inversion;
+        in.weather.convection = clear.convection;
+        in.weather.lift = clear.lift;
+        in.weather.mostCloud = clear.mostCloud;
+        s.settle(in);
+        CHECK(meanCover(s, [](double, double) { return true; }) == 0.0f);
+    }
+}
+
 TEST_CASE(weather_sim_an_overcast_closes_over_the_sea) {
     WeatherSim s;
     s.init(madeWorld(), 0.0, 128);
@@ -527,7 +545,10 @@ TEST_CASE(weather_sim_system_steps_with_the_cloud_deck_off) {
         sys.onStart(c);
     }
     // the storm: until the field is settled and handed over (the settle runs on a worker)
-    for (int k = 0; k < 2400 && renderer->rainAtCamera < 1.0f; ++k) {
+    // (by the clock and not by a count of frames: on a busy machine the worker gets no turn for a long while)
+    constexpr std::chrono::minutes kPatience{4};
+    auto until = std::chrono::steady_clock::now() + kPatience;
+    while (std::chrono::steady_clock::now() < until && renderer->rainAtCamera < 1.0f) {
         frame();
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
@@ -535,7 +556,8 @@ TEST_CASE(weather_sim_system_steps_with_the_cloud_deck_off) {
     // ...then clear, for a few hours of weather
     world.get<WeatherNow>(weather)->kind = WeatherKind::Clear;
     world.get<WeatherNow>(weather)->live = weatherTargets(WeatherKind::Clear);
-    for (int k = 0; k < 2400 && renderer->rainAtCamera > 0.05f; ++k) {
+    until = std::chrono::steady_clock::now() + kPatience;
+    while (std::chrono::steady_clock::now() < until && renderer->rainAtCamera > 0.05f) {
         frame();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }

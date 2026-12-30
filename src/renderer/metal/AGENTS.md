@@ -277,6 +277,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `post_ao.metal` | `aoCoordToGBuffer`, `gtaoCompute`, `aoBlur`, `aoTemporal`. After `lamp_shadow` (`gradientNoise`) |
 | `post_upscale.metal` | `upscaleInputs`: the colour, motion and reactive mask MetalFX is given |
 | `post_bloom.metal` | `bloomBright`, `bloomBlur` |
+| `local_exposure.metal` | `localGridFill`, `localGridBlur`, `localExposureGain`. After `local_exposure.glsl`, before `post_composite` |
 | `post_composite.metal` | `applyGrade`, `tonemapACES`/`tonemapAgX`, `vertexComposite`/`fragmentComposite` |
 | `ray_hit.metal` | `RayWorld`: what a ray meets, its colour, glow and light, and how much of the sun gets to it. After `rain`, `lamp_shadow` |
 | `probes_shown.metal` | `overlay probes`: a disc a probe |

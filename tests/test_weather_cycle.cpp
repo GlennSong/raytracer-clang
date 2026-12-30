@@ -221,11 +221,13 @@ TEST_CASE(weather_calendar_climate_and_season) {
 
 // THE HIGH CLOUDS (ADR-0797)
 TEST_CASE(weather_high_clouds_stay_in_the_states_range_and_wander) {
-    float least = 1.0f, most = 0.0f, step = 0.0f;
+    float least = 1.0f, most = 0.0f, step = 0.0f, ripples = 0.0f;
     HighClouds last = highCloudPick(7, 0.0);
     for (int i = 1; i <= 24 * 60; ++i) {   // two months, an hour at a time
         const HighClouds h = highCloudPick(7, i);
         for (float v : {h.cirrus, h.veil, h.ripples}) CHECK(v >= 0.0f && v <= 1.0f);
+        CHECK(h.cirrus < 0.6f || h.ripples == 0.0f);   // (one kind leads: ADR-0809)
+        ripples = std::max(ripples, h.ripples);
         least = std::min(least, h.cirrus);
         most = std::max(most, h.cirrus);
         step = std::max(step, std::fabs(h.cirrus - last.cirrus));
@@ -233,6 +235,7 @@ TEST_CASE(weather_high_clouds_stay_in_the_states_range_and_wander) {
     }
     CHECK(least < 0.1f && most > 0.9f);   // (all of a range is seen)
     CHECK(step < 0.25f);                  // ...slowly
+    CHECK(ripples > 0.8f);                // (...and the ripples have their days)
     CHECK(highCloudPick(7, 31.5).veil == highCloudPick(7, 31.5).veil);
     CHECK(highCloudPick(8, 31.5).veil != highCloudPick(7, 31.5).veil);
     WeatherCycle w;
@@ -271,6 +274,13 @@ TEST_CASE(weather_mist_differs_by_the_day_and_is_seldom_thick) {
     w.mistPick = 1.0f;
     w.snap();
     CHECK(w.mist == weatherTargets(WeatherKind::Fair).mistMost);
+}
+
+// A CLEAR DAY HAS NO CLOUDS (ADR-0809), high or low, whatever the hour picks
+TEST_CASE(weather_clear_has_no_clouds) {
+    const WeatherTargets t = weatherTargets(WeatherKind::Clear);
+    CHECK(t.coverage == 0.0f);
+    for (float v : {t.highMost.cirrus, t.highMost.veil, t.highMost.ripples}) CHECK(v == 0.0f);
 }
 
 TEST_CASE(weather_veil_comes_ahead_of_a_front) {

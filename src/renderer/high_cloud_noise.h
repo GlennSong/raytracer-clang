@@ -1,10 +1,8 @@
-// THE HIGH CLOUDS' PATTERNS (ADR-0797): one tiling picture the march reads as a flat sheet 9 km up (clouds_march.glsl
+// THE HIGH CLOUDS' PATTERNS (ADR-0797, 0809): one tiling picture the march reads as a flat sheet 9 km up (clouds_march.glsl
 // clCirrus). High ice cloud is thin and far away, so it has no depth to march; what tells its kinds apart is pattern:
-//   R  HAIRS (cirrus): ice falling out of small heads and drawn into long tails by the wind. Each texel gathers the
-//      heads upwind of it along a bending flow, the near ones most: a head with its tail fading behind it, every hair
-//      following the same bends. Broad strands and fine ones together, so their spacing varies.
-//   G  RIPPLES (cirrocumulus, the mackerel sky): rows of small grains, the rows bending, in patches
-//   B  VEIL (cirrostratus): broad and soft, faintly drawn out along the flow
+//   R  HAIRS (cirrus): soft torn haze with threads drawn through it along the wind, not strokes on a clear sky
+//   G  RIPPLES (cirrocumulus, the mackerel sky): soft grains crossed by waves, in torn sheets
+//   B  VEIL (cirrostratus): broad and soft, faintly drawn out along the wind
 //   A  unused
 // x runs along the flow (the shader lays it along the sweep). Every noise wraps, so the picture tiles. Deterministic,
 // cached beside the clouds' other noise. Shared by both renderers.
@@ -29,13 +27,30 @@ Plane plane(int n, Fn&& at) {
     });
     return p;
 }
-// Between texels, wrapping; x and y in texels
-inline float read(const Plane& p, int n, float x, float y) {
-    x -= 0.5f; y -= 0.5f;
-    const int x0 = static_cast<int>(std::floor(x)), y0 = static_cast<int>(std::floor(y));
-    const float ax = x - x0, ay = y - y0;
-    const auto at = [&](int i, int j) { return p[static_cast<size_t>(wrapi(j, n)) * n + wrapi(i, n)]; };
-    return (at(x0, y0) * (1 - ax) + at(x0 + 1, y0) * ax) * (1 - ay) + (at(x0, y0 + 1) * (1 - ax) + at(x0 + 1, y0 + 1) * ax) * ay;
+// Flat noise with its own number of cells each way, so it can be drawn out along x and still tile: cloud_noise.h's
+// perlin wraps every axis alike. `fx`, `fy` cells across the picture; about -1..1.
+inline float drawnNoise(float u, float v, int fx, int fy, uint32_t seed) {
+    const float px = u * fx, py = v * fy;
+    const int X = static_cast<int>(std::floor(px)), Y = static_cast<int>(std::floor(py));
+    const float x = px - X, y = py - Y, eu = pfade(x), ev = pfade(y);
+    float c[2][2];
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            const float a = (hash3(wrapi(X + i, fx), wrapi(Y + j, fy), 0, seed) >> 8) * (6.2831853f / 16777216.0f);
+            c[j][i] = std::cos(a) * (x - i) + std::sin(a) * (y - j);
+        }
+    const float near = c[0][0] + eu * (c[0][1] - c[0][0]), far = c[1][0] + eu * (c[1][1] - c[1][0]);
+    constexpr float kUnit = 1.5f;       // (a gradient noise in two dimensions reaches about 0.7)
+    return kUnit * (near + ev * (far - near));
+}
+// ...in octaves, each twice as fine and `gain` as strong as the last
+inline float drawnFbm(float u, float v, int fx, int fy, int octaves, float gain, uint32_t seed) {
+    float sum = 0.0f, amp = 1.0f, norm = 0.0f;
+    for (int o = 0; o < octaves; ++o, fx *= 2, fy *= 2, amp *= gain) {
+        sum += amp * drawnNoise(u, v, fx, fy, seed + 7919u * o);
+        norm += amp;
+    }
+    return sum / norm;
 }
 // Stretched so its darkest and brightest hundredths reach 0 and 1
 inline void stretch(Plane& p) {
@@ -51,62 +66,57 @@ inline void stretch(Plane& p) {
 
 inline std::vector<uint8_t> bakeHighClouds(int n, uint32_t seed) {
     using namespace high_detail;
-    // THE FLOW's heading at each texel, off the x axis (radians): slow bends
-    constexpr float kBend = 2.4f;
-    const Plane heading = plane(n, [&](float u, float v) { return kBend * (perlinFbm(u, v, 0.37f, 2, 3, seed) - 0.5f); });
-    // THE TAILS: `heads` gathered upwind along the flow, fading over `tail` of the picture's width -- and coming in over
-    // a few texels at the head, so a hair starts soft, not cut off
-    const auto drawn = [&](const Plane& heads, float tail) {
-        constexpr float kStride = 1.5f;     // texels
-        constexpr float kTails = 3.0f;      // followed this many fadings back
-        constexpr float kHead = 0.45f;      // the head's own softness, a share of the tail
-        const int steps = static_cast<int>(kTails * tail * n / kStride);
-        return plane(n, [&](float u, float v) {
-            float x = u * n, y = v * n, sum = 0.0f;
-            for (int s = 0; s < steps; ++s) {
-                const float back = static_cast<float>(s) * kStride / (tail * n);
-                sum += read(heads, n, x, y) * std::exp(-back) * (1.0f - std::exp(-back / kHead));
-                const float a = read(heading, n, x, y);
-                x -= std::cos(a) * kStride;
-                y -= std::sin(a) * kStride;
-            }
-            return sum;
-        });
+    // THE WIND: where the air at a place came from. Long bends, small eddies: every pattern is read through it, so
+    // hairs, tears and veil all follow the same air.
+    struct From { float u, v; };
+    const auto wind = [&](float u, float v) {
+        return From{u + 0.05f * drawnFbm(u, v, 3, 3, 3, 0.5f, seed ^ 0xA01U),
+                    v + 0.13f * drawnFbm(u, v, 2, 3, 2, 0.5f, seed ^ 0xA02U) + 0.018f * drawnFbm(u, v, 5, 8, 4, 0.55f, seed ^ 0xA03U)};
     };
-    // heads `freq` across the picture, only the strongest `share` of the noise
-    const auto headsAt = [&](int freq, float from, uint32_t salt) {
-        return plane(n, [&, freq, from, salt](float u, float v) {
-            const float h = clamp01((perlin(u * freq, v * freq, 0.5f, freq, seed ^ salt) - from) / (1.0f - from));
-            // (in bunches: a tuft's hairs start together)
-            const float bunch = clamp01(3.0f * (perlinFbm(u, v, 0.81f, 9, 2, seed ^ salt ^ 0x5bU) - 0.42f));
-            return h * bunch;
-        });
-    };
-    Plane soft = drawn(headsAt(30, 0.1f, 0xA33U), 0.22f), broad = drawn(headsAt(96, 0.1f, 0xA11U), 0.20f),
-          fine = drawn(headsAt(300, 0.0f, 0xA22U), 0.12f);
-    stretch(soft);
-    stretch(broad);
-    stretch(fine);
-    // (the soft body they lie in, so a tuft is a wisp with hairs in it and not a row of strokes)
-    Plane hairs(broad.size());
-    for (size_t i = 0; i < hairs.size(); ++i) hairs[i] = (0.3f + 0.7f * soft[i]) * (0.15f * soft[i] + 0.50f * broad[i] + 0.45f * fine[i]);
+    // CIRRUS is a soft body first: where the ice is, and how deep
+    Plane body = plane(n, [&](float u, float v) {
+        const From f = wind(u, v);
+        return drawnFbm(f.u, f.v, 2, 6, 6, 0.56f, seed ^ 0xA11U);
+    });
+    // ...with threads in it, drawn out along the wind: a few broad, more fine
+    Plane threads = plane(n, [&](float u, float v) {
+        const From f = wind(u, v);
+        return 0.55f * drawnFbm(f.u, f.v, 4, 18, 2, 0.6f, seed ^ 0xA21U) + 0.30f * drawnFbm(f.u, f.v, 7, 56, 2, 0.6f, seed ^ 0xA22U) +
+               0.15f * drawnFbm(f.u, f.v, 16, 200, 1, 0.6f, seed ^ 0xA23U);
+    });
+    // ...and torn a little every way: threads alone look like combed hair
+    Plane tears = plane(n, [&](float u, float v) {
+        const From f = wind(u, v);
+        return drawnFbm(f.u, f.v, 9, 16, 5, 0.6f, seed ^ 0xA31U);
+    });
+    stretch(body);
+    stretch(threads);
+    stretch(tears);
+    constexpr float kClear = 0.18f;     // the share of the body's range that is open sky
+    constexpr float kThick = 2.0f;      // the deepest ice's optical depth, before its threads and tears
+    Plane hairs(body.size());
+    for (size_t i = 0; i < hairs.size(); ++i) {
+        const float deep = clamp01((body[i] - kClear) / (1.0f - kClear));
+        hairs[i] = 1.0f - std::exp(-kThick * deep * deep * (0.30f + 0.80f * threads[i]) * (0.45f + 0.75f * tears[i]));
+    }
     stretch(hairs);
 
-    // THE RIPPLES: waves across the flow, broken into grains
-    constexpr int kWaves = 52;          // across the picture
-    constexpr float kRowBend = 20.0f;   // how far the rows wander, in waves
+    // THE RIPPLES: soft grains, crossed by waves that bend with them, in torn sheets
+    constexpr int kWaves = 64;          // across the picture
+    constexpr float kRowBend = 5.0f;    // how much more the rows wander than the grains
     Plane ripples = plane(n, [&](float u, float v) {
-        const float bend = kRowBend * (perlinFbm(u, v, 0.13f, 3, 3, seed ^ 0xB01U) - 0.5f);
-        const float wave = 0.5f + 0.5f * std::cos(6.2831853f * (kWaves * u + bend));
-        // (the rows come and go: here plain grains, there drawn up in lines)
-        const float rows = clamp01(2.2f * (perlinFbm(u, v, 0.91f, 6, 2, seed ^ 0xB04U) - 0.3f));
-        const float grain = 1.0f - std::min(1.0f, worleyDist(u * 90, v * 90, 0.5f, 90, seed ^ 0xB02U));
-        const float patch = clamp01(2.6f * (perlinFbm(u, v, 0.57f, 4, 3, seed ^ 0xB03U) - 0.33f));
-        return patch * clamp01(1.25f * grain * (1.0f - 0.6f * rows * (1.0f - wave)) - 0.15f);
+        const float du = 0.020f * drawnFbm(u, v, 4, 4, 3, 0.5f, seed ^ 0xB01U), dv = 0.020f * drawnFbm(u, v, 4, 4, 3, 0.5f, seed ^ 0xB02U);
+        const float grain = 0.5f + 0.9f * drawnFbm(u + du, v + dv, 170, 120, 2, 0.45f, seed ^ 0xB03U);
+        const float wave = 0.5f + 0.5f * std::cos(6.2831853f * kWaves * (u + kRowBend * du));
+        const float sheet = clamp01(1.4f * (0.40f + drawnFbm(u + du, v + dv, 3, 5, 5, 0.55f, seed ^ 0xB04U)));
+        return sheet * sheet * clamp01(0.35f + 0.65f * grain) * (0.62f + 0.38f * wave);
     });
     stretch(ripples);
 
-    Plane veil = drawn(plane(n, [&](float u, float v) { return perlinFbm(u, v, 0.29f, 5, 5, seed ^ 0xC01U); }), 0.04f);
+    Plane veil = plane(n, [&](float u, float v) {
+        const From f = wind(u, v);
+        return drawnFbm(f.u, f.v, 3, 6, 5, 0.5f, seed ^ 0xC01U);
+    });
     stretch(veil);
 
     std::vector<uint8_t> out(static_cast<size_t>(n) * n * 4);
@@ -123,7 +133,7 @@ inline std::vector<uint8_t> bakeHighClouds(int n, uint32_t seed) {
 inline std::vector<uint8_t> highClouds() {
     constexpr uint32_t kSeed = 0x510adb15u;
     char desc[64];
-    std::snprintf(desc, sizeof desc, "high-clouds-v2|%d|%08x", kHighSize, kSeed);
+    std::snprintf(desc, sizeof desc, "high-clouds-v3|%d|%08x", kHighSize, kSeed);
     const std::string path = cachePath(desc);
     std::vector<uint8_t> px;
     const size_t bytes = static_cast<size_t>(kHighSize) * kHighSize * 4;

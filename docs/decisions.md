@@ -34720,3 +34720,70 @@ away, and a lattice tower's bracing does not shade the wall behind it.
 **Not done.** Vulkan reads the same flags and gets all of this, but none of it has been run there.
 
 ---
+
+## ADR-0809 — Clear means no clouds, and the high clouds are haze with threads in it
+
+**Context.** Glenn: "I would want clear to be non clouds. Also I'm not sure if I'm a fan of how those clouds are currently made,"
+of the high clouds of ADR-0797. The cirrus was long strokes on an empty sky, like brushwork; the ripples were rows of round dots.
+
+**Decision.**
+
+- *Clear has none*, high or low. A weather already named the least cloud the simulation keeps (`deck`, ADR-0637); it now
+  names the most as well (`most_cloud`), and clear's is 0. Drying the air instead was tried: a steep peak
+  in the wind made a cloud down to a desert's humidity. Tests hold both.
+- *Cirrus starts from a soft body* and is then drawn through with threads along the wind and torn a little every way. Threads
+  alone looked like combed hair. *Ripples* are soft grains crossed by waves, in torn sheets. All in `high_cloud_noise.h`; the
+  cache tag is v3. The march is as it was, so it costs the same.
+- *One kind leads.* `highCloudPick` holds the ripples back as the hairs come in, so a day is not a sample of every kind.
+
+## ADR-0810 — Fair-weather clouds with round, white tops and hanging bases
+
+**Status:** Accepted for a look in the engine (2026-12-29), Metal only so far. Glenn asked whether the puffy clouds hold up from
+above; flown over, their tops were rubble (small hard lumps), grey in full sun, over flat grey undersides with loose crumbs round them.
+
+- *Great billows on small clouds too.* They came in only from 1500 m of height, so a fair-weather cloud was made of the small
+  ones alone. They start at 200 m now and are whole at 2200 m.
+- *Bodies hold together.* The billows may take 0.85 of a body, not 0.95: fewer crumbs broken off at its rim.
+- *Domes above, rags below.* The finest erosion takes up to 45% less from a cloud's top than from its foot.
+- *The foot hangs unevenly,* lifted up to 450 m between the great lumps, and never more than 0.45 of the cloud's height. As a
+  share of the height alone, a storm stood on legs three kilometres long.
+- *Whiter in the sun.* The many-times-scattered sunlight is 0.7 of the straight light (it was 0.4) and falls with a
+  coefficient of 0.23 (0.3), so thin places in an underside are lighter than thick ones. A storm's underside is a little lighter too.
+- *Not all one size* (Glenn: "the puffs all look about the same size though?"). The lumps came in the same two sizes, mixed alike
+  everywhere. A slow noise (`calm`) now passes from broad smooth domes, twice as wide as before, to crowded small puffs with
+  more torn edges. In `clouds.lua` a cumulus is 180 to 2300 m half across (250 to 1300) and drawn more skewed to the small
+  (`size_skew` 3.2, was 2.2): a few big clouds, many tiny ones, and more open sky between.
+
+The rest is in `clouds_march.glsl`, which both renderers read.
+
+**The cost.** In `ci_town` from the street, 13 to 16 ms for the cloud pass against 11 to 15 before, on a Mac busy with other work: no
+difference that can be told from the noise. Reading one size of dome in the light's marches, and fewer small billows there, gained
+nothing that could be measured, so it was left out.
+
+## ADR-0811 — By day a bright cloud does not darken the city
+
+**Context.** Glenn's city was dim at 1 pm. The eye keeps the brightest 3% of the picture from washing out (ADR-0378, made for lit
+windows at night), and by day that 3% is sunlit cloud: the exposure fell by a tenth on the street, a fifth from the roofs and to a
+quarter above the clouds. `ci_town` was also authored at 0.5 where a clear noon is 0.7.
+
+**Decision.** Outside, the eye never closes past what the light falling on the ground asks for (the incident meter, ADR-0367). The
+limit is whole with the sun 40 degrees up and gone at 12 (at 30 and 10 an early morning was too bright): at sunset the bright sky is the picture, and with the limit it washed
+out. `ci_town` is at 0.7, which lifts its nights by the same share. `RT_EYE_DAY_FLOOR=0` is the A/B.
+
+## ADR-0812 — Local exposure
+
+**Context.** One exposure cannot hold white clouds and a street in shade, or a room and the view from its window. Glenn: "can we
+expose the sky and city differently?", then "sounds like we need local tonemapping."
+
+**Decision.** Each pixel is turned up or down by how bright its surroundings are; what it differs from them by is kept.
+
+- *The surroundings* are a bilateral grid: 40 x 24 tiles and 32 brightnesses, filled from the drawn scene and blurred. Walls average
+  with walls and sky with sky, so no glow runs along a roofline. Cutting the sky out by depth instead would leave an edge, and
+  reflections and haze that do not match the sky.
+- *The amounts:* dark parts go 45% of the way to mid grey, bright ones 12%, neither by more than 1.4 stops. At 30% and more the
+  clouds went grey.
+- *By day only,* fading out with the sun: a night's dark is meant.
+- *After the eye, before the film curve.* About 0.35 ms on an M3.
+
+**Not done.** Vulkan: the rule is shared, the passes are not written. The picture is still sent to the screen as an ordinary one, not HDR.
+`RT_LOCAL_EXPOSURE=0` is the A/B; `RT_LOCAL_AMOUNT=bright,dark,most` tunes it.

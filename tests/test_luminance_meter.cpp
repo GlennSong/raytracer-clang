@@ -2,6 +2,7 @@
 // histogram -- the middle's mean, the highlights, both back out of the exposure the frame was drawn with.
 
 #include "test_framework.h"
+#include "../src/engine/glsl_shared.h"   // local_exposure.glsl, the text the GPU runs (ADR-0812)
 #include "../src/renderer/luminance_meter.h"
 
 using namespace engine;
@@ -46,4 +47,22 @@ TEST_CASE(luminance_meter_centre_weight_is_held_to_what_the_shader_counts) {
     CHECK(LuminanceMeter::centreWeight16(0.0f) == 0);
     CHECK(LuminanceMeter::centreWeight16(1.5f) == 24);
     CHECK(LuminanceMeter::centreWeight16(99.0f) == 240);
+}
+
+// LOCAL EXPOSURE (ADR-0812): mid grey stays, bright surroundings come down and dark ones up, never past the most, never
+// so far that something brighter ends up darker than something dimmer.
+TEST_CASE(local_exposure_evens_the_picture_and_keeps_its_order) {
+    const glsl::vec3 amount(0.12f, 0.45f, 1.4f);
+    CHECK(std::abs(glsl::localGain(static_cast<float>(LOCAL_MIDDLE), amount) - 1.0f) < 1e-4f);
+    CHECK(glsl::localGain(1.0f, amount) < 1.0f);     // white clouds
+    CHECK(glsl::localGain(-6.0f, amount) > 1.0f);    // a wall in shade
+    float last = -1e9f;
+    for (float around = -14.0f; around <= 8.0f; around += 0.25f) {
+        const float stops = std::log2(glsl::localGain(around, amount));
+        CHECK(std::abs(stops) <= 1.4f + 1e-4f);
+        CHECK(around + stops > last);
+        last = around + stops;
+    }
+    const glsl::vec3 none(0.0f, 0.0f, 1.4f);
+    CHECK(std::abs(glsl::localGain(-9.0f, none) - 1.0f) < 1e-5f);   // at night: nothing
 }
