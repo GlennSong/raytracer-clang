@@ -4,7 +4,7 @@ The Blender file is a "phone" file: a plain skeleton (no controls) and one mesh 
 It is only read, never saved. Nothing here knows which character it is; the paths say.
 
     BLENDER=/Applications/Blender.app/Contents/MacOS/Blender
-    SRC=~/Blender/Catherine/phone/gabriela-1-v18.blend
+    SRC=...   # for Catherine, what tools/standard_character.py writes: her phone file on the shared bones
 
     # the character, standing as at the action's first frame (a clip called "stand"): about 10 s
     $BLENDER -b $SRC -P tools/export_character.py -- character assets/characters/catherine/catherine.glb "Phone hair"
