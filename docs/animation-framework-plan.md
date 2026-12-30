@@ -1,6 +1,6 @@
 # The animation framework: a plan
 
-**Status: approved by Glenn, 2026-12-30. Steps 0 and 1 are done (step 1: ADR-0822); step 2 is next.** Branch `claude/character-sandbox`.
+**Status: approved by Glenn, 2026-12-30. Steps 0, 1 and 2 are done (step 1: ADR-0822, step 2: ADR-0823); step 3 is next.** Branch `claude/character-sandbox`.
 
 ## Why
 
@@ -116,7 +116,8 @@ Every frame, for each character seen close:
 2. **Layers.** Movements for part of the body, over the base: a wave, an expression, a glance. What a layer does not name carries on.
 3. **Physics on the body,** only when pushed or limp. Joints pull towards the pose so far, from firm to not at all.
 4. **Limits.** No elbow bends backwards. A tight dress shortens the stride.
-5. **Reaches.** Feet onto the real ground, hands onto the real thing, eyes and head towards what she looks at.
+5. **Reaches.** Feet onto the real ground, hands onto the real thing, eyes and head towards what she looks at. Blinks come right after
+   the eyes, because a shut eye is shut wherever it points.
 6. **Helper bones.** The forearm twists follow the hand.
 7. **Loose parts.** Hair, skirt and zips swing from where the body has ended up.
 

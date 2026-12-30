@@ -34929,3 +34929,47 @@ the shared skeleton's rest directions into the engine to compare against: a seco
 each set to sleep. `bones` on the control channel does the same.
 
 **Look at this again if** a set needs to be switched for part of itself (one hand and not the other).
+
+## ADR-0823 — A character's pose is built up in a fixed order: movements, then where she looks, then blinks
+
+**Status: built, 2026-12-30.** Step 2 of `docs/animation-framework-plan.md`.
+
+**The problem.** Catherine could play one recorded movement and nothing else. She could not go from one movement to another without a
+jump, keep her body still while her face carried on, or look at you. Whatever we want next (walking, reaching, hair that swings) has to
+change the pose the recording gives, and several things that change one pose must do it in an agreed order or they undo each other.
+
+**Words used here.** *Movement*: a clip being played, with when it began. *Layer*: a movement laid over the others for some of the
+bone sets (ADR-0822). *Fade*: going from one to the next over a moment, so nothing jumps. *Shut*: the turn of each lid bone when the eye
+is closed.
+
+**Decision.**
+
+1. *One function builds the pose* (`poseAt`, `posed_character.cpp`), in this order: the movements, the layers, where she looks, blinks.
+   The drawing, the bones drawn over her and the bones a test reads all take the pose it made. The later steps of the plan (limits,
+   reaches, loose parts) are added to this function, in the places the plan gives them.
+2. *A fade and a layer are one thing* (`Playing`, `anim/playing.h`): a movement over what is under it, with a weight that rises from 0 to 1,
+   for every set or for some. A fade is one for the whole body. Both movements run on while they are mixed. What is wholly covered is
+   dropped. With one movement and nothing else, the pose is exactly what the clip gives.
+3. *A new movement begins where she stands, facing as she does.* The dance ends 1.7 m from where it began, and she faces the other way in
+   it than in her standing clip. So the next clip is turned and moved along the floor to fit her hips as they are. Without that, a
+   fade from one to the other slid her across the floor while spinning her half round.
+4. *Where she looks* (`anim/gaze.h`). Her head turns most of the way, shared between neck and head, and her eyes do the rest, each eye by
+   itself. They have limits, and past them she lets go and looks as the clip has her. Head and eyes take a moment to arrive. The upper lid
+   goes up and down with the eye. The turn is added to the recorded one, so her head still moves with the dance.
+5. *Blinks come after the look,* because a shut eye is shut wherever it points. When they come is worked out from the time and who she is,
+   with no random numbers, so a run repeated is the same run.
+6. *A clip that blinks is left alone.* Gabriela has 37 blinks of her own in a minute. `blinks = true` on a clip in `character.lua` says
+   so, and then none are added.
+7. *The numbers are data.* `assets/scripts/gaze.lua` has the limits, the shares, the timing and the lids' shut turns, by role. The limits
+   and timing are the phone app's, tuned there on her; the shut turns were measured in her dance. All of it goes by the shared bones, so
+   it fits anyone who has them. A character without eyes turns the head only.
+
+**Who decides.** The level says so (`"look": "camera"`), or the Debug window does, or the `character` command. Choosing what a person
+looks at belongs to the brain later. While editing she holds the level's exact moment, and neither looks nor blinks.
+
+**Not taken.** Fading through a held pose, as the city people do (`kitAnimTo`): right for hundreds of people on the graphics card, but a
+dance that freezes while it fades shows. Both use the same mixing of transforms. The player moves onto these steps in step 6 of the plan.
+
+**Not done.** She looks at the camera through walls.
+
+**Look at this again if** two layers want the same bones, one adding to the other instead of covering it.

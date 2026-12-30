@@ -28,9 +28,11 @@ public:
 private:
     Real since(double time);   // seconds they have played at `time` on the simulation's clock
     std::string bonesCommand(World& world, const ControlCommand& cmd);
+    std::string characterCommand(World& world, const ControlCommand& cmd);
     void drawPanel(FrameContext& ctx);
 
-    ControlCommands::Binding bonesCmd_;   // `bones`
+    ControlCommands::Binding bonesCmd_, characterCmd_;   // `bones`, `character`
+    Real now_ = 0;             // the characters' clock at the last picture
     bool showBones_ = false;
     bool playing_;
     PhysicsSystem* physics_;

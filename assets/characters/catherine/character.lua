@@ -15,10 +15,12 @@ character = {
     zips = { bones = "Zip" },
   },
   -- The dance is a file of its own (character_kit.h, ClipSource). She ends it 1.7 m from where she began, so she keeps
-  -- her last pose for `hold` seconds before she is back at her first.
+  -- her last pose for `hold` seconds before she is back at her first. `blinks`: she was recorded blinking, so the engine
+  -- adds no blinks of its own (gaze.lua) while it plays. `fade`: how many seconds it takes to come in over what she was
+  -- doing (0.3 if not said).
   clips = {
     stand = "stand",
-    gabriela = { file = "gabriela-1.glb", hold = 2 },
+    gabriela = { file = "gabriela-1.glb", hold = 2, blinks = true },
   },
   -- What is changed from the file, by its material's name. `coat` is a clear coat, 0 none to 1 all over, with a roughness
   -- of its own; `roughness` multiplies the picture's. The phone app's amounts (Finish.swift), but for the hair's. Not

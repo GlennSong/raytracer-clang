@@ -31,20 +31,23 @@ void CharacterSystem::moveCapsules(World& world, Real seconds, Real dt) {
         const RigidBody* body = who.capsule.valid() ? world.get<RigidBody>(who.capsule) : nullptr;
         if (body == nullptr || body->motion != BodyMotion::Kinematic || body->bodyId == INVALID_PHYSICS_BODY) return;
         const Vec3 place = capsulePlace(who, seconds);
-        const long round = who.clip->rounds(who.time + seconds);
         // (a clip that jumps back to its start takes the capsule with it: driven there, it would hit all in between)
-        if (round != who.capsuleRound && who.clip->hold > 0) physics_->physicsWorld().teleport(body->bodyId, place, who.at.orientation);
+        if (who.capsuleAt >= 0 && leapt(who, who.capsuleAt, seconds)) physics_->physicsWorld().teleport(body->bodyId, place, who.at.orientation);
         else physics_->physicsWorld().moveKinematic(body->bodyId, place, who.at.orientation, dt);
-        who.capsuleRound = round;
+        who.capsuleAt = seconds;
     });
 }
 
 void CharacterSystem::render(FrameContext& ctx) {
     // Everything else is drawn between its last two steps, so the moment shown is up to a step before the clock's.
     const Real now = since(ctx.clock.simulatedTime() - (1.0 - ctx.interpolation) * ctx.clock.fixedStep());
+    now_ = now;
     ctx.world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
+        who.live = playing_;
+        who.looksAt.reset();
+        if (who.watchesCamera) who.looksAt = ctx.view.camera.position;
         showPose(who, now, ctx.renderer);
-        if (showBones_) drawBones(who, now, ctx.debug);
+        if (showBones_) drawBones(who, ctx.debug);
     });
     drawPanel(ctx);
 }
@@ -54,6 +57,34 @@ void CharacterSystem::onStart(FrameContext& ctx) {
     if (ctx.commands != nullptr)
         bonesCmd_ = ctx.commands->bind("bones", "CharacterSystem",
                                        [this, world](const ControlCommand& cmd) { return bonesCommand(*world, cmd); });
+    if (ctx.commands != nullptr)
+        characterCmd_ = ctx.commands->bind("character", "CharacterSystem",
+                                           [this, world](const ControlCommand& cmd) { return characterCommand(*world, cmd); });
+}
+
+std::string CharacterSystem::characterCommand(World& world, const ControlCommand& cmd) {
+    const std::string what = cmd.args.empty() ? "" : cmd.args[0];
+    if (what == "look" && cmd.args.size() == 2 && (cmd.args[1] == "camera" || cmd.args[1] == "clip")) {
+        world.each<PosedCharacter>([&](Entity, PosedCharacter& who) { who.watchesCamera = cmd.args[1] == "camera"; });
+    } else if (what == "play" && cmd.args.size() >= 2) {
+        bool found = false;
+        const std::vector<std::string> sets(cmd.args.begin() + 2, cmd.args.end());
+        world.each<PosedCharacter>([&](Entity, PosedCharacter& who) { found |= playMovement(who, cmd.args[1], sets, now_, playing_); });
+        if (!found) return "err character: nobody here has the movement '" + cmd.args[1] + "' for those sets";
+    } else if (what == "stop" && cmd.args.size() == 1) {
+        world.each<PosedCharacter>([&](Entity, PosedCharacter& who) { stopLayers(who, now_, playing_); });
+    } else if (!cmd.args.empty()) {
+        return "err usage: character [look camera | look clip | play <movement> [<set> ...] | stop]";
+    }
+    std::string out = "ok";
+    world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
+        out += " " + who.name + ": looks at " + (who.watchesCamera ? "the camera" : "what its clip has");
+        if (who.watchesCamera) out += who.gaze.sees ? " (and sees it)" : " (out of reach)";
+        out += ", plays " + std::to_string(who.plays.size()) + " at once, can play";
+        for (const std::pair<const std::string, Movement>& m : *who.movements) out += " " + m.first;
+        out += ";";
+    });
+    return out;
 }
 
 std::string CharacterSystem::bonesCommand(World& world, const ControlCommand& cmd) {
@@ -90,6 +121,23 @@ void CharacterSystem::drawPanel(FrameContext& ctx) {
         ctx.world.each<PosedCharacter>([&](Entity e, PosedCharacter& who) {
             ImGui::PushID(static_cast<int>(e.index));
             ImGui::SeparatorText(who.name.c_str());
+            if (playing_) ImGui::Checkbox("Looks at the camera", &who.watchesCamera);
+            // Each movement: for the whole body, or for the face alone over what the body does
+            const bool face = who.sets != nullptr && who.sets->find("face") >= 0;
+            for (const std::pair<const std::string, Movement>& m : *who.movements) {
+                ImGui::PushID(m.first.c_str());
+                if (ImGui::Button("Play")) playMovement(who, m.first, {}, now_, playing_);
+                if (face) {
+                    ImGui::SameLine();
+                    if (ImGui::Button("Face only")) playMovement(who, m.first, {"face"}, now_, playing_);
+                }
+                ImGui::SameLine();
+                ImGui::TextUnformatted(m.first.c_str());
+                ImGui::PopID();
+            }
+            if (std::any_of(who.plays.begin(), who.plays.end(), [](const anim::Playing& p) { return !p.everywhere(); }) &&
+                ImGui::Button("Stop the face"))
+                stopLayers(who, now_, playing_);
             for (size_t s = 0; who.sets != nullptr && s < who.sets->names.size(); ++s) {
                 const Vec3 c = setColour(static_cast<int>(s));
                 bool awake = s >= who.asleep.size() || who.asleep[s] == 0;

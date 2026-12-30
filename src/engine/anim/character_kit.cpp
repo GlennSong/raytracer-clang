@@ -99,6 +99,12 @@ std::map<std::string, CharacterKit::ClipSource> clipSources(lua_State* L, int id
                 lua_getfield(L, -1, "hold");
                 if (lua_isnumber(L, -1)) from.hold = std::max(static_cast<Real>(lua_tonumber(L, -1)), Real(0));
                 lua_pop(L, 1);
+                lua_getfield(L, -1, "fade");
+                if (lua_isnumber(L, -1)) from.fade = std::max(static_cast<Real>(lua_tonumber(L, -1)), Real(0));
+                lua_pop(L, 1);
+                lua_getfield(L, -1, "blinks");
+                from.blinks = lua_toboolean(L, -1) != 0;
+                lua_pop(L, 1);
             }
             out[lua_tostring(L, -2)] = std::move(from);
         }

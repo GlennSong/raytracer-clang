@@ -1,5 +1,6 @@
 #include "character_spawn.h"
 
+#include "../hash.h"
 #include "../log.h"
 #include "anim/character_kit.h"
 #include "asset_manager.h"
@@ -46,11 +47,24 @@ bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, cons
         who.skeleton = std::make_shared<const anim::Skeleton>(skeleton);
         who.name = spec.kit;
         who.sets = std::make_shared<const anim::BoneSets>(body->second.sets);
-        who.clip = std::make_shared<const anim::Clip>(*clip);
+        std::map<std::string, Movement> movements;
+        for (const std::pair<const std::string, anim::CharacterKit::ClipSource>& from : kit.clips) {
+            const anim::Clip* c = kit.clip(spec.body, from.first);
+            if (c == nullptr || !c->valid()) continue;
+            movements[from.first] = {std::make_shared<const anim::Clip>(*c), from.second.fade, from.second.blinks};
+        }
+        if (!movements.count(spec.clip)) movements[spec.clip] = {std::make_shared<const anim::Clip>(*clip)};
+        who.movements = std::make_shared<const std::map<std::string, Movement>>(std::move(movements));
+        who.gazeRig = std::make_shared<const anim::GazeRig>(
+            anim::gazeRig(anim::gazeRules(), anim::humanoidRig(), body->second.roles, skeleton));
+        for (const char letter : spec.kit) who.seed = hashPair(who.seed, static_cast<uint8_t>(letter));
+        who.watchesCamera = spec.look == "camera";
+        if (!spec.look.empty() && !who.watchesCamera) LOG_WARN << "[characters] '" << spec.kit << "' cannot look at '" << spec.look << "': only at the \"camera\"";
         who.at = at;
         who.size = size;
-        who.time = spec.time;
         who.hips = body->second.roles.joint(anim::humanoidRig(), "hips");
+        playMovement(who, spec.clip, {}, 0);
+        who.plays.front().time = spec.time;
     }
 
     UploadedImages uploaded;

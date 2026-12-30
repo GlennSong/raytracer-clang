@@ -44,7 +44,8 @@
     {
       "character": {
         "clip": "gabriela",
-        "kit": "catherine"
+        "kit": "catherine",
+        "look": "camera"
       },
       "id": 2,
       "name": "Catherine",

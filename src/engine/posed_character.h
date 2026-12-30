@@ -1,16 +1,20 @@
 #ifndef RAYTRACER_ENGINE_POSED_CHARACTER_H
 #define RAYTRACER_ENGINE_POSED_CHARACTER_H
 
-// A CHARACTER THAT MOVES (ADR-0821): a clip played on a skeleton, on meshes the renderer moves to each pose. The component
-// says what plays; systems/character_system.h plays it.
+// A CHARACTER THAT MOVES (ADR-0821): a skeleton posed from what it plays, on meshes the renderer moves to each pose. The
+// component says what plays; systems/character_system.h plays it. Its pose is built up in one place and in one order
+// (poseAt, ADR-0823). `now` everywhere is the character's own clock: seconds since it began.
 
-#include "anim/clip.h"
+#include "anim/gaze.h"
+#include "anim/playing.h"
 #include "anim/rig_roles.h"
 #include "anim/skeleton.h"
 #include "components.h"
 #include "world.h"
 
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,40 +23,66 @@ namespace engine {
 class DebugDraw;
 class Renderer;
 
+// A clip it can play, by the kit's name for it
+struct Movement {
+    std::shared_ptr<const anim::Clip> clip;
+    Real fade = 0;                    // how long it takes to come in over what plays (s)
+    bool blinks = false;              // it has blinks of its own
+};
+
 struct PosedCharacter {
     std::string name;                 // its kit, for a list of who is there
     std::shared_ptr<const anim::Skeleton> skeleton;
-    std::shared_ptr<const anim::Clip> clip;
+    std::shared_ptr<const std::map<std::string, Movement>> movements;
     std::shared_ptr<const anim::BoneSets> sets;   // which of its bones belong together (ADR-0822); null: not sorted
+    std::shared_ptr<const anim::GazeRig> gazeRig; // what it looks and blinks with; null: it does neither
+    std::vector<anim::Playing> plays; // what it is doing, each over the ones before it
     std::vector<char> asleep;         // per set: 1, its bones stay as they were modelled and nobody works them out
+    bool live = false;                // it looks and blinks (not while editing: there it holds the level's moment)
+    bool watchesCamera = false;
+    std::optional<Vec3> looksAt;      // the point it looks at, in the world; none: as its clip has it
+    uint32_t seed = 0;                // whose blinks they are
+
     std::vector<MeshHandle> meshes;   // each drawn by an entity of its own, at `at`
     Transform at;                     // its feet
     Real size = 1;                    // the file's size to life size
-    Real time = 0;                    // how far into the clip it stands, and starts from (s)
 
     Entity capsule;                   // what others walk into; invalid: nothing
     Real capsuleMiddle = 0;           // ...its middle, above the feet
     int hips = -1;                    // ...the joint it stands under; -1: it stays at `at`
 
-    Real shownTime = -1;              // the moment of the clip its meshes were last given (-1: none), and in which round
-    long shownRound = 0;
-    std::vector<char> shownAsleep;    // ...and which sets slept
-    long capsuleRound = 0;
+    anim::Gaze gaze;                  // where its head and eyes have got to
+    std::vector<Mat4> bones;          // its last pose: where each bone is, in the skeleton's space
+    Real shownAt = -1;                // the moment its meshes were last given (-1: none)...
+    bool jumped = false;              // ...and whether something has changed at a stroke since
+    Real capsuleAt = -1;              // the moment its capsule was last sent to
 };
 
+// Plays the movement of that name from its start, over what plays now: with the whole body, or with some of its sets (a
+// layer). It fades in unless `fades` is false. One that moves the hips begins where they are and facing as they do. False, and nothing changes,
+// when it has no such movement or set.
+bool playMovement(PosedCharacter& who, const std::string& name, const std::vector<std::string>& sets, Real now, bool fades = true);
+// Its layers go out again, and what is under them is seen
+void stopLayers(PosedCharacter& who, Real now, bool fades = true);
 // Puts one of its sets to sleep, or wakes it. False: it has no such set.
 bool setAsleep(PosedCharacter& who, const std::string& set, bool asleep);
+
+// ITS POSE: what it plays, then where it looks, then its blinks (ADR-0823). Moves its gaze on to `now`, leaves the pose in
+// `bones`, and drops what no longer shows of what it plays.
+const std::vector<Mat4>& poseAt(PosedCharacter& who, Real now);
+// That pose as the renderer is given it (posed_mesh.h's rows)
+std::vector<float> poseRows(PosedCharacter& who, Real now);
+// Gives its meshes that pose, if they are not in it already. True: it did.
+bool showPose(PosedCharacter& who, Real now, Renderer& renderer);
+// Its last pose's bones as lines where it stands, each in its set's colour; a sleeping set's are grey
+void drawBones(const PosedCharacter& who, DebugDraw& out);
 // The colour a set is shown in, by its place in BoneSets::names
 Vec3 setColour(int set);
-// Its bones `seconds` after it began, as lines where it stands, each in its set's colour; a sleeping set's are grey
-void drawBones(const PosedCharacter& who, Real seconds, DebugDraw& out);
 
-// Its pose `seconds` after it began, as the renderer is given it (posed_mesh.h's rows)
-std::vector<float> poseRows(const PosedCharacter& who, Real seconds);
-// Where the middle of its capsule is then
-Vec3 capsulePlace(const PosedCharacter& who, Real seconds);
-// Gives its meshes that pose, if they are not in it already. True: it did.
-bool showPose(PosedCharacter& who, Real seconds, Renderer& renderer);
+// Where the middle of its capsule is at `now`
+Vec3 capsulePlace(const PosedCharacter& who, Real now);
+// Did something it plays go back to its beginning at a stroke between the two moments (Clip::hold)
+bool leapt(const PosedCharacter& who, Real from, Real to);
 
 }  // namespace engine
 

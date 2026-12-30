@@ -67,6 +67,11 @@ private:
     std::vector<Mat4> inverseBinds;
 };
 
+// Is this joint one of those marked, in a list of one a joint (none marked: it may be empty)
+inline bool marked(const std::vector<char>& joints, int joint) {
+    return joint >= 0 && joint < static_cast<int>(joints.size()) && joints[static_cast<std::size_t>(joint)] != 0;
+}
+
 // A full set of joint-local transforms — one keyframe of the whole body.
 // Poses are what the pose library stores (P1) and what timeline keys hold
 // (P4): a static pose is just a one-key clip by construction.

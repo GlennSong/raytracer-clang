@@ -29,7 +29,8 @@ TEST_CASE(a_characters_capsule_follows_its_hips_and_jumps_back_with_the_clip) {
     World world;
     PosedCharacter who;
     who.skeleton = std::make_shared<const anim::Skeleton>(bones);
-    who.clip = std::make_shared<const anim::Clip>(clip);
+    who.plays.resize(1);
+    who.plays.front().clip = std::make_shared<const anim::Clip>(clip);
     who.at.position = Vec3(10, 0, 0);
     who.hips = hips;
     who.capsuleMiddle = 0.9;

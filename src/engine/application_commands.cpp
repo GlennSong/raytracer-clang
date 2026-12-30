@@ -137,6 +137,11 @@ void Application::registerCameraVerbs() {
                      "The characters' bones drawn over them, a colour a set (ADR-0822), or one set put to sleep: its bones stay "
                      "as they were modelled. Answers each character's sets, with how many bones are in each.",
                      unanswered("a CharacterSystem"));
+    commandTable.add("character", "character [look camera | look clip | play <movement> [<set> ...] | stop]",
+                     "What the characters do (ADR-0823): look at the camera or where their clip has them look, fade into a "
+                     "movement of theirs, or play it with some of their bone sets only, over the rest; stop ends those layers. "
+                     "Answers what each one looks at and can play.",
+                     unanswered("a CharacterSystem"));
     commandTable.add("cloudmap", "cloudmap <path.png>",
                      "Write the clouds' weather map as a picture (ADR-0386): every cloud from above, tinted by its type "
                      "(stratus grey .. cumulonimbus red), the high air's moisture faint blue, the camera a red dot.",

@@ -42,6 +42,8 @@ struct CharacterKit {
     struct ClipSource {
         std::string animation, file;
         Real hold = 0;
+        Real fade = 0.3;       // how long it takes to come in over what was playing (s)
+        bool blinks = false;   // it was recorded with blinks of its own, so none are added while it plays (gaze.h)
     };
 
     std::string dir, rig, forward;

@@ -20,6 +20,7 @@ struct CharacterSpec {
     std::string body = "adult";   // which of the kit's bodies
     std::string clip;             // the clip it plays; empty: it stands in the pose it was built in
     Real time = 0;                // ...how far into it (s) it is held while editing, and starts from
+    std::string look;             // what it looks at while it plays: "camera", or empty for where its clip has it look
     bool solid = true;
 };
 

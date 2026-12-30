@@ -78,6 +78,12 @@
   "usage": "carry_spawn [name]"
  },
  {
+  "name": "character",
+  "owner": "engine",
+  "summary": "What the characters do (ADR-0823): look at the camera or where their clip has them look, fade into a movement of theirs, or play it with some of their bone sets only, over the rest; stop ends those layers. Answers what each one looks at and can play.",
+  "usage": "character [look camera | look clip | play <movement> [<set> ...] | stop]"
+ },
+ {
   "name": "citymap",
   "owner": "engine",
   "summary": "Write the running level's layered city map as SVG.",
