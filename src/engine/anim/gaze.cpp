@@ -65,16 +65,6 @@ std::vector<GazeRules::Share> shares(lua_State* L, const char* name) {
 GazeRules::Reach reach(lua_State* L) { return {number(L, "side"), number(L, "up"), number(L, "down")}; }
 #endif
 
-std::vector<Quat> turnsOf(const Skeleton& skeleton, const Pose& pose) {
-    std::vector<Quat> out(static_cast<size_t>(skeleton.jointCount()));
-    for (int j = 0; j < skeleton.jointCount(); ++j) {
-        const int parent = skeleton.joint(j).parent;
-        const Quat& local = pose.locals[static_cast<size_t>(j)].orientation;
-        out[static_cast<size_t>(j)] = parent < 0 ? local : out[static_cast<size_t>(parent)] * local;
-    }
-    return out;
-}
-
 // The way a joint faces now: straight ahead, up, and to its side, as they were at rest and have turned with it
 struct Facing {
     Vec3 ahead, up, side;
@@ -213,7 +203,7 @@ GazeRig gazeRig(const GazeRules& rules, const RigTable& table, const RoleMap& ro
     GazeRig out;
     out.ahead = ahead;
     out.up = Vec3(0, 1, 0);
-    out.rest = turnsOf(skeleton, Pose::bind(skeleton));
+    out.rest = jointTurns(skeleton, Pose::bind(skeleton));
     Real whole = 0;
     for (const GazeRules::Share& s : rules.head) {
         const int joint = roles.joint(table, s.role);
@@ -251,7 +241,7 @@ void lookAt(const GazeRules& rules, const GazeRig& rig, const Skeleton& skeleton
     const auto soft = [&](Real tau) { return glides ? 1 - std::exp(-dt / tau) : Real(1); };
 
     const int head = rig.head.back().joint;
-    std::vector<Quat> turns = turnsOf(skeleton, pose);
+    std::vector<Quat> turns = jointTurns(skeleton, pose);
     std::vector<Mat4> bones = worldJointMatrices(skeleton, pose);
     const auto place = [&](int joint) { return bones[static_cast<size_t>(joint)].transformPoint(Vec3(0, 0, 0)); };
     const auto between = [&] {
@@ -291,13 +281,13 @@ void lookAt(const GazeRules& rules, const GazeRig& rig, const Skeleton& skeleton
     }
     for (const GazeRig::Turns& t : rig.head) {
         if (marked(asleep, t.joint)) continue;
-        const Facing facing(rig, head, turnsOf(skeleton, pose));
+        const Facing facing(rig, head, jointTurns(skeleton, pose));
         turnJoint(skeleton, t.joint, facing.turn({gaze.head.side * t.share, gaze.head.up * t.share}), pose);
     }
 
     // The eyes do the rest from where the head has got to
     if (rig.eyes.empty()) return;
-    turns = turnsOf(skeleton, pose);
+    turns = jointTurns(skeleton, pose);
     bones = worldJointMatrices(skeleton, pose);
     const Facing face(rig, head, turns);
     const Real arrives = gaze.attention < 0.02 ? Real(1) : soft(rules.jump);   // (nothing to glide from: they start on it)

@@ -1,6 +1,6 @@
 # The animation framework: a plan
 
-**Status: approved by Glenn, 2026-12-30. Steps 0, 1 and 2 are done (step 1: ADR-0822, step 2: ADR-0823); step 3 is next.** Branch `claude/character-sandbox`.
+**Status: approved by Glenn, 2026-12-30. Steps 0 to 3 are done (step 1: ADR-0822, step 2: ADR-0823, step 3: ADR-0824; Natsumi's turn in step 3 waits for her files); step 4 is next.** Branch `claude/character-sandbox`.
 
 ## Why
 
@@ -140,8 +140,9 @@ Two characters on the shared skeleton have the same rest directions, so **turns 
 - **How far the lips, cheeks, brows and tongue slide** (up to 11 mm) is scaled by the size of the face.
 - **Where hands and feet land** is put right by a reach. Shorter arms on the same turns miss the hip they should rest on.
 
-The city people have other rest directions, so a movement going to or from them is converted once, when it loads. The music-video session
-has written down the exact formula and used it on the whole film.
+The city people have other rest directions, so a movement going to or from them is converted once, when it loads. The music-video session's
+formula covers bones that point another way in the same pose. The city people were also modelled in another pose, arms hanging and not
+straight out, so their arms are lined up first (ADR-0824).
 
 Clips meant for sharing hold only the core. The skirt and hair bones in Catherine's dance mean nothing to anyone else.
 

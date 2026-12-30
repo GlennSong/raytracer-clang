@@ -9,6 +9,7 @@
 #include "world.h"
 
 #include <string>
+#include <vector>
 
 namespace engine {
 
@@ -18,7 +19,9 @@ class Renderer;
 struct CharacterSpec {
     std::string kit;              // its folder under assets/characters, or a full path to one
     std::string body = "adult";   // which of the kit's bodies
-    std::string clip;             // the clip it plays; empty: it stands in the pose it was built in
+    std::string clip;             // the clip it plays, its own or another kit's ("catherine/gabriela", ADR-0824); empty: it
+                                  // stands in the pose it was built in
+    std::vector<std::string> borrows;   // more clips of other kits that it can play
     Real time = 0;                // ...how far into it (s) it is held while editing, and starts from
     std::string look;             // what it looks at while it plays: "camera", or empty for where its clip has it look
     bool solid = true;

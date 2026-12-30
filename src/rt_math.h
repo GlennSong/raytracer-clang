@@ -12,6 +12,11 @@ namespace engine {
 // single switch point (see docs/decisions.md, ADR-0005). Defaults to double.
 using Real = double;
 
+constexpr Real PI = 3.14159265358979323846;
+constexpr Real TAU = 2 * PI;                     // a whole turn
+constexpr Real DEG_TO_RAD = PI / 180.0;          // (#184: one value, not a 15-digit pi written into a file)
+constexpr Real RAD_TO_DEG = 180.0 / PI;
+
 struct Vec3 {
     Real x, y, z;
 
@@ -402,6 +407,16 @@ struct Quat {
         return Quat(n.x * s, n.y * s, n.z * s, std::cos(half));
     }
 
+    // The shortest turn that takes the direction `from` to the direction `to` (neither need be of length 1). Opposite
+    // ones have no shortest: then it is half round about x, or about y when they lie along x.
+    static Quat between(const Vec3& from, const Vec3& to) {
+        const Vec3 a = normalize(from), b = normalize(to);
+        const Real c = engine::dot(a, b);
+        if (c > 0.99999) return identity();
+        if (c < -0.99999) return fromAxisAngle(std::fabs(a.x) < 0.9 ? cross(a, cross(Vec3(1, 0, 0), a)) : Vec3(0, 1, 0), PI);
+        return fromAxisAngle(cross(a, b), std::acos(std::clamp(c, Real(-1), Real(1))));
+    }
+
     // Orientation from the (orthonormal) upper-3x3 of a column-vector-
     // convention matrix — e.g. a gizmo-manipulated transform with the scale
     // divided out. Shepperd's method: pick the largest diagonal pivot for
@@ -608,11 +623,6 @@ inline void transformedAABB(const Mat4& m, const Vec3& boxMin, const Vec3& boxMa
         }
     }
 }
-
-constexpr Real PI = 3.14159265358979323846;
-constexpr Real TAU = 2 * PI;                     // a whole turn
-constexpr Real DEG_TO_RAD = PI / 180.0;          // (#184: one value, not a 15-digit pi written into a file)
-constexpr Real RAD_TO_DEG = 180.0 / PI;
 
 inline Real degreesToRadians(Real degrees) {
     return degrees * PI / 180.0;

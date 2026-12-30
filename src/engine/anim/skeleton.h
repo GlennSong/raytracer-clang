@@ -88,6 +88,9 @@ Pose lerpPose(const Pose& a, const Pose& b, Real t);
 // World matrix per joint for a pose (one forward pass over the hierarchy).
 std::vector<Mat4> worldJointMatrices(const Skeleton& skeleton, const Pose& pose);
 
+// Which way each joint is turned in a pose, in the skeleton's own space
+std::vector<Quat> jointTurns(const Skeleton& skeleton, const Pose& pose);
+
 // world * inverseBind per joint — identity at bind pose. What a skinned
 // vertex is deformed by (P2); rigid per-bone parts use world directly.
 std::vector<Mat4> skinningMatrices(const Skeleton& skeleton,

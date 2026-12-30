@@ -91,6 +91,14 @@ TEST_CASE(rigs_lua_names_every_shared_bone_and_its_set) {
     CHECK(inSet["body"] == 27);
     CHECK(inSet["hands"] == 40);
     CHECK(inSet["face"] == 42);
+    // what `rigs.fits` names is there (ADR-0824), and only the hips hang from nothing
+    CHECK(table.lineUp.size() == 4 && table.sizes.size() == 2);
+    for (const std::pair<const std::string, std::string>& bone : table.lineUp) CHECK(roles.count(bone.first) == 1 && roles.count(bone.second) == 1);
+    for (const std::pair<const std::string, std::vector<std::string>>& size : table.sizes) {
+        CHECK(inSet.count(size.first) == 1 && size.second.size() >= 2);
+        for (const std::string& role : size.second) CHECK(roles.count(role) == 1);
+    }
+    for (size_t r = 0; r < table.roles.size(); ++r) CHECK((table.roles[r].parent < 0) == (r == 0));
 }
 
 TEST_CASE(every_bone_is_in_exactly_one_set) {

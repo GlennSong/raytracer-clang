@@ -15,8 +15,7 @@ namespace engine {
 
 bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, const CharacterSpec& spec, Transform at,
                     std::string& why) {
-    const bool path = !spec.kit.empty() && spec.kit.front() == '/';
-    const anim::CharacterKit kit = path ? anim::loadCharacterKitFrom(spec.kit) : anim::loadCharacterKit(spec.kit);
+    const anim::CharacterKit kit = anim::loadCharacterKit(spec.kit);
     const std::map<std::string, anim::CharacterKit::Body>::const_iterator body = kit.bodies.find(spec.body);
     if (body == kit.bodies.end()) {
         why = "no body '" + spec.body + "' in the character kit '" + spec.kit + "'";
@@ -25,7 +24,13 @@ bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, cons
     const anim::Skeleton& skeleton = body->second.model.skeleton;
     anim::Pose pose = anim::Pose::bind(skeleton);
     const anim::Clip* clip = nullptr;
-    if (!spec.clip.empty()) {
+    anim::BorrowedClip borrowed;
+    std::map<std::string, anim::CharacterKit> lenders;
+    if (anim::isBorrowed(spec.clip)) {
+        if (!anim::borrowClip(kit, spec.body, spec.clip, lenders, borrowed, why)) return false;
+        clip = &borrowed.clip;
+        pose = anim::sampleClip(skeleton, *clip, spec.time);
+    } else if (!spec.clip.empty()) {
         clip = kit.clip(spec.body, spec.clip);
         if (clip == nullptr) {
             why = "no clip '" + spec.clip + "' in the character kit '" + spec.kit + "'";
@@ -53,7 +58,17 @@ bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, cons
             if (c == nullptr || !c->valid()) continue;
             movements[from.first] = {std::make_shared<const anim::Clip>(*c), from.second.fade, from.second.blinks};
         }
-        if (!movements.count(spec.clip)) movements[spec.clip] = {std::make_shared<const anim::Clip>(*clip)};
+        if (!movements.count(spec.clip))
+            movements[spec.clip] = {std::make_shared<const anim::Clip>(*clip), borrowed.source.fade, borrowed.source.blinks};
+        for (const std::string& name : spec.borrows) {
+            anim::BorrowedClip more;
+            std::string reason;
+            if (movements.count(name)) continue;
+            if (anim::borrowClip(kit, spec.body, name, lenders, more, reason))
+                movements[name] = {std::make_shared<const anim::Clip>(std::move(more.clip)), more.source.fade, more.source.blinks};
+            else
+                LOG_WARN << "[characters] '" << spec.kit << "' goes without '" << name << "': " << reason;
+        }
         who.movements = std::make_shared<const std::map<std::string, Movement>>(std::move(movements));
         who.gazeRig = std::make_shared<const anim::GazeRig>(
             anim::gazeRig(anim::gazeRules(), anim::humanoidRig(), body->second.roles, skeleton));

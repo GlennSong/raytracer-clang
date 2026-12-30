@@ -1,6 +1,7 @@
 #include "character_kit.h"
 
 #include "../../log.h"
+#include "fit.h"
 #include "../asset_root.h"
 #include "../mesh_builder.h"
 #ifdef RT_ENABLE_SCRIPTING
@@ -404,7 +405,54 @@ CharacterKit loadCharacterKitFrom(const std::string& dir) {
     return kit;
 }
 
+bool isBorrowed(const std::string& clip) { return clip.find('/') != std::string::npos; }
+
+bool borrowClip(const CharacterKit& kit, const std::string& body, const std::string& name, std::map<std::string, CharacterKit>& lenders,
+                BorrowedClip& out, std::string& why) {
+    const size_t slash = name.rfind('/');
+    const std::map<std::string, CharacterKit::Body>::const_iterator its = kit.bodies.find(body);
+    if (slash == std::string::npos || its == kit.bodies.end()) {
+        why = "'" + name + "' is not another kit's clip, or there is no body '" + body + "'";
+        return false;
+    }
+    const std::string theirName = name.substr(0, slash), clipName = name.substr(slash + 1);
+    if (!lenders.count(theirName)) lenders[theirName] = loadCharacterKit(theirName);
+    const CharacterKit& theirs = lenders.at(theirName);
+    if (!theirs.valid()) {
+        why = "no character kit '" + theirName + "' to borrow '" + clipName + "' from";
+        return false;
+    }
+    std::map<std::string, CharacterKit::Body>::const_iterator from = theirs.bodies.find(body);
+    if (from == theirs.bodies.end()) from = theirs.bodies.begin();
+    const Clip* clip = theirs.clip(from->first, clipName);
+    if (clip == nullptr || !clip->valid()) {
+        why = "no clip '" + clipName + "' in the character kit '" + theirName + "'";
+        return false;
+    }
+    if (theirs.forward != kit.forward) {
+        why = "the kits '" + theirName + "' and '" + kit.dir + "' face different ways in their files";
+        return false;
+    }
+    const Skeleton& skeleton = its->second.model.skeleton;
+    Pose base = Pose::bind(skeleton);
+    if (const Clip* stand = kit.clip(body, "stand")) {
+        // (not the body's own bones: one the movement lacks is best left in line with what it hangs from)
+        const BoneSets& sets = its->second.sets;
+        const int main = sets.find("body");
+        std::vector<char> asleep;
+        for (const int set : sets.of) asleep.push_back(set == main ? 1 : 0);
+        base = sampleClip(skeleton, *stand, 0, true, asleep);
+    }
+    const Fit fit = fitBetween(humanoidRig(), from->second.model.skeleton, from->second.roles, skeleton, its->second.roles);
+    out.clip = fitClip(fit, from->second.model.skeleton, *clip, skeleton, base);
+    out.clip.name = name;
+    const std::map<std::string, CharacterKit::ClipSource>::const_iterator source = theirs.clips.find(clipName);
+    out.source = source == theirs.clips.end() ? CharacterKit::ClipSource{} : source->second;
+    return out.clip.valid();
+}
+
 CharacterKit loadCharacterKit(const std::string& name) {
+    if (!name.empty() && name.front() == '/') return loadCharacterKitFrom(name);
     for (const std::string& dir : {assetPath("assets/characters/" + name), std::string("assets/characters/") + name,
                                    std::string("../assets/characters/") + name}) {
         std::error_code ec;

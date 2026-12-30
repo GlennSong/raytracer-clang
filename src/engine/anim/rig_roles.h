@@ -19,6 +19,7 @@ struct RigTable {
         std::string name;
         std::string set;     // which bone set it is in (BoneSets below); empty for a kind that has none
         bool need = false;   // a skeleton missing it is refused
+        int parent = -1;     // the role it hangs from; -1: none
     };
     std::vector<Role> roles;   // parent-first
     struct Family {
@@ -26,6 +27,9 @@ struct RigTable {
         std::map<std::string, std::string> names;   // role -> joint name (without the prefix); empty map = role names
     };
     std::map<std::string, Family> families;
+    // `rigs.fits`: how a movement on one body goes onto another (fit.h)
+    std::map<std::string, std::string> lineUp;               // a role whose bone is lined up first -> the one it points at
+    std::map<std::string, std::vector<std::string>> sizes;   // a set whose bones slide -> the roles its size is measured along
 
     bool valid() const { return !roles.empty(); }
     int roleIndex(const std::string& role) const;

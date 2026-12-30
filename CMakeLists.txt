@@ -274,6 +274,7 @@ add_library(engine_core STATIC
     src/engine/anim/skin_import.cpp
     src/engine/anim/clip.cpp
     src/engine/anim/playing.cpp          # clips faded into and laid over one another (ADR-0823)
+    src/engine/anim/fit.cpp              # a movement made for one body, on another (ADR-0824)
     src/engine/anim/gaze.cpp             # where a character looks, and how it blinks (gaze.lua)
     src/engine/anim/rig_roles.cpp
     src/engine/anim/character_kit.cpp
@@ -989,6 +990,7 @@ add_executable(run_tests
     tests/test_character_kit.cpp
     tests/test_posed_character.cpp
     tests/test_gaze.cpp
+    tests/test_fit.cpp
     tests/test_kit_body.cpp
     tests/test_input_map.cpp
     tests/test_ui_text.cpp   # the game UI's words; the watch's readouts (ADR-0250/0251)

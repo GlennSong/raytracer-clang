@@ -1547,7 +1547,7 @@ static void loadEntities(const json& entities, const json& root, World& world,
             loadTreeEntity(ent, world, renderer, assets, treeIndex++);
             continue;
         }
-        // One character, playing a clip (held at "time" while editing): { "shape": "character", "character": { "kit", "body"?, "clip"?, "time"?, "look"?, "solid"? } }.
+        // One character, playing a clip (held at "time" while editing): { "shape": "character", "character": { "kit", "body"?, "clip"?, "time"?, "look"?, "borrows"?, "solid"? } }.
         if (ent.value("shape", std::string()) == "character") {
             const json who = ent.value("character", json::object());
             // the document entity stands whether or not the kit is here, so saving the level never drops the character
@@ -1558,6 +1558,7 @@ static void loadEntities(const json& entities, const json& root, World& world,
             spec.clip = who.value("clip", spec.clip);
             spec.time = who.value("time", spec.time);
             spec.look = who.value("look", spec.look);
+            spec.borrows = who.value("borrows", spec.borrows);
             spec.solid = who.value("solid", spec.solid);
             std::string why;
             if (!spawnCharacter(world, renderer, assets, spec, *world.get<Transform>(doc), why))

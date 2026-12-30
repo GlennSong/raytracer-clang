@@ -181,6 +181,25 @@ do
   end
 end
 
+-- A MOVEMENT MADE FOR ONE BODY, ON ANOTHER (ADR-0824, src/engine/anim/fit.h). Turns are copied joint by joint, measured from
+-- the pose each body was modelled in.
+rigs.fits = {
+  humanoid = {
+    -- One body is modelled with its arms straight out, another with them hanging. Each of these is first turned to point
+    -- the way the other body's does, at the joint named; the hand goes with it. Not the legs: both stand on their feet.
+    line_up = {
+      ["upper_arm.L"] = "forearm.L", ["forearm.L"] = "hand.L",
+      ["upper_arm.R"] = "forearm.R", ["forearm.R"] = "hand.R",
+    },
+    -- How far things slide (the hips over the floor, a lip over the teeth) goes by size: for each set, the joints it is
+    -- measured along. The joints of a set not named here never slide.
+    sizes = {
+      body = { "thigh.L", "shin.L", "foot.L" },
+      face = { "eye.L", "eye.R" },
+    },
+  },
+}
+
 -- Put a kind's joints on a model. `places` gives each joint the recipe has: { pos = {x,y,z} [, turn = {x,y,z}]
 -- [, min =, max =] }, in its parent joint's space (a joint whose parent is another joint may be left out of
 -- `places` and sits at its parent). Returns the joints by name, each a node of the model.

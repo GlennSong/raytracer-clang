@@ -26,16 +26,7 @@ const std::array<BlockBody::PartSpec, BlockBody::kParts>& BlockBody::parts() {
     return p;
 }
 
-Quat hangAlong(const Vec3& dir) {
-    // the shortest rotation from -y to dir
-    const Vec3 from(0, -1, 0);
-    const Vec3 to = normalize(dir);
-    const Real c = dot(from, to);
-    if (c > 0.99999) return Quat::identity();
-    if (c < -0.99999) return Quat::fromAxisAngle(Vec3(1, 0, 0), 3.14159265358979);
-    const Vec3 axis = cross(from, to);
-    return Quat::fromAxisAngle(axis, std::acos(std::clamp(c, Real(-1), Real(1))));
-}
+Quat hangAlong(const Vec3& dir) { return Quat::between(Vec3(0, -1, 0), dir); }
 
 namespace {
 

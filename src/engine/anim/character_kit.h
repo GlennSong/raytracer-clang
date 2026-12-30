@@ -75,11 +75,24 @@ struct CharacterKit {
     const Clip* clip(const std::string& body, const std::string& name) const;
 };
 
-// Load assets/characters/<name>/ (character.lua + the bodies' .glb). Invalid, with the reason logged, when the
-// manifest is missing or broken or no body loads; a body whose rig lacks a needed role is left out, logged.
+// Load assets/characters/<name>/ (character.lua + the bodies' .glb), or the folder itself where `name` is a full path.
+// Invalid, with the reason logged, when the manifest is missing or broken or no body loads; a body whose rig lacks a
+// needed role is left out, logged.
 CharacterKit loadCharacterKit(const std::string& name);
 // The same from an explicit folder (tests).
 CharacterKit loadCharacterKitFrom(const std::string& dir);
+
+// ANOTHER KIT'S MOVEMENT, FITTED TO ONE OF THIS KIT'S BODIES (ADR-0824): "catherine/gabriela" is the clip `gabriela` of the
+// kit `catherine`. From that kit's body of the same type, or its first. What it says nothing of (fingers, a skirt) stays
+// as this body has it in its own `stand`.
+struct BorrowedClip {
+    Clip clip;
+    CharacterKit::ClipSource source;   // its fade, and whether it blinks
+};
+bool isBorrowed(const std::string& clip);   // is the name another kit's
+// `lenders`: the kits borrowed from so far, by name, so that several clips of one load it once. False, with the reason.
+bool borrowClip(const CharacterKit& kit, const std::string& body, const std::string& name, std::map<std::string, CharacterKit>& lenders,
+                BorrowedClip& out, std::string& why);
 
 // THE PEOPLE'S KIT (assets/characters/lowpoly), loaded once: the crowd's, the riders' and the player's.
 const CharacterKit& peopleKit();

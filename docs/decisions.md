@@ -34973,3 +34973,46 @@ dance that freezes while it fades shows. Both use the same mixing of transforms.
 **Not done.** She looks at the camera through walls.
 
 **Look at this again if** two layers want the same bones, one adding to the other instead of covering it.
+
+## ADR-0824 — A movement made for one body is fitted to another, once, when it is asked for
+
+**Status: built, 2026-12-30.** Step 3 of `docs/animation-framework-plan.md`.
+
+**The problem.** Every movement belonged to the body it was made on. Catherine had one dance and one way to stand; the city people had
+walks, runs and twenty other things she could not use, and they could not dance. Copying the numbers across does not work. The bones
+have other names and point other ways, her arms were modelled straight out and theirs hanging, and her legs are longer for her size.
+
+**Words used here.** *Rest pose*: the pose a body was modelled in. *Role*: what a bone is ("the left forearm"), whatever its file calls
+it (ADR-0684). *Fitting*: working out, from a movement on one body, the same movement on another. Others call it retargeting.
+
+**Decision.**
+
+1. *Turns are copied by role, measured from rest* (`anim/fit.h`). A bone of the new body is turned as far from its rest as the old body's
+   was from its own, both seen from outside the body and not from the bone above. So it does not matter which way the bones' own axes point.
+2. *The arms are lined up first.* The two rest poses must mean the same thing, and arms straight out do not mean the same as arms hanging. So
+   each upper arm and forearm is first turned to point the way the other body's does at rest, and the hand goes with it. Legs and feet are
+   not: both bodies stand on their feet, and a high heel must stay a high heel. Two bodies with the same version of the shared bones
+   (ADR-0822) need no lining up at all.
+3. *A bone in between that the new body lacks passes its turn on.* The city people have no upper chest, so their chest turns as hers does
+   there. A bone at an end that they lack, such as a finger, is left out.
+4. *What slides is scaled by size.* The hips' travel goes by the length of the legs, and lips, cheeks and brows by the distance between the
+   eyes. Nothing else slides: a bone keeps its own length.
+5. *What the movement does not say comes from the new body.* The city's walk knows nothing of fingers, a face or a skirt. Those stay as
+   Catherine has them when she stands.
+6. *Asked for by name, in the level.* `"catherine/gabriela"` is the clip `gabriela` of the kit `catherine`. A level's character may name one as
+   its clip or list more under `"borrows"`. The city's people never load her file unless a level asks.
+7. *The result is an ordinary clip.* It is worked out once, when the character is made, and then fades, layers and looks like any other.
+8. *Which arms are lined up and what sizes are measured by is data,* in `assets/scripts/rigs.lua` (`rigs.fits`).
+
+**Not taken.** Fitting the pose anew every frame: it costs every frame what this costs once, and gives the same answer. Writing converted
+files with a tool: a second copy of each movement to keep up to date.
+
+**Measured.** The lowest point of the body over the floor, 60 moments of each clip: the city person's dance -3.4 to +3.8 cm (Catherine's own:
+-1.8 to +4.4), Catherine's borrowed walk +0.5 to +3.5 cm, her run +0.9 to +9.1 (the city's own run: 0 to +3.5). Fitting the 60 s dance took
+0.34 s.
+
+**Not done.** Hands and feet land where the turns put them: shorter arms miss the hip they should rest on. Step 4 (reaches) puts that right.
+Her skirt holds still, so her thighs come through it in a stride (steps 4 and 5). A borrowed walk is on the spot until something moves
+her (step 7).
+
+**Look at this again if** a character arrives whose rest pose is neither of these, such as one modelled sitting.

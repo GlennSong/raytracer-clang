@@ -54,6 +54,9 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
                     lua_getfield(L, -1, "need");
                     role.need = lua_toboolean(L, -1);
                     lua_pop(L, 1);
+                    lua_getfield(L, -1, "parent");   // (parents come first)
+                    if (lua_type(L, -1) == LUA_TSTRING) role.parent = out.roleIndex(lua_tostring(L, -1));
+                    lua_pop(L, 1);
                     if (!role.name.empty()) out.roles.push_back(role);
                 }
                 lua_pop(L, 1);
@@ -81,6 +84,37 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
                         lua_pop(L, 1);
                     }
                     out.families[lua_tostring(L, -2)] = std::move(family);
+                }
+                lua_pop(L, 1);
+            }
+        }
+    }
+    lua_settop(L, base + 1);
+    // fits[kind] = { line_up = { role = the role it points at }, sizes = { set = { role, role, ... } } }
+    lua_getfield(L, -1, "fits");
+    if (lua_istable(L, -1)) lua_getfield(L, -1, kind.c_str());
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, "line_up");
+        if (lua_istable(L, -1)) {
+            lua_pushnil(L);
+            while (lua_next(L, -2)) {
+                if (lua_type(L, -2) == LUA_TSTRING && lua_type(L, -1) == LUA_TSTRING) out.lineUp[lua_tostring(L, -2)] = lua_tostring(L, -1);
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "sizes");
+        if (lua_istable(L, -1)) {
+            lua_pushnil(L);
+            while (lua_next(L, -2)) {
+                if (lua_type(L, -2) == LUA_TSTRING && lua_istable(L, -1)) {
+                    std::vector<std::string>& chain = out.sizes[lua_tostring(L, -2)];
+                    const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, -1));
+                    for (lua_Integer i = 1; i <= n; i++) {
+                        lua_rawgeti(L, -1, i);
+                        if (lua_type(L, -1) == LUA_TSTRING) chain.push_back(lua_tostring(L, -1));
+                        lua_pop(L, 1);
+                    }
                 }
                 lua_pop(L, 1);
             }
