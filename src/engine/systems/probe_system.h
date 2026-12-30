@@ -14,7 +14,7 @@ namespace engine {
 
 // THE REFLECTION PROBES' PLACES AND SCHEDULE (ADR-0374). Once a level's roads are in, the sites along every street
 // (probe_sites.h); each frame the nearest 64 of them hold the renderer's slots (a slot keeps its probe while the
-// camera stays near), and a probe that has just joined is captured face by face, nearest first, `facesPerFrame` a
+// camera stays near), and a probe that has just joined is captured face by face, nearest first, `kFacesPerFrame` a
 // frame, on ctx.view.probes for RenderSystem. The renderer relights them as the light changes (ADR-0373), so a probe
 // is captured once per visit, not per frame. Off when the renderer cannot capture, or RT_PROBES=0.
 class ProbeSystem : public System {
@@ -22,7 +22,7 @@ public:
     void render(FrameContext& ctx) override;
 
     static constexpr int kSlots = 64;   // the renderer's (VulkanRenderer kMaxProbes)
-    static constexpr int kFacesPerFrame = 2;
+    static constexpr int kFacesPerFrame = 1;   // (a face draws the city round its probe: up to 5 ms on an M3)
 
 private:
     void placeSites(FrameContext& ctx);
