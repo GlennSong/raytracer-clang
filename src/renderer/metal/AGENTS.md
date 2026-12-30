@@ -145,6 +145,8 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
   at texture 17, so an encoder that draws with one binds it, or `defaultWhiteTexture`.
   The march's shader also takes the sun's light out of the haze a cloud or a building shades (`clSunRays`, ADR-0798), so it
   reads the sun's shadow maps (texture 5): the shadow pass must have run.
+  `RT_CLOUD_DOME=1` reads the clouds past 8 km from a picture of the sky (`updateCloudDome`, ADR-0815), off by default;
+  `=show` paints them red.
 - **The physical sky** (`physicalOn`, ADR-0367): `drawPhysicalSky` once a frame and `drawPhysicalAir` once a view, before
   the main pass. Every lit fragment stage names the air's two volumes (textures 15 and 16), so an encoder that draws
   with one binds them, or `defaultVolume`. `EnvUniforms.skyModel` and `LightUniforms.skyModel` are 2 while it is on.

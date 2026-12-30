@@ -34824,3 +34824,23 @@ The walk through the air stays: it darkens the haze behind a tower, which this c
 
 **Not done.** Only with the sun in the picture or a little outside it. Vulkan gathers at full size and has not been run. None from the moon.
 `RT_SUN_SHAFTS=0` is the A/B; another number stands in for the level's.
+
+## ADR-0815 — The far clouds can come from a picture of the sky (off until asked for)
+
+**Context.** The clouds are the dearest thing on an M3 in an open view. Glenn asked whether the distant ones could be imposters. A card
+for each cloud does not fit: they have no edges to cut them out by, and they drift, grow and join.
+
+**Decision.** A dome: one picture of the whole sky round the camera (2560 x 768, most of its rows near the horizon) that holds the clouds
+past 8 km. A few of its texels are marched each frame. Where the ray sees open sky, the march does the near clouds only and reads the rest.
+
+- *One march, in two shares.* `clMarchPart` takes the whole deck, the near or the far share of the same density. They hand over between 8
+  and 10 km, so the near one in front of the far one is the whole again, and a cloud flown towards becomes a marched one by degrees.
+- *How old it is.* What is on the screen: 32 frames at most. The rest gets one round in four. It is made afresh when the sun or the camera jumps.
+- It keeps each cloud's distance too, for the haze in front of it and the history. It is kept without the exposure.
+
+**What it gives.** In `cloud_lab` with the wind held still it looks the same as the march from four places. It saved about a tenth of the
+clouds' time (43 ms to 39, 61 to 55, on a busy machine): the near clouds are most of the cost. So it is off, and `RT_CLOUD_DOME=1` turns it on.
+`=show` paints what is the dome's red; `=alternate` turns it on and off by turns, to time both in one run.
+
+**Not done.** Metal only. Vulkan shares the split march, which has not been compiled there. Drifting clouds and flying towards them were
+looked at only briefly. Clouds seen in front of far land are still marched whole. Not looked at in the city, or with storms.

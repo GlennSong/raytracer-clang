@@ -37,7 +37,7 @@ struct CloudMarchParams {
     float layer[4];                 // x bottom, y top, z planetRadius, w domainMode
     float params[4];                // x coverage, y densityScale, z noiseScale, w wind
     float march[4];                 // x viewSteps, y lightSteps, z phaseG, w farDistance
-    float detail[4];                // x detailStrength, y unused, z 1: reproject by cloud
+    float detail[4];                // x detailStrength, y 1: the far clouds from the dome (ADR-0815; Metal), z 1: reproject by cloud
                                     // depth, w 1: no cloud types
     float prevViewProjection[16];   // the offset from this camera -> last frame's clip (the history's reprojection)
     float frame[4];                 // x dither offset in [0,1), y history weight (0: reset), z wisps, w unused
@@ -102,6 +102,8 @@ struct CloudView {
     // Off where last frame's clouds cannot be blended in (a headset's two eyes, which would read each other's): then the
     // march's offsets hold still as well, since nothing would average their changes away.
     bool keepHistory = true;
+    bool dome = false;              // the far clouds are read from the dome (ADR-0815)
+    bool domeShown = false;         // ...and painted red, to see which they are
 };
 
 // What one view's clouds remember from frame to frame. Clear `valid` when their pictures are new or the scene was cut.
@@ -193,6 +195,7 @@ inline CloudMarchParams cloudMarchParams(const VolumetricCloudParams& cp, const 
     cu.shape[2] = cp.cirrusSweepZ;
 
     cu.detail[0] = cp.detailStrength;
+    cu.detail[1] = view.dome ? (view.domeShown ? 2.0f : 1.0f) : 0.0f;
     // the history reprojects by each pixel's cloud depth (ADR-0334); RT_CLOUD_DEPTH=0 by the deck's middle height, as
     // before (the A/B: clouds slid flying near or over the deck)
     static const bool kCloudDepth = !envOff("RT_CLOUD_DEPTH");

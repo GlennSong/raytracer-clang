@@ -578,6 +578,15 @@ struct BloomUniforms {
     float threshold, knee;   // in the picture's own (pre-exposed) units
 };
 
+// The cloud dome's turn this frame (clouds.metal cloudDome)
+struct CloudDomeUniforms {
+    simd_uint2 block;   // one texel of each block this size...
+    simd_uint2 texel;   // ...this one
+    float      keep;    // how much of what it held stays (0: made afresh)
+    int32_t    viewOnly;   // 1: only what is on the screen
+    float      _pad[2];
+};
+
 // The shafts of light's gather (sun_shafts.metal)
 struct SunShaftUniforms {
     simd_float2 sunUv;   // where the sun is in the picture (0..1, y down; or a little outside it)

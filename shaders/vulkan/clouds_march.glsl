@@ -427,14 +427,25 @@ const float kFineGone = 16000.0;      // ...to here
 // and then take shorter steps inside of the cloud volume"). Light dies within some 7 m of a storm cloud and 20 m of a fair one,
 // so what a pixel shows is the cloud's face, and a march that lands anywhere in a 100 m step shows a different depth in
 // each pixel: grain, and shelves where the steps line up.
-CloudSample clMarch(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScene) {
+//
+// `part` (THE CLOUD DOME, ADR-0815): 0 the whole deck; 1 only what is near, 2 only what is far, each a share of the same
+// density that hands over between kDomeFrom and kDomeWhole, so that the two, one behind the other, are the whole again.
+const float kDomeFrom = 8000.0, kDomeWhole = 10000.0;   // m
+float clShareOf(int part, float t) {
+    const float far = smoothstep(kDomeFrom, kDomeWhole, t);
+    return part == 0 ? 1.0 : (part == 1 ? 1.0 - far : far);
+}
+// The sample `behind` seen through `s`, both premultiplied
+CloudSample clBefore(CloudSample s, vec4 behind) {
+    return clSample(vec4(s.overlay.rgb + s.overlay.a * behind.rgb, s.overlay.a * behind.a), s.depth);
+}
+CloudSample clMarchPart(vec2 pixel, vec3 camPos, vec3 dir, float tEnd, int part) {
     const vec3 sunDir = normalize(u.sunDirection.xyz);
-    // the high clouds behind everything the deck holds, over the open sky only (ADR-0384)
-    const vec4 high = openSky ? clHighClouds(camPos, dir, sunDir) : vec4(0.0);
     const vec2 span = clLayerInterval(camPos, dir);
-    const float t0 = span.x;
-    const float t1 = min(span.y, openSky ? u.march.w : tScene);
-    if (t1 <= t0) return clSample(vec4(high.rgb, 1.0 - high.a), -1.0);
+    const float t0 = span.x;               // (where the ray enters the deck: its haze goes by this, whatever the part)
+    const float tFrom = part == 2 ? max(t0, kDomeFrom) : t0;
+    const float t1 = min(min(span.y, tEnd), part == 1 ? kDomeWhole : span.y);
+    if (t1 <= tFrom) return clSample(vec4(0.0, 0.0, 0.0, 1.0), -1.0);
 
     const int steps = int(u.march.x);
     // (the lengths above are a sky's, in metres; a planet's shell has its own scale, a cloudscape's deck being ~1500 m)
@@ -451,8 +462,8 @@ CloudSample clMarch(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScen
     float transmittance = 1.0;
     vec3 scattered = vec3(0.0);
     float depthSum = 0.0, depthW = 0.0;
-    float t = t0;
-    float clear = t0;       // the last place along the ray known to hold no cloud
+    float t = tFrom;
+    float clear = tFrom;       // the last place along the ray known to hold no cloud
     bool inside = false;
     vec3 light = vec3(0.0);
     int lit = 0;            // the steps taken in this cloud
@@ -494,7 +505,7 @@ CloudSample clMarch(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScen
         const float shortest = max(kInsideLeast * metre, kInsideShare * t);
         len = lit == 0 ? shortest : clamp(kInsideDepth / max(density, 1e-6), shortest, min(len * kInsideGrow, 0.5 * search));
         const vec3 p = camPos + dir * (t + len * jitter);
-        density = clDensity(p, fine, 0.0);
+        density = clDensity(p, fine, 0.0) * clShareOf(part, t + len * jitter);
         t += len;
         empty = density > 0.0 ? 0 : empty + 1;
         if (density <= 0.0) {
@@ -536,8 +547,40 @@ CloudSample clMarch(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScen
     float ringFade = 1.0 - smoothstep(0.75 * u.march.w, u.march.w, t0);
     scattered *= ringFade;
     transmittance = mix(1.0, transmittance, ringFade);
-    return clSample(vec4(scattered + transmittance * high.rgb, transmittance * (1.0 - high.a)),
-                    depthW > 1e-3 ? depthSum / depthW : -1.0);
+    return clSample(vec4(scattered, transmittance), depthW > 1e-3 ? depthSum / depthW : -1.0);
+}
+
+// The deck, and the high clouds behind everything it holds, over the open sky only (ADR-0384)
+CloudSample clMarch(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScene) {
+    const CloudSample s = clMarchPart(pixel, camPos, dir, openSky ? u.march.w : tScene, 0);
+    if (!openSky) return s;
+    const vec4 high = clHighClouds(camPos, dir, normalize(u.sunDirection.xyz));
+    return clBefore(s, vec4(high.rgb, 1.0 - high.a));
+}
+
+// The same with the far part read from the dome (`far`: the light it adds, the share it lets through; `farDepth` how far off
+// it is), open sky only
+CloudSample clMarchDomed(vec2 pixel, vec3 camPos, vec3 dir, vec4 far, float farDepth) {
+    CloudSample s = clMarchPart(pixel, camPos, dir, u.march.w, 1);
+    const float near = s.depth > 0.0 ? 1.0 - s.overlay.a : 0.0, behind = s.overlay.a * (1.0 - far.a);
+    const float seen = near + behind;   // (the cloud's distance: each part's by how much of the pixel it is)
+    s = clBefore(s, far);
+    if (seen > 1e-3 && behind > 0.0) s.depth = (near * s.depth + behind * farDepth) / seen;
+    const vec4 high = clHighClouds(camPos, dir, normalize(u.sunDirection.xyz));
+    return clBefore(s, vec4(high.rgb, 1.0 - high.a));
+}
+
+// THE DOME'S LAYOUT: all the way round across, and up from straight down (0) to straight up (1), with most of its rows near
+// the horizon, where the far clouds are
+vec2 clDomeUv(vec3 dir) {
+    const float up = asin(clamp(dir.y, -1.0, 1.0)) / 1.5707963;
+    const float v = pow(abs(up), 0.6);
+    return vec2(atan(dir.z, dir.x) / 6.2831853 + 0.5, 0.5 + 0.5 * (up < 0.0 ? -v : v));
+}
+vec3 clDomeDir(vec2 uv) {
+    const float v = 2.0 * uv.y - 1.0, a = (uv.x - 0.5) * 6.2831853;
+    const float up = pow(abs(v), 1.0 / 0.6) * 1.5707963 * (v < 0.0 ? -1.0 : 1.0);
+    return vec3(cos(up) * cos(a), sin(up), cos(up) * sin(a));
 }
 
 // THE SUN'S RAYS (ADR-0798). The haze in front of things (aerial_volume.comp) and in the sky is lit as if nothing stood
@@ -580,9 +623,11 @@ CloudSample clSunRays(CloudSample s, vec3 camPos, vec3 dir, float tEnd, float ji
 }
 
 // What a ray meets: the clouds (clMarch), and the air in front of them.
-CloudSample clSkyAndAir(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScene) {
-    const CloudSample s = clMarch(pixel, camPos, dir, openSky, tScene);
+CloudSample clWithAir(CloudSample s, vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScene) {
     if (u.raySun.w <= 0.0) return s;
     const float jitter = fract(clHash(uvec2(pixel), 91138233u) + u.frame.x);
     return clSunRays(s, camPos, dir, openSky ? u.raySun.w : tScene, jitter);
+}
+CloudSample clSkyAndAir(vec2 pixel, vec3 camPos, vec3 dir, bool openSky, float tScene) {
+    return clWithAir(clMarch(pixel, camPos, dir, openSky, tScene), pixel, camPos, dir, openSky, tScene);
 }
