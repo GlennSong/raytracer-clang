@@ -1624,6 +1624,8 @@ public:
         // the lens flare the sun in the picture makes (ADR-0799, shaders/vulkan/lens_flare.glsl), read from the same
         // bright pass: 0 none, 1 a clean modern lens
         float flare = 1.0f;
+        // the shafts of light the clouds and towers before the sun cut its light into (ADR-0814, sun_shafts.glsl): 0 none
+        float shafts = 1.0f;
     } bloomParams;
 
     // Tone mapping + color grade (the composite "Look" + view transform). The

@@ -4,6 +4,7 @@
 #include "test_framework.h"
 #include "../src/engine/glsl_shared.h"   // local_exposure.glsl, the text the GPU runs (ADR-0812)
 #include "../src/renderer/luminance_meter.h"
+#include "../src/renderer/sun_shafts.h"
 
 using namespace engine;
 
@@ -65,4 +66,29 @@ TEST_CASE(local_exposure_evens_the_picture_and_keeps_its_order) {
     }
     const glsl::vec3 none(0.0f, 0.0f, 1.4f);
     CHECK(std::abs(glsl::localGain(-9.0f, none) - 1.0f) < 1e-5f);   // at night: nothing
+}
+
+// THE SHAFTS OF LIGHT (ADR-0814): more in mist, none at night or under a closed deck, going out as the sun sets.
+TEST_CASE(sun_shafts_follow_the_mist_and_the_sun) {
+    PhysicalSkyFrame sky;
+    sky.enabled = true;
+    const float crisp = sunShaftStrength(sky, 1.0f);
+    CHECK(crisp > 0.0f);
+    sky.mieExtinction = 3.4e-5f;
+    const float misty = sunShaftStrength(sky, 1.0f);
+    CHECK(misty > crisp * 1.5f);
+    CHECK(sunShaftStrength(sky, 0.0f) == 0.0f);
+    sky.mieExtinction = 1.0f;
+    CHECK(sunShaftStrength(sky, 1.0f) < misty * 1.5f);   // (fog does not white the picture out)
+    sky.mieExtinction = 3.4e-5f;
+    sky.lightDir = Vec3(1.0, 0.02, 0.0);
+    CHECK(sunShaftStrength(sky, 1.0f) < misty);
+    sky.lightDir = Vec3(1.0, -0.01, 0.0);
+    CHECK(sunShaftStrength(sky, 1.0f) == 0.0f);
+    sky.lightDir = Vec3(0.0, 1.0, 0.0);
+    sky.lightSharp = 0.0f;
+    CHECK(sunShaftStrength(sky, 1.0f) == 0.0f);
+    sky.lightSharp = 1.0f;
+    sky.lightIsSun = false;
+    CHECK(sunShaftStrength(sky, 1.0f) == 0.0f);
 }

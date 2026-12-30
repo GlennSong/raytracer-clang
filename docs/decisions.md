@@ -34803,3 +34803,24 @@ fair day's fifth, by night too.
 passes into another a cloud could be neither's, which left a hard-edged hole in its shadow. A cell between two types now counts for both.
 
 **When photographing the sky** wait for "settled afresh" and the map baked after it in the log.
+
+## ADR-0814 — Shafts of light, from the picture
+
+**Context.** Glenn wanted to see shafts of light come down through the clouds. The walk through the air (ADR-0798) has them, but faintly:
+it knows the clouds by their map, too coarse for the small gaps that make a beam. Making it stronger only darkened the sky round
+the sun, and more mist only greyed the picture.
+
+**Decision.** `sun_shafts.glsl`, one text for both renderers: each pixel looks along the line from it to the sun and adds up the bright
+sky it crosses. Whatever stands before the sun, cloud or tower, cuts the light into beams, as finely as it is drawn.
+
+- *Held back:* no one spot counts for much (else the sun's disc is all there is), a beam nears a most and never passes it, and a near
+  building has less beam before it than a far one. They are added after the local exposure (ADR-0812), which otherwise turned a dark
+  tower's beam up with the tower, washed it out and left a dark line round it.
+- *The weather's* (`sun_shafts.h`): by the mist, by the share of the sun still a sharp beam (none under a closed deck), none at night.
+- *Small on Metal:* gathered at a quarter of the width and height. At full size it cost 7 ms on an M3.
+- `flare`'s neighbour in a level's `bloom` block: `shafts` (0 none, 1 as made).
+
+The walk through the air stays: it darkens the haze behind a tower, which this cannot.
+
+**Not done.** Only with the sun in the picture or a little outside it. Vulkan gathers at full size and has not been run. None from the moon.
+`RT_SUN_SHAFTS=0` is the A/B; another number stands in for the level's.

@@ -31,6 +31,7 @@
 #include "../cloud_march_params.h"    // what the clouds' passes are given: the march, its history, their shadow
 #include "../glass_look.h"    // glassLook: the panes' mode, the facades' reflectance, the viewer's box
 #include "../light_clusters.h"       // the lamps' froxel grid (ADR-0361)
+#include "../sun_shafts.h"
 #include "../gpu_pass_times.h"       // RT_GPU_TIMES' arithmetic: whose time each moment was
 #include "../luminance_meter.h"      // the brightness histogram's bins and its reading (ADR-0368)
 #include "../physical_sky_params.h"  // what the physical sky's passes are given (ADR-0367)
@@ -1325,6 +1326,12 @@ struct MetalRenderer::Impl {
     id<MTLComputePipelineState> bloomBrightPipeline;
     id<MTLComputePipelineState> bloomBlurPipeline;
 
+    // The shafts of light (ADR-0814, sun_shafts.metal), at a quarter of the finished picture's size: the picture and then
+    // the beams the composite adds, and the beams before they are smoothed. `gatherShafts` false: the sun is behind, or too far outside the picture to throw any
+    id<MTLTexture> shaftTextures[2];
+    id<MTLComputePipelineState> shaftsSmallPipeline, shaftsPipeline, shaftsSmoothPipeline;
+    bool gatherShafts(id<MTLTexture> picture);
+
     // Lens effects (virtual-camera plan Phase 4): final image-space warp
     // (distortion + CA + vignette) and depth-of-field gather, driven by the
     // active camera's LensParams via setCamera.
@@ -1777,6 +1784,8 @@ bool MetalRenderer::initialize(void* windowHandle, int width, int height) {
         @"shaders/vulkan/taa_common.glsl",    // the camera's own motion at a pixel
         @"shaders/metal/post_upscale.metal",  // what MetalFX is given
         @"shaders/metal/post_bloom.metal",    // the bright pass and its blur
+        @"shaders/vulkan/sun_shafts.glsl",    // the beams the clouds cut the sun's light into
+        @"shaders/metal/sun_shafts.metal",   // ...gathered small
         @"shaders/vulkan/lens_flare.glsl",    // what the camera's glass makes of the sun
         @"shaders/vulkan/local_exposure.glsl",  // bright parts of the picture down, dark parts up
         @"shaders/metal/local_exposure.metal",  // ...by a small grid of it
@@ -2739,6 +2748,9 @@ void MetalRenderer::resize(int width, int height) {
     bloomDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     bloomDesc.storageMode = MTLStorageModePrivate;
     for (id<MTLTexture> __strong& t : impl->bloomTextures) t = [impl->device newTextureWithDescriptor:bloomDesc];
+    bloomDesc.width = std::max(displayW / 4, 1);
+    bloomDesc.height = std::max(displayH / 4, 1);
+    for (id<MTLTexture> __strong& t : impl->shaftTextures) t = [impl->device newTextureWithDescriptor:bloomDesc];
 
     // Lens effects (virtual-camera plan Phase 4): composite target for frames
     // where the lens-warp pass owns the drawable, + DOF gather output.
@@ -3424,6 +3436,9 @@ void MetalRenderer::Impl::createPhysicalSky(id<MTLLibrary> library) {
     luminancePipeline = pipeline(@"luminanceHistogram");
     localFillPipeline = pipeline(@"localGridFill");
     localBlurPipeline = pipeline(@"localGridBlur");
+    shaftsSmallPipeline = pipeline(@"sunShaftsSmall");
+    shaftsPipeline = pipeline(@"sunShaftsAcross");
+    shaftsSmoothPipeline = pipeline(@"sunShaftsSmooth");
     for (auto& grid : localGrid) {
         MTLTextureDescriptor* d = [MTLTextureDescriptor new];
         d.textureType = MTLTextureType3D;
@@ -3726,6 +3741,35 @@ void MetalRenderer::Impl::fillLocalGrid(id<MTLTexture> scene) {
     [enc setTexture:localGrid[1] atIndex:1];
     [enc dispatchThreadgroups:threadgroupsCovering(MTLSizeMake(kLocalGrid[0], kLocalGrid[1], kLocalGrid[2]), deep) threadsPerThreadgroup:deep];
     [enc endEncoding];
+}
+
+bool MetalRenderer::Impl::gatherShafts(id<MTLTexture> picture) {
+    if (!shaftsSmallPipeline || !shaftsPipeline || !shaftsSmoothPipeline || !shaftTextures[1]) return false;
+    const simd_float4 sun = simd_mul(cameraUniforms.viewProjection, simd_make_float4(lightUniforms.skySunDir, 0.0f));
+    if (sun.w <= 0.0f) return false;
+    const SunShaftUniforms u = {simd_make_float2(sun.x / sun.w * 0.5f + 0.5f, 0.5f - sun.y / sun.w * 0.5f),
+                                1.0f / lightUniforms.exposure, 0.0f};
+    if (std::max(std::abs(u.sunUv.x - 0.5f), std::abs(u.sunUv.y - 0.5f)) >= 0.5f + kShaftsOutside) return false;
+    const MTLSize group = MTLSizeMake(8, 8, 1);
+    const MTLSize groups = threadgroupsCovering(MTLSizeMake(shaftTextures[0].width, shaftTextures[0].height, 1), group);
+    id<MTLComputeCommandEncoder> enc = computePass("sun shafts");
+    [enc setComputePipelineState:shaftsSmallPipeline];
+    [enc setTexture:picture atIndex:0];
+    [enc setTexture:shaftTextures[0] atIndex:1];
+    [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
+    [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+    [enc setComputePipelineState:shaftsPipeline];
+    [enc setTexture:shaftTextures[0] atIndex:0];
+    [enc setTexture:shaftTextures[1] atIndex:1];
+    [enc setBytes:&u length:sizeof(u) atIndex:0];
+    [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
+    [enc memoryBarrierWithScope:MTLBarrierScopeTextures];
+    [enc setComputePipelineState:shaftsSmoothPipeline];
+    [enc setTexture:shaftTextures[1] atIndex:0];
+    [enc setTexture:shaftTextures[0] atIndex:1];
+    [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
+    [enc endEncoding];
+    return true;
 }
 
 bool MetalRenderer::supportsPhysicalSky() const { return impl->physicalSkyBuilt(); }
@@ -7787,6 +7831,11 @@ void MetalRenderer::endFrame() {
         [enc endEncoding];
     }
 
+    // The shafts of light the clouds and towers before the sun cut its light into (not for eyes in a headset, nor under water)
+    float shafts = xrViewsToRender > 0 || debugView != 0 || impl->underwater.active
+                       ? 0.0f : sunShaftStrength(impl->physicalFrame, bloomParams.shafts);
+    if (shafts > 0.0f && !impl->gatherShafts(postImage)) shafts = 0.0f;
+
     // --- Composite pass: tone map HDR scene to LDR drawable ---
     if (impl->compositePipeline && impl->compositePassDesc) {
         // When the lens warp runs, composite renders into an intermediate of
@@ -7865,6 +7914,8 @@ void MetalRenderer::endFrame() {
         compositeParams.bloomEnabled = bloomEnabled ? 1 : 0;
         compositeParams.bloomIntensity = bloomParams.intensity;
         compositeParams.flare = xrViewsToRender > 0 ? 0.0f : bloomParams.flare;   // (eyes in a headset are not a camera)
+        compositeParams.shafts = shafts;
+        [compEncoder setFragmentTexture:impl->shaftTextures[0] atIndex:7];
         const UnderwaterParams& water = impl->underwater;
         compositeParams.underwater = simd_make_float4(water.active ? 1.0f : 0.0f, water.surfaceY,
                                                       std::max(0.5f, water.visibility), impl->cameraUniforms.windTime);

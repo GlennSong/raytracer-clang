@@ -198,6 +198,7 @@ fragment float4 fragmentComposite(
     texture2d<float> normalTexture [[texture(4)]],
     texture2d<float> bloomTexture [[texture(5)]],
     texture3d<float> localGrid [[texture(6)]],
+    texture2d<float> shaftsTexture [[texture(7)]],
     constant CameraUniforms& camera [[buffer(0)]],
     constant CompositeUniforms& params [[buffer(1)]],
     device const LightUniforms& lightData [[buffer(4)]],
@@ -326,6 +327,13 @@ fragment float4 fragmentComposite(
     // already in (LightUniforms::preExposure, ADR-0366), so this is 1 unless
     // RT_PREEXPOSE=0 leaves it all to here, before tone mapping.
     hdrColor *= lightData.exposure * local;
+
+    // The shafts of light, gathered small before this pass (sun_shafts.metal), in whites
+    if (params.shafts > 0.0 && params.underwater.x < 0.5) {
+        const float4 at = camera.invViewProjection * float4(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, depth, 1.0);
+        const float far = depth > 0.0 ? length(at.xyz / at.w - camera.cameraPosition) : 1e6;
+        hdrColor += sunShaftsShown(sunShaftsAt(shaftsTexture, in.uv), far, params.shafts);
+    }
 
     // Color grade (the "Look": contrast + saturation) in scene-linear, then the
     // tone map / view transform. Both stages run before the display encode, which

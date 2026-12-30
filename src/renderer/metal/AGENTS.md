@@ -136,7 +136,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 - **The scene's alpha is MetalFX's reactive mask:** 1 is "trust the history", less is glass, water or a sprite over it.
   A new blended pipeline must blend alpha as `transparentPipeline` does (source Zero, destination OneMinusSourceAlpha).
 - **Eight Vulkan files are Metal's too:** `surfaces.glsl`, `sea_waves.glsl`, `sea_caps.glsl`, `atmosphere_common.glsl`,
-  `sky_common.glsl`, `clouds_march.glsl`, `occlusion_common.glsl`, `taa_common.glsl` and `lens_flare.glsl` (the composite's, ADR-0799) are in the module list as they are, after `glsl_shared.metal`. Do not copy a
+  `sky_common.glsl`, `clouds_march.glsl`, `occlusion_common.glsl`, `taa_common.glsl` , `sun_shafts.glsl` (ADR-0814) and `lens_flare.glsl` (the composite's, ADR-0799) are in the module list as they are, after `glsl_shared.metal`. Do not copy a
   function out of them; the CPU's swimmer reads the sea's text as well.
 - **The clouds** (`Impl::drawClouds`): `clouds_open.metal` opens a struct, `clouds_march.glsl` fills it and the first line
   of `clouds.metal` closes it, so the three stay together and in that order. Their numbers come from
@@ -277,6 +277,7 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 | `post_ao.metal` | `aoCoordToGBuffer`, `gtaoCompute`, `aoBlur`, `aoTemporal`. After `lamp_shadow` (`gradientNoise`) |
 | `post_upscale.metal` | `upscaleInputs`: the colour, motion and reactive mask MetalFX is given |
 | `post_bloom.metal` | `bloomBright`, `bloomBlur` |
+| `sun_shafts.metal` | `sunShaftsSmall`, `sunShaftsAcross`, `sunShaftsSmooth`, `sunShaftsAt`. After `sun_shafts.glsl`, before `post_composite` |
 | `local_exposure.metal` | `localGridFill`, `localGridBlur`, `localExposureGain`. After `local_exposure.glsl`, before `post_composite` |
 | `post_composite.metal` | `applyGrade`, `tonemapACES`/`tonemapAgX`, `vertexComposite`/`fragmentComposite` |
 | `ray_hit.metal` | `RayWorld`: what a ray meets, its colour, glow and light, and how much of the sun gets to it. After `rain`, `lamp_shadow` |

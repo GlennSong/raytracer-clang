@@ -18,6 +18,7 @@
 #include "../gpu_vertex.h"       // the two vertex layouts, and which one a mesh takes (ADR-0096)
 #include "../../engine/sky/sky_atmosphere.h"   // evalIrradianceSH: the sky's light straight down into the water
 #include "../light_clusters.h"   // buildClusters (clustered lights, RT_CLUSTERED)
+#include "../sun_shafts.h"       // sunShaftStrength (ADR-0814)
 #include "../light_jump.h"       // lightJumped (a skip of the clock: the probes afresh, ADR-0644)
 #include "../temporal_aa.h"      // the jitter, the reprojection, a camera cut (ADR-0661)
 #include "../probe_grid.h"       // buildProbeGrid (ADR-0374)
@@ -305,7 +306,8 @@ struct CompositePush {
     int32_t  debugView;      // 0 normal; 1 AO/2 SSR/4 normals composite-side,
                              // 3/5/6/7/8 raw HDR (mesh.frag writes them)
     int32_t  dofEnabled;     // 1 → read the DOF-blurred scene instead of HDR
-    int32_t  pad0[3];        // GLSL starts the vec4 below on a 16-byte boundary (offset 80)
+    float    shafts;         // the shafts of light's strength (ADR-0814): 0 none
+    int32_t  pad0[2];        // GLSL starts the vec4 below on a 16-byte boundary (offset 80)
     // UNDER THE WATER (#58, SceneLighting::underwater): x active, y surface y, z visibility (m), w time (s)
     float    underwater[4];
     float    underwaterColor[4];   // rgb water colour
@@ -979,6 +981,7 @@ struct VulkanRenderer::Impl {
     float bloomKnee = 0.5f;
     float bloomIntensity = 0.3f;
     float flare = 0.0f;   // (the lens flare's strength, ADR-0799)
+    float shafts = 0.0f;  // (the shafts of light's, ADR-0814)
 
     // The normal target: the scene pass's second colour attachment (gbuffer.glsl); before it, the depth prepass's
     // (prepassEncode).
@@ -10132,6 +10135,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     cpush.bloomEnabled = bloomEnabledFrame ? 1 : 0;
     cpush.bloomIntensity = bloomIntensity;
     cpush.flare = flare;
+    cpush.shafts = shafts;
     // (the temporal resolve mixed it in already, ADR-0661, or the upscaler's inputs pass, ADR-0666)
     cpush.ssrEnabled = ssrEnabledFrame && !taaSsrFrame && !upscaleSsrFrame ? 1 : 0;
     cpush.lensEnabled = lensEnabledFrame ? 1 : 0;
@@ -14406,6 +14410,7 @@ void VulkanRenderer::endFrame() {
     impl->bloomKnee = bloomParams.knee;
     impl->bloomIntensity = bloomParams.intensity;
     impl->flare = bloomParams.flare;
+    impl->shafts = sunShaftStrength(impl->skyFrame, bloomParams.shafts);
     impl->ssaoEnabledFrame = ssaoEnabled;
     static const bool noPrepass = [] { const char* e = std::getenv("RT_NO_PREPASS"); return e && std::string(e) == "1"; }();
     impl->prepassFrame = depthPrepassEnabled && !noPrepass;   // (the depth prepass, ADR-0651; RT_NO_PREPASS=1 the A/B)

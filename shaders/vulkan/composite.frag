@@ -20,6 +20,7 @@ layout(set = 1, binding = 6) uniform sampler2D dofTex;       // DOF-blurred scen
 // is layout-compatible with the whole.
 #include "globals_block.glsl"   // (the one globals block: never a copy)
 #include "lens_flare.glsl"
+#include "sun_shafts.glsl"
 
 layout(push_constant) uniform Push {
     float exposure;
@@ -39,6 +40,7 @@ layout(push_constant) uniform Push {
     float lensAspect;
     int   debugView;        // 0 normal; see the switch in main()
     int   dofEnabled;       // 1 → sample the DOF-blurred scene instead of HDR
+    float shafts;           // the shafts of light's strength (ADR-0814): 0 none
     vec4  underwater;       // x active, y surface y, z visibility (m), w time (s)   (#58)
     vec4  underwaterColor;  // rgb the water's colour, w the light coming down into it (units; 0: the old sky's colours)
 } pc;
@@ -253,6 +255,18 @@ void main() {
     if (pc.bloomEnabled != 0 && pc.flare > 0.0 && pc.underwater.x < 0.5) {   // (it reads the bloom's bright picture)
         const vec4 sun = g.viewProjection * vec4(g.skySunDir.xyz, 0.0);
         if (sun.w > 0.0) hdr += lensFlare(bloomTex, uvG, sun.xy / sun.w * 0.5 + 0.5, pc.lensAspect, 1.0 / pc.exposure) * pc.flare;
+    }
+    if (pc.shafts > 0.0 && pc.underwater.x < 0.5) {   // (the sun may stand a little outside the picture)
+        const vec4 sun = g.viewProjection * vec4(g.skySunDir.xyz, 0.0);
+        if (sun.w > 0.0) {
+            const float depth = texture(depthTex, uvG).r;
+            const vec4 at = g.invViewProjection * vec4(uvG * 2.0 - 1.0, depth, 1.0);
+            const float far = depth > 0.0 ? length(at.xyz / at.w - g.cameraPosition.xyz) : 1e6;
+            const float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+            const float white = 1.0 / pc.exposure;   // (gathered at full size here; Metal has a small pass for it)
+            hdr += sunShaftsShown(sunShaftsGather(hdrTex, uvG, sun.xy / sun.w * 0.5 + 0.5, jitter, pc.lensAspect, white),
+                                  far, pc.shafts) * white;
+        }
     }
     hdr *= pc.exposure;
     hdr = applyGrade(hdr, pc.gradeContrast, pc.gradeSaturation);

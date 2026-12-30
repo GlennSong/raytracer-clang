@@ -578,6 +578,13 @@ struct BloomUniforms {
     float threshold, knee;   // in the picture's own (pre-exposed) units
 };
 
+// The shafts of light's gather (sun_shafts.metal)
+struct SunShaftUniforms {
+    simd_float2 sunUv;   // where the sun is in the picture (0..1, y down; or a little outside it)
+    float       white;   // the light that shows white
+    float       _pad;
+};
+
 struct CompositeUniforms {
     // Does the render target apply the sRGB transfer function in HARDWARE on
     // write? Set from the presentation surface's pixel format, so the display
@@ -592,6 +599,7 @@ struct CompositeUniforms {
     int32_t bloomEnabled;
     float   bloomIntensity;
     float   flare;          // the lens flare's strength (ADR-0799): 0 none
+    float   shafts;         // the shafts of light's (ADR-0814, src/renderer/sun_shafts.h): 0 none
     int32_t tonemapOp;      // 0=ACES, 1=AgX (the "view transform" / film curve)
     float   gradeContrast;  // log-space contrast around middle grey (1 = neutral)
     float   gradeSaturation;// saturation around luma (1 = neutral)

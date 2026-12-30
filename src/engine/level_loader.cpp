@@ -9924,6 +9924,7 @@ bool LevelLoader::load(const std::string& path,
             renderer.bloomParams.intensity =
                 b.value("intensity", renderer.bloomParams.intensity);
             renderer.bloomParams.flare = b.value("flare", renderer.bloomParams.flare);
+            renderer.bloomParams.shafts = b.value("shafts", renderer.bloomParams.shafts);
         }
         // Reset FIRST: only a successful HDR load below may raise this. It is
         // the flag DayNightSystem uses to yield to a baked HDR sun — leaving a
