@@ -40,6 +40,13 @@ struct RayWorld {
     // Does a hit take this of the scene pass's look? (LightUniforms::glass; `overlay hitlook`, ADR-0640)
     bool takes(uint bit) const { return (uint(lightData.glass.w) & bit) != 0u; }
 
+    // A picture's colour over a patch `wide` across, in its own 0..1
+    static float3 pictureAt(texture2d<float> picture, float2 uv, float wide) {
+        constexpr sampler tiled(filter::linear, mip_filter::linear, address::repeat);
+        const float texels = wide * float(max(picture.get_width(), picture.get_height()));
+        return picture.sample(tiled, uv, level(log2(max(texels, 1.0)))).rgb;
+    }
+
 
     // WHAT OF THE SUN REACHES p: nothing past anything solid; through glass, the outermost pane's share of it less what
     // its face mirrors at that angle -- the glass map's rule (shadows.metal), so that a hit and the screen agree
@@ -63,24 +70,27 @@ struct RayWorld {
         return float3(saturate((1.0 - 0.4 * saturate(s.opacity)) * (1.0 - mirrored)));
     }
 
-    HitSurface surfaceAt(SceneHit hit, float3 dir) const {
+    // `spread`: how much wider what the ray stands for grows with each metre it goes, which is how blurred a picture it reads
+    HitSurface surfaceAt(SceneHit hit, float3 dir, float spread) const {
         device const RaySurface& s = surfaces[hit.instance_id];
         const uint t = hit.primitive_id * 3u;
         const uint i[3] = {s.indices[t], s.indices[t + 1u], s.indices[t + 2u]};
         const float2 bc = hit.triangle_barycentric_coord;
         const float w[3] = {1.0 - bc.x - bc.y, bc.x, bc.y};
         float3 at[3], tint = float3(0.0);
-        float2 uv = float2(0.0);
+        float2 uv = float2(0.0), uvs[3];
         for (int k = 0; k < 3; ++k) {
             const Vertex v = vertexAt(s.vertices, s.vertexFloats, i[k]);
             at[k] = hit.object_to_world_transform * float4(float3(v.position), 1.0);
-            uv += float2(v.texcoord) * w[k];
+            uvs[k] = float2(v.texcoord);
+            uv += uvs[k] * w[k];
             tint += float3(v.color) * w[k];
         }
         HitSurface h;
         h.P = at[0] * w[0] + at[1] * w[1] + at[2] * w[2];
         // (front faces wind clockwise seen from their normal's side, so this cross points into the surface)
-        const float3 into = normalize(cross(at[1] - at[0], at[2] - at[0]));
+        const float3 across = cross(at[1] - at[0], at[2] - at[0]);
+        const float3 into = normalize(across);
         h.back = dot(into, dir) < 0.0;
         h.N = h.back ? into : -into;
         h.albedo = s.albedoRough.rgb * tint;
@@ -89,7 +99,22 @@ struct RayWorld {
         h.rough = clamp(s.albedoRough.w, 0.04, 1.0);
         h.indoor = (s.flags & MaterialFlag_Indoor) != 0u;
         const uint id = (s.flags >> 8u) & 0xFFu;
-        if (takes(1u) && SURF_IS_ANALYTIC(id)) h.albedo = hit_surfaces::surfaceAlbedo(id, h.albedo, h.P, h.N, uv);
+        const bool pictures = takes(8u);
+        if (pictures) {
+            // As wide as the ray has grown, and no wider than the triangle: past it, a picture that holds a whole model's
+            // parts side by side would blend one into the next
+            const float2 u = uvs[1] - uvs[0], v = uvs[2] - uvs[0];
+            const float area = max(length(across), 1e-12);
+            const float wide = min(spread * hit.distance, sqrt(area)) * sqrt(abs(u.x * v.y - u.y * v.x) / area);
+            if (!is_null_texture(s.color)) h.albedo *= pictureAt(s.color, uv, wide);
+            if (!is_null_texture(s.finish)) {   // (as shadeSurface takes it)
+                const float3 finish = pictureAt(s.finish, uv, wide);
+                h.rough = clamp(h.rough * mix(1.0, finish.g, h.indoor ? 0.25 : 1.0), 0.04, 1.0);
+                h.metallic = saturate(h.metallic * finish.b);
+            }
+            if (!is_null_texture(s.glow)) h.emission *= pictureAt(s.glow, uv, wide);
+        }
+        if (takes(1u) && SURF_IS_ANALYTIC(id) && !(pictures && !is_null_texture(s.color))) h.albedo = hit_surfaces::surfaceAlbedo(id, h.albedo, h.P, h.N, uv);
         // the wet darkens it, as on the screen (not the film nor the puddles)
         if (takes(2u) && rain.g.wet.x > 0.0 && !h.indoor && id != RT_SURFACE_WATER && id != RT_SURFACE_RIVER) {
             const float wet = rain.g.wet.x * rain.rainOpen(h.P, h.N);

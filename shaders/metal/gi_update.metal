@@ -146,7 +146,7 @@ kernel void giUpdate(
         const SceneHit hit = sceneTracer(false, raytracing::triangle_cull_mode::back).intersect(ray, nearScene, RAY_OPAQUE);
         if (hit.type != raytracing::intersection_type::none) {
             reach = solid = hit.distance;
-            HitSurface h = world.surfaceAt(hit, dir);
+            HitSurface h = world.surfaceAt(hit, dir, sqrt(4.0 * M_PI_F / float(GI_RAYS)));   // (its share of all round)
             if (h.back) {
                 back = hit.distance;
                 reach *= 0.2;

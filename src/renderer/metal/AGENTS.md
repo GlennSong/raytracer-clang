@@ -174,8 +174,9 @@ reads garbage (a 0 `shadowMapSize` → NaN). This is the #1 footgun in the file.
 - **Reflections by rays** (`traceReflections`; ADR-0376): the lit pass takes `rayShare` of the sky's reflection out of a
   smooth pixel near the camera and writes its weight in the G-buffer's alpha; the rays put exactly that back. So whatever
   changes `envSpecular` must change `rayWeight` too. `CameraUniforms::rays` carries the rules, w 1 only when they are
-  traced this frame. A hit is shaded from a `RaySurface` an instance, which names its mesh's buffers by address:
-  `RayScene::bindSurfaces` makes them readable.
+  traced this frame. A hit is shaded from a `RaySurface` an instance, which names its mesh's buffers and its material's
+  pictures (ADR-0820) by address: `RayScene::bindSurfaces` makes them readable. A material that keeps something else in a
+  picture's slot must be left out in `rayPicturesOf`.
 - **Big meshes in pieces** (`mesh_clusters.h`; ADR-0807): `GPUMesh::clusters` are boxed stretches of the index buffer.
   `layOutOpaque` picks those in view once a frame (`opaqueRuns`), so the prepass and the lit pass draw the same; `drawCasters`
   picks them again per cascade. `RT_NO_CLUSTERS=1` draws meshes whole. `RT_SHADOW_STATS=1` logs what each cascade draws.

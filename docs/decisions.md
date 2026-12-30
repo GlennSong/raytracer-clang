@@ -34787,3 +34787,29 @@ expose the sky and city differently?", then "sounds like we need local tonemappi
 
 **Not done.** Vulkan: the rule is shared, the passes are not written. The picture is still sent to the screen as an ordinary one, not HDR.
 `RT_LOCAL_EXPOSURE=0` is the A/B; `RT_LOCAL_AMOUNT=bright,dark,most` tunes it.
+
+## ADR-0820 — What a ray meets is shaded from its pictures
+
+(Numbered past 0813, which another branch holds.)
+
+**Context.** Reflections and bounced light come from rays, and a ray that met something used the material's one colour, roughness and
+metalness, never its pictures (textures). ADR-0640 gave a hit the procedural surfaces and listed the pictures as left. Catherine's
+colours are all in pictures: a mirror beside her showed a statue of bare metal.
+
+**Decision.** On Metal, each thing a ray may meet names its three pictures: colour, roughness with metalness, and glow. The hit reads
+them where it landed, as the lit pass does.
+
+- *How sharp:* blurred to the width the ray stands for by then (a mirror's is narrow, a light probe's is wide), and never past the
+  triangle it met. Beyond that, a picture that holds a whole model's parts side by side would mix one part with the next.
+- *Not read* where the slots hold something else (the room behind a window, a far tree's views, the ground's layers, the water's
+  maps), or where the picture is laid on in the world's coordinates (`triplanarScale`). Those keep the one colour.
+- *Which pictures exist* is `rayPicturesOf` in `metal_renderer.mm`, which starts from the lit pass's own list.
+
+**Cost.** None that could be measured, on an M3 busy with other work. `prefab_street`: light probes 3.75 ms with, 3.72 and 3.89 without;
+reflections 0.49 with, 0.48 and 0.54 without.
+
+**What changed to look at.** `ci_town` from 12 m up, day and night: nothing past the noise (it has no bounced light). `brick_loft_lab`: its
+inside walls are a little cooler and lighter low down, as the floor and brick now bounce their own colour.
+
+**Not done.** Vulkan and WebGPU; relief (the normal map) at a hit; holes in leaf pictures, which a ray still meets as solid.
+`RT_GI_HIT_PICTURES=0` is the A/B.

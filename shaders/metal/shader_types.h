@@ -291,8 +291,10 @@ struct RaySurface {
 #ifdef __METAL_VERSION__
     device const float* vertices;   // its mesh's (common.metal's vertexAt)
     device const uint* indices;
+    texture2d<float> color, finish, glow;   // its material's pictures (finish: g roughness, b metalness), null where it has none
 #else
     uint64_t vertices, indices;
+    uint64_t color, finish, glow;           // (MTLResourceID)
 #endif
     uint32_t flags;              // MaterialFlag bits; 8..15 the surface id
     float opacity;

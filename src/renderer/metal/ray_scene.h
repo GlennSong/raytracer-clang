@@ -17,6 +17,7 @@
 #include <cstring>
 #include <functional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace engine {
@@ -31,6 +32,7 @@ public:
         bool frontOnly = false;   // FLAG_FRONT_ONLY: not there from behind, for a ray as for the eye
         float rows[12] = {};      // its transform, 3 x 4, row by row
         RaySurface surface = {};  // what a hit on it is shaded from (its mesh's two addresses are filled in here)
+        id<MTLTexture> pictures[3] = {};   // the ones `surface` names, kept while it may be hit
     };
     struct Mesh {
         id<MTLBuffer> vertices, indices;
@@ -72,7 +74,7 @@ public:
         std::vector<Build> builds;
         size_t scratch = 0;
         uint64_t triangles = 0;
-        const auto place = [&](const Instance& in, std::vector<Row>& rows, std::vector<RaySurface>& surfaces) {   // false: it waits, or does not fit
+        const auto place = [&](const Instance& in, std::vector<Row>& rows, std::vector<RaySurface>& surfaces, Pictures& pictures) {   // false: it waits, or does not fit
             const int slot = slotFor(in.mesh, frame, meshOf, builds, scratch, triangles);
             if (slot < 0) return false;
             Row row = {};
@@ -92,18 +94,21 @@ public:
             surfaces.back().vertices = slots_[slot].vertices.gpuAddress;
             surfaces.back().indices = slots_[slot].indices.gpuAddress;
             surfaces.back().vertexFloats = slots_[slot].vertexFloats;
+            for (id<MTLTexture> p : in.pictures) pictures.add(p);
             return true;
         };
         moverRows_.clear();
         moverSurfaces_.clear();
+        moverPictures_.clear();
         stats.leftOut = 0;
-        for (const Instance& in : movers_) stats.leftOut += !place(in, moverRows_, moverSurfaces_);
+        for (const Instance& in : movers_) stats.leftOut += !place(in, moverRows_, moverSurfaces_, moverPictures_);
         const bool stillAgain = !stillPlaced_;
         if (stillAgain) {
             stillRows_.clear();
             stillSurfaces_.clear();
+            stillPictures_.clear();
             stillLeftOut_ = 0;
-            for (const Instance& in : still_) stillLeftOut_ += !place(in, stillRows_, stillSurfaces_);
+            for (const Instance& in : still_) stillLeftOut_ += !place(in, stillRows_, stillSurfaces_, stillPictures_);
             stillPlaced_ = stillLeftOut_ == 0 || builds.empty();   // (some wait their turn: again next frame)
         } else {
             for (const Row& row : stillRows_) slots_[row.accelerationStructureIndex].lastUsed = frame;
@@ -133,7 +138,7 @@ public:
         for (const Slot& s : slots_)
             if (s.structure) [enc useResource:s.structure usage:MTLResourceUsageRead];
     }
-    // ...and that shades what it hits: the instances' surfaces, at `index`, and the meshes they name
+    // ...and that shades what it hits: the instances' surfaces, at `index`, and the meshes and pictures they name
     void bindSurfaces(id<MTLComputeCommandEncoder> enc, NSUInteger index) const {
         [enc setBuffer:surfaces_[surfacesNow_] offset:0 atIndex:index];
         std::vector<id<MTLResource>> read;
@@ -143,6 +148,8 @@ public:
             read.push_back(s.vertices);
             read.push_back(s.indices);
         }
+        read.insert(read.end(), stillPictures_.each.begin(), stillPictures_.each.end());
+        read.insert(read.end(), moverPictures_.each.begin(), moverPictures_.each.end());
         if (!read.empty()) [enc useResources:read.data() count:read.size() usage:MTLResourceUsageRead];
     }
 
@@ -163,6 +170,17 @@ private:
         uint64_t lastUsed = 0;
         id<MTLBuffer> vertices, indices;
         uint32_t vertexFloats = 0;
+    };
+    struct Pictures {   // each once
+        std::vector<id<MTLTexture>> each;
+        std::unordered_set<const void*> known;
+        void add(id<MTLTexture> p) {
+            if (p && known.insert((__bridge const void*)p).second) each.push_back(p);
+        }
+        void clear() {
+            each.clear();
+            known.clear();
+        }
     };
     struct Build {
         int slot;
@@ -262,6 +280,7 @@ private:
     std::vector<Instance> still_, movers_;
     std::vector<Row> stillRows_, moverRows_;
     std::vector<RaySurface> stillSurfaces_, moverSurfaces_;   // in step with them
+    Pictures stillPictures_, moverPictures_;                  // what those name
     bool stillPlaced_ = false, moversChanged_ = false, slotsChanged_ = false;
     uint32_t stillLeftOut_ = 0;
     std::vector<Slot> slots_;                      // a row names its structure by its place here

@@ -834,6 +834,16 @@ static uint32_t textureFlagsOf(const RenderMaterial& mat) {
     return tf;
 }
 
+// ...and which of them a ray's hit reads, at the mesh's own coordinates: none where the slots hold something else (a room
+// behind a window, a far tree's views, the ground's layers, the water's maps) or the picture is laid on in the world's.
+static uint32_t rayPicturesOf(const RenderMaterial& mat) {
+    const uint32_t surface = (mat.flags >> 8) & 0xFFu;
+    if ((mat.flags & (RenderMaterial::FLAG_INTERIOR_MAP | RenderMaterial::FLAG_IMPOSTOR_VIEWS)) || mat.triplanarScale > 0 ||
+        surface == RT_SURFACE_TERRAIN_LAYERS || surface == RT_SURFACE_WATER || surface == RT_SURFACE_RIVER)
+        return 0;
+    return textureFlagsOf(mat);
+}
+
 // How far water leaves the upscaler's history for the new frame, before the reactive pull (as Vulkan's water blend)
 static constexpr float WATER_REACTIVE = 0.35f;
 
@@ -4159,7 +4169,7 @@ void MetalRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t stat
     impl->windowFade = rules[4];
     impl->lampShadowCount = std::clamp(static_cast<int>(rules[5]), 0, 4);
     impl->lampShadowShare = std::clamp(rules[6], 0.0f, 1.0f);
-    const auto placed = [](const RayNear& from) {
+    const auto placed = [impl = impl.get()](const RayNear& from) {
         std::vector<RayScene::Instance> to;
         to.reserve(from.size());
         for (const auto& [distance, r] : from) {
@@ -4177,6 +4187,16 @@ void MetalRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t stat
                                                          static_cast<float>(m.emission.z), m.metallic);
             in.surface.flags = m.flags;
             in.surface.opacity = std::clamp(static_cast<float>(m.opacity), 0.0f, 1.0f);
+            const uint32_t maps = rayPicturesOf(m);
+            const auto picture = [&](int k, uint32_t bit, TextureHandle handle, uint64_t& name) {
+                id<MTLTexture> __strong* held = (maps & bit) ? impl->textures.get(handle) : nullptr;
+                if (!held || !*held) return;
+                in.pictures[k] = *held;
+                name = (*held).gpuResourceID._impl;
+            };
+            picture(0, 1u, m.albedoMap, in.surface.color);
+            picture(1, 2u, m.metallicRoughnessMap, in.surface.finish);
+            picture(2, 16u, m.emissiveMap, in.surface.glow);
             to.push_back(in);
         }
         return to;
@@ -5897,9 +5917,10 @@ void MetalRenderer::setLights(const SceneLighting& lighting) {
     const GlassLook glass = glassLook(lighting);
     lu.viewerBoxA = simd_make_float4(glass.boxA[0], glass.boxA[1], glass.boxA[2], glass.boxA[3]);
     lu.viewerBoxB = simd_make_float4(glass.boxB[0], glass.boxB[1], glass.boxB[2], glass.boxB[3]);
-    static const int hitLook = [] {   // (ADR-0640; Vulkan's switches)
+    static const int hitLook = [] {   // (ADR-0640; Vulkan's switches, and the pictures, which it has not)
         const auto on = [](const char* name, int bit) { const char* e = std::getenv(name); return e && e[0] == '0' ? 0 : bit; };
-        return on("RT_GI_HIT_SURFACES", 1) | on("RT_GI_HIT_WET", 2) | on("RT_GI_HIT_WORLD_LIGHTS", 4);
+        return on("RT_GI_HIT_SURFACES", 1) | on("RT_GI_HIT_WET", 2) | on("RT_GI_HIT_WORLD_LIGHTS", 4) |
+               on("RT_GI_HIT_PICTURES", 8);
     }();
     lu.glass = simd_make_float4(glass.mode, glass.ceilingY, glass.facadeReflect, static_cast<float>(rayHitLook ? hitLook : 0));
 

@@ -117,9 +117,9 @@ them, written once in the shared lighting code, with each material choosing its 
   `uploadColorTexture`; its normals and roughness, and all the engine bakes itself, are plain numbers and go up as before.
   Left as it is: a prefab model read from a file (`model_file.cpp`) still takes a picture's numbers as they are, and
   `glb_export.cpp` writes ours the same way, so the two agree with each other but not with Blender. No shipped model has one.
-- **To do: a reflection does not see pictures.** Where a ray meets a surface (`ray_hit.metal`) it takes the material's one
-  colour, and hers is white, so her hair is mirrored grey on her shoulder and light bounces off her as if she were white. It
-  needs the ray to read the picture, which changes reflections and bounced light in the city as well.
+- **Reflections and bounced light see her pictures (Metal, 2026-12-29).** A ray took a material's one colour, roughness and
+  metalness and no picture, and hers are all in pictures, so a mirror beside her showed a statue of bare metal. Now it reads
+  the pictures too (ADR-0820). On herself it is a small change: most of the grey on her shoulder is the floor, mirrored.
 - **The amounts are data**, by material, in the character's own file; no shader or C++ names "skin" or "Catherine". The
   material flags are full (all 32 used), so the amounts travel with the per-draw settings (`DrawUniforms`).
 - **Metal first**, written by hand as decided on 2026-12-22. Vulkan and the web draw the plain material until they are ported.

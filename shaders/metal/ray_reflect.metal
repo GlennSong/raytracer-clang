@@ -60,7 +60,7 @@ kernel void rayReflect(
                              .intersect(raytracing::ray(P + N * 0.03, R, 0.02, camera.rays.x * 2.0), nearScene, RAY_OPAQUE);
     float3 light;
     if (hit.type != raytracing::intersection_type::none) {
-        const HitSurface h = world.surfaceAt(hit, R);
+        const HitSurface h = world.surfaceAt(hit, R, 0.002 + roughness * roughness);   // (about a pixel, and the blur of the mirror)
         light = world.shade(h, R, world.skyFill(h) * lightData.ambientTint * lightData.ambientMultiplier);
         light *= exp(-0.00002 * hit.distance);   // the air between
     } else {   // past the near scene: the probe's picture of what is further, or the sky
