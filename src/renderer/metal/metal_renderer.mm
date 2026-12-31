@@ -4430,7 +4430,8 @@ void MetalRenderer::Impl::captureProbeFaces() {
 
         CameraUniforms eye = cameraUniforms;
         const CubeFaceBasis basis = cubeFaceBasis(f->face);
-        eye.viewProjection = eye.viewProjectionNoJitter = toSimd(Mat4::reverseZ() * cubeFaceViewProjection(f->face, f->eye, 0.1, 600.0));
+        const Mat4 through = cubeFaceViewProjection(f->face, f->eye, 0.1, 600.0);
+        eye.viewProjection = eye.viewProjectionNoJitter = toSimd(Mat4::reverseZ() * through);
         eye.view = toSimd(Mat4::lookAt(f->eye, f->eye + basis.forward, basis.up));
         eye.cameraPosition = toSimd3(f->eye);
         eye.wireColor = eye.rays = eye.window = simd_make_float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -4505,12 +4506,13 @@ void MetalRenderer::Impl::captureProbeFaces() {
             }
             [enc setRenderPipelineState:probeFacePipeline];
         }
-        // the ground: the camera's own nodes (a probe near it sees the same ground, if not all of it)
+        // the ground: the camera's own nodes (a probe near it sees the same ground, if not all of it), those before this face
+        const Frustum before = Frustum::fromViewProjection(through);
         [enc setRenderPipelineState:probeFaceGroundPipeline];
         [enc setCullMode:MTLCullModeBack];
         for (const TerrainDrawCall& node : terrainDrawCalls) {
             const GPUMesh* mesh = meshes.get(node.meshHandle);
-            if (!mesh) continue;
+            if (!mesh || !before.containsAABB(mesh->bounds.boxMin, mesh->bounds.boxMax)) continue;
             MaterialUniforms material = materialUniformsOf(node.material);
             material.flags |= RenderMaterial::FLAG_TERRAIN;
             const DrawUniforms du = drawUniformsOf(node.material);

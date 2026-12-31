@@ -1477,7 +1477,8 @@ struct VulkanRenderer::Impl {
     // beginProbeFace and endProbeFace), its view and its globals slot (1 + its index); drawn into the 64^2 G-buffer
     // targets and blitted (mirrored: the cube convention) into the probes' G-buffer arrays, layer probe * 6 + face
     static constexpr uint32_t kProbeFace = 64, kMaxProbes = 64;
-    struct ProbeCaptureSlot { uint32_t probe = 0; int face = 0; Vec3 eye; std::vector<DrawItem> items; float vp[16]{}, view[16]{}; };
+    // (`before`: what the face looks at; the ground's nodes are chosen by it)
+    struct ProbeCaptureSlot { uint32_t probe = 0; int face = 0; Vec3 eye; std::vector<DrawItem> items; float vp[16]{}, view[16]{}; Frustum before; };
     std::array<ProbeCaptureSlot, kGlobalsSlots - 1> captures;
     uint32_t captureCount = 0;
     int captureActive = -1;   // -1 the frame's queue, >= 0 a capture slot, -2 dropped (no slot left)
@@ -6079,13 +6080,13 @@ void VulkanRenderer::Impl::recordProbeCaptures(VkCommandBuffer cmd) {
             vkCmdDrawIndexed(cmd, m->indexCount, item.instanceCount, 0, 0, item.firstInstance);
         }
         // the ground: the frame's own terrain draws (TerrainLodSystem selects them for the camera; a probe near it sees
-        // the same ground, if not all of it)
+        // the same ground, if not all of it), those before this face
         if (probeTerrain) {
             bool boundT = false;
             for (const DrawItem& item : drawQueue) {
                 if (!item.terrain) continue;
                 GpuMesh* m = meshes.get(item.mesh);
-                if (!m || m->indexCount == 0) continue;
+                if (!m || m->indexCount == 0 || !slot.before.containsAABB(m->bounds.boxMin, m->bounds.boxMax)) continue;
                 if (!boundT) {
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, probeTerrain);
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 1,
@@ -13087,6 +13088,7 @@ void VulkanRenderer::beginProbeFace(uint32_t probe, int face, const Vec3& eye) {
     probeFaceBasis(face, fwd, up);
     const Mat4 view = Mat4::lookAt(eye, eye + fwd, up);
     Mat4 proj = Mat4::perspective(3.14159265358979 * 0.5, 1.0, 0.1, 600.0);
+    slot.before = Frustum::fromViewProjection(proj * view);
     Mat4 reverseZ;
     reverseZ.m[2][2] = -1.0;
     reverseZ.m[2][3] = 1.0;

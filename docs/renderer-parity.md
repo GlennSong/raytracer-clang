@@ -568,7 +568,8 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
     surfaces are matt.
   - *Cost:* about 6 ms in a frame that draws two faces, nearly all of it the vertices of big meshes; each probe is drawn
     once, when the camera comes near. Leaving out what is smaller than a face's pixel saved nothing. Relighting, under 1 ms.
-  - *Since ADR-0817* one face a frame, on both renderers.
+  - *Since ADR-0817* one face a frame, on both renderers; *since ADR-0818* with far buildings and only the ground before
+    it: 1.8 ms where it was 6.9. The Vulkan half is not yet compiled.
   - *Put right with it.* A rough surface now mirrors nearer its normal, as on Vulkan. The light from all round loses what
     the surface mirrors (Fresnel). A pane's reflection is no longer dimmed by the occlusion of what stands behind it.
   - *Debug views* 9, 10 and 17 to 20 now draw on Metal, and 3, 4 and 8 use Vulkan's colours. 20 has no blue: what comes out

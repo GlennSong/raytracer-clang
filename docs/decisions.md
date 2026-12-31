@@ -34903,3 +34903,20 @@ keep the whole stage. A face could be drawn from coarser meshes, or baked with t
 **When the characters' branch comes in.** It adds a clear coat, stretched highlights and light inside the skin to the same `shadeSurface`, each skipped
 where its amount is 0. Skipped code still costs, so the plain stage should leave them out, and what has any of the three should get a stage of its
 own: plain, and those. Measure it then. Keep the stages to about three; a material is its numbers, not a stage.
+
+## ADR-0818 — A probe's face draws the far form of buildings, and only the ground before it
+
+**Context.** A face of a reflection probe is 64 pixels across. In `ci_town` it drew 2 to 3 million triangles: 650,000 to 800,000 of buildings, whose tier was
+chosen by distance as for the camera, and up to 1.7 million of ground, as every node the camera saw went into every face.
+
+**Decision.**
+- **Buildings** (`RenderSystem`, for both renderers): a face takes the last tier, the one with no draw distance: the pictures of a building's walls.
+  It is always loaded, so nothing can be missing while the near tiers stream in. A storey's own probes, indoors, still go by distance.
+  `RT_PROBE_NEAR_BUILDINGS=1` is the A/B.
+- **The ground**: only nodes that the face looks at (`captureProbeFaces`; Vulkan's `recordProbeCaptures`, not yet compiled).
+
+**What it gives** (M3, the same upscaler time): buildings 3,000 triangles a face, the ground 40,000 to 190,000. The worst line after arriving in the street, for the
+faces: 6.9 -> 1.8 ms. With the rays off, so that the probes alone answer, the glass shows the same shapes and colours by day, a little softer.
+
+**Not done.** Trees are now the most of a face (200,000 triangles) and still go by distance. The ground is only what the camera saw when the face was drawn,
+so what was behind the camera is missing from it, as before.

@@ -687,10 +687,15 @@ void RenderSystem::render(FrameContext& ctx) {
     if (!probeBoard.captures.empty() && ctx.renderer.supportsProbeCapture()) {
         const auto capT0 = std::chrono::steady_clock::now();
         const Real reach = probeBoard.reach;
+        // A FACE IS 64 PIXELS ACROSS: of a building's tiers it takes the last, the pictures of its walls, which is always
+        // loaded and has no far end. Not from indoors, where the near one is what is round the probe.
+        // RT_PROBE_NEAR_BUILDINGS=1: by distance, as the camera does, the A/B.
+        static const bool nearBuildings = [] { const char* e = std::getenv("RT_PROBE_NEAR_BUILDINGS"); return e && e[0] == '1'; }();
         for (const ProbeBoard::Face& pf : probeBoard.captures) {
             if (pf.slot >= probeBoard.slots.size()) continue;
             const int face = pf.face;
             const Vec3 eye = probeBoard.slots[pf.slot].position;
+            const bool lastTier = !nearBuildings && !probeBoard.slots[pf.slot].indoor;
             Vec3 fwd, up;
             probeFaceBasis(face, fwd, up);
             const Frustum ff = Frustum::fromViewProjection(Mat4::perspective(degreesToRadians(90.0), 1.0, 0.1, reach) *
@@ -700,6 +705,8 @@ void RenderSystem::render(FrameContext& ctx) {
                 if (r.drawClass == DrawClass::SimBody || r.drawClass == DrawClass::Effect || r.drawClass == DrawClass::Terrain) return;
                 if (r.renderLayer & ctx.renderer.hiddenLayers) return;
                 if (r.material.flags & (RenderMaterial::FLAG_SHADOW_ONLY | RenderMaterial::FLAG_OVERLAY | RenderMaterial::FLAG_GRASS)) return;
+                const bool tiered = lastTier && r.lodCell > 0;
+                if (tiered && r.drawDistance > 0) return;
                 const Mat4 model = t.matrix();
                 const BoundingSphere b = ctx.renderer.getMeshBounds(r.mesh);
                 Vec3 lo, hi;
@@ -707,7 +714,7 @@ void RenderSystem::render(FrameContext& ctx) {
                 const Vec3 c = (lo + hi) * 0.5;
                 const Real d = ((r.lodAnchored ? r.lodAnchor : c) - eye).length();
                 const Real dd = std::min(reach, resolveDistance(r.drawDistance, r.drawClass) > 0 ? resolveDistance(r.drawDistance, r.drawClass) : reach);
-                if (d > dd || (r.minDistance > 0 && d < r.minDistance)) return;
+                if (!tiered && (d > dd || (r.minDistance > 0 && d < r.minDistance))) return;
                 if (!ff.containsAABB(lo, hi)) return;
                 ctx.renderer.drawMesh(r.mesh, model, r.material);
             });
