@@ -19,6 +19,7 @@ struct Balance {
     Vec2 heads;                       // where on it the weight is heading
 
     bool stands() const { return !footprint.empty(); }
+    Real topples(Real gravity) const; // how long weight as high as that takes to topple 2.7 times as far as it leans (s)
 };
 
 // `touching`: where its soles touch the ground. `floor`: how high the ground is if they do not. Weight that moves goes on for its

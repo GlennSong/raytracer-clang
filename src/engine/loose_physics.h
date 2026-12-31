@@ -30,7 +30,8 @@ public:
 private:
     void fall(PhysicsWorld& physics, PosedCharacter& who, Real now, Real dt);
     void pull(PhysicsWorld& physics, PosedCharacter& who, Real then, Real dt, bool taken);
-    void catchItself(PosedCharacter& who, Real then, Real dt, Real gravity);
+    static Vec3 press(const PosedCharacter::Poise& poise, Real rights, Real gravity, Real down);
+    bool keepsFeet(PosedCharacter& who, Real now, Real dt, Real gravity);
     bool lostFooting(const PosedCharacter& who, const Vec3& hips) const;
     // Off its feet (ADR-0831): it goes down, gets on with that (true: to the next part of it, which pulls elsewhere), and its
     // muscles pull towards how it holds itself meanwhile
@@ -52,9 +53,11 @@ private:
     Real shaken_ = 0;                 // ...how much something has knocked it off its movement (1: just now)
     Real off_ = 0;                    // ...and how far off it was then (m, on average over its weight, sideways)
     Real stepped_ = -1;               // ...when it last put a foot out (-1: it did not)
-    Real bumped_ = -1;                // ...when somebody last walked into it (-1: nobody did)
-    Vec3 stepsBy_;                  // ...how far its movement had to go then to where that took it (in the world)
-    std::vector<BonePlace> sought_, soughtBefore_;   // ...and where they last pulled towards, and the time before that
+    std::optional<Vec2> aims_;        // ...and how far off that is to land (m), while it is on its way to catch it
+    Real bumped_ = -1;               // ...when somebody last walked into it (-1: nobody did)
+    Real tips_ = 0;                   // ...for how long its weight has been heading off its feet
+    std::optional<Real> rose_;        // ...and how fast its weight was going up a step ago (m/s)
+    std::vector<BonePlace> sought_;   // ...and where its muscles last pulled towards
     Holding sent_;                    // where all of it was last sent...
     Real at_ = -1;                    // ...for this moment
     bool placed_ = true;              // ...and whether it was put there

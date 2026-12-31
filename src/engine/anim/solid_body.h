@@ -53,6 +53,8 @@ struct JointBend {
 JointBend jointBend(const SolidPiece& piece, const Quat& parent, const Quat& own);
 // The most by which that is past what the joint does, about any of the three; 0 or less: it is inside
 Real pastLimit(const SolidPiece& piece, const JointBend& bend);
+// `own` as near as the joint lets it be
+Quat withinRange(const SolidPiece& piece, const Quat& parent, const Quat& own);
 // The same piece with its joint's range grown to take that bend in, on the side it is on: a recorded movement goes further than
 // the table says a joint does, and a body that is let go there must not snap back
 SolidPiece reaching(SolidPiece piece, const Quat& parent, const Quat& own);

@@ -120,6 +120,7 @@ struct PosedCharacter {
         bool back = false;            // it is on its back
         Real rises = -1;              // it began to get up...
         anim::Standing stands;        // ...here (in the skeleton's space; `by` is on the ground there)
+        anim::Footing slope;          // ...on ground that goes like this, taken as one slope (from `stands`, facing as it does)
     };
     std::optional<Down> down;
     struct Fallen {
@@ -147,6 +148,11 @@ struct PosedCharacter {
         Vec2 leans;                   // where in its footprint what it plays has its weight: at most StanceRules::leans of the way out
         Vec2 dot;                     // ...and where its weight is heading, from there
         Real inside = 0;              // how far that is inside its footprint (m; below 0: outside, and only a step helps)
+        Real spread = 0;              // how far its soles press from the middle of them (m): what it can hold against turning with
+        Vec3 ground = Vec3(0, 1, 0);  // the way the ground its soles press on faces, on average
+        Vec3 drives;                  // how what it plays speeds its weight up and slows it down (m/s2)...
+        BonePlace hips;               // ...and has its hips, in the world
+        Vec2 off() const { return dot - leans; }   // how far its weight is heading from where what it plays takes it
     };
     std::optional<Poise> poise;
     std::vector<Vec3> heavy;          // per solid piece, the middle of its weight, in its joint's space (the file's metres);
@@ -192,11 +198,20 @@ void beginFall(PosedCharacter& who, Real now, const std::vector<BonePlace>& ther
 // Where what it plays has each of its solid pieces at `now`, though the physics has them (ADR-0828): what its muscles pull
 // towards. Moves `stepped` on, and what no piece moves goes as it plays.
 std::vector<BonePlace> soughtAt(PosedCharacter& who, Real now);
+// ...with its hips over there (the world's; as high as they can be with its feet where they belong): it leans, and does not slide
+std::vector<BonePlace> soughtOver(PosedCharacter& who, Real now, const Vec3& hips);
 // The physics lets it go at `now`, and it plays on from the pose it is in
 void endFall(PosedCharacter& who, Real now);
 // It has to put a foot out to stay up: from `now` its movement goes on `by` further over the floor (in the world), the foot that
-// catches it first. False: there is no ground there to step on.
-bool stepAside(PosedCharacter& who, const Vec3& by, Real now);
+// catches it first. No foot lands further from the other one than its thighs open. Returns how far it goes on: less than that, where
+// its legs stop it. None: there is no ground there to step on, or neither foot gets anywhere.
+std::optional<Vec3> stepAside(PosedCharacter& who, const Vec3& by, Real now);
+// ...which it steers until it lands: `by` further still, or as much of that as its legs let it. Returns that.
+Vec3 aimStep(PosedCharacter& who, const Vec3& by, Real now);
+// ...and what it stands on meanwhile: the outline round the soles of its other foot that touch the ground (empty: they do not)
+Poly2 standsWhileStepping(const PosedCharacter& who, const Vec3& by, Real now);
+// It was twisted round by `by` (radians, about the upright) and steps round with it
+void stepRound(PosedCharacter& who, Real by, Real now);
 // What it does while it is `down`, and how readily its muscles answer (times a second)
 anim::Rising downAt(const PosedCharacter& who, Real now);
 // Which of its solid pieces is its chest, and the way that faces, as the physics has it (in the world)
@@ -206,11 +221,13 @@ Vec3 chestFaces(const PosedCharacter& who);
 void beginRising(PosedCharacter& who, Real now);
 // It is on its feet at `now`, and steps back into what it plays
 void standUp(PosedCharacter& who, Real now);
+// ...and is still doing so. Its feet are where it got up, not where that has them, so it is held as while it gets up
+bool joinsAgain(const PosedCharacter& who, Real now);
 // A step round towards the way its movement faces, if it does not yet
 void faceAgain(PosedCharacter& who, Real now);
 // How far the lower of its feet is down, as the physics has them: 1 on the ground .. 0 in the air (StanceRules::lifted)
 Real footDown(const PosedCharacter& who);
-// Its balance at `now`, the end of a step of `dt`: none while it is down or limp. Changes nothing of it.
+// Its balance at `now`, the end of a step of `dt`: none while it is down, getting up or limp. Changes nothing of it.
 std::optional<PosedCharacter::Poise> poiseAt(const PosedCharacter& who, Real now, Real dt, Real gravity);
 // ...drawn on the ground: its footprint white, where what it plays leans grey, and its dot green inside the footprint and red outside
 void drawPoise(const PosedCharacter& who, DebugDraw& out);

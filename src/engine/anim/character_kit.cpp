@@ -203,6 +203,9 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
     lua_getfield(L, -1, "stride");
     kit.stride = lua_isnumber(L, -1) ? static_cast<Real>(lua_tonumber(L, -1)) : Real(0);
     lua_pop(L, 1);
+    lua_getfield(L, -1, "gives");
+    kit.gives = lua_isnumber(L, -1) ? static_cast<Real>(lua_tonumber(L, -1)) : Real(0);
+    lua_pop(L, 1);
     lua_getfield(L, -1, "materials");   // materials = { ["Leather"] = { coat = 0.5, coat_roughness = 0.25 } }
     if (lua_istable(L, -1)) {
         lua_pushnil(L);
@@ -452,6 +455,7 @@ BodyShape kitShape(const CharacterKit& kit, const std::string& body) {
     for (const std::string& name : kit.withThighs)
         for (size_t j = 0; j < its.sets.of.size(); ++j)
             if (its.sets.of[j] == its.sets.find(name)) out.limbs.skirt.push_back(static_cast<int>(j));
+    out.limbs.opens = kit.gives * DEG_TO_RAD;
     return out;
 }
 

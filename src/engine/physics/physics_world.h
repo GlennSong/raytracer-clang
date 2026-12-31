@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -275,8 +276,9 @@ public:
     Real ragdollSpeed(RagdollId id) const;
     // ITS MUSCLES (ADR-0828), for one whose parts are `strong`. Every joint pulls towards having its parts turned as `turned`
     // (world, one a part), as a spring that swings `quick` radians a second and is damped so that it does not swing past, with
-    // no more than its strength. A spring comes 2 / quick seconds late.
-    void flexRagdoll(RagdollId id, const std::vector<Quat>& turned, Real quick);
+    // no more than its strength. A spring comes 2 / quick seconds late. `quick`: one a part. `recorded`: where that asks for more
+    // than a joint's range, the joint goes there. Otherwise it stops at the end of its range.
+    void flexRagdoll(RagdollId id, const std::vector<Quat>& turned, const std::vector<Real>& quick, bool recorded);
     // ...and its first part is carried from outside, as its legs would: to `at` by the end of the next step, and turned towards
     // `turned` (a spring too: it comes late).
     struct Carried {
@@ -285,8 +287,13 @@ public:
         Real quick = 0, quickAside = 0;   // how readily, up and down and turning; and sideways (radians a second)
         Real up = 0, aside = 0;           // with at most that much force (N)
         Real upright = 0;                 // ...and torque (N m). 0 of all three: nothing carries it
+        Real round = 0, quickRound = 0;   // ...but about its own length with no more than this, and as readily as that (0: as `quick`)
+        Quat stands;                      // how it is turned when that is straight up
+        Vec3 pushed;                      // a force besides (N), for the next step
     };
     void carryRagdoll(RagdollId id, const Carried& how, Real dt);
+    // How hard that held it up over the last step (N): the rest of its weight, it stands on. Nothing: not carried
+    std::optional<Real> ragdollCarried(RagdollId id) const;
     // How well its parts grip what they touch (0: they slide)
     void gripRagdoll(RagdollId id, Real friction);
 

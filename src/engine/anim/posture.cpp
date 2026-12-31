@@ -21,7 +21,8 @@ struct WholeKnob {
     Real Posture::*is;
 };
 constexpr WholeKnob kWhole[] = {{"pelvis", &Posture::pelvis}, {"chest", &Posture::chest}, {"head", &Posture::head},
-                                {"up", &Posture::up},         {"ahead", &Posture::ahead}, {"stands", &Posture::stands}};
+                                {"up", &Posture::up},         {"ahead", &Posture::ahead}, {"stands", &Posture::stands},
+                                {"hop", &Posture::hop}};
 struct SideKnob {
     const char* name;
     Real Posture::Side::*is;
@@ -90,15 +91,31 @@ FallRules::Way readWay(lua_State* L, const char* name, const std::vector<FallRul
 
 }  // namespace
 
-Posture mixed(const Posture& a, const Posture& b, Real way) {
-    Posture out = b;
-    const auto mix = [&](Real from, Real to) { return from + (to - from) * way; };
-    for (const WholeKnob& k : kWhole) out.*k.is = mix(a.*k.is, b.*k.is);
+namespace {
+
+// A posture whose every number is `made` of the same number of others: `made` is given what reads it from one
+template <class Made>
+Posture eachNumber(Posture out, const Made& made) {
+    for (const WholeKnob& k : kWhole) out.*k.is = made([&](const Posture& p) { return p.*k.is; });
     for (int s = 0; s < 2; ++s) {
-        for (const SideKnob& k : kSide) out.side[s].*k.is = mix(a.side[s].*k.is, b.side[s].*k.is);
-        for (size_t p = 0; p < out.side[s].reach.size() && p < a.side[s].reach.size(); ++p) out.side[s].reach[p] = mix(a.side[s].reach[p], b.side[s].reach[p]);
+        for (const SideKnob& k : kSide) out.side[s].*k.is = made([&](const Posture& p) { return p.side[s].*k.is; });
+        for (size_t r = 0; r < out.side[s].reach.size(); ++r)
+            out.side[s].reach[r] = made([&](const Posture& p) { return r < p.side[s].reach.size() ? p.side[s].reach[r] : Real(0); });
     }
     return out;
+}
+
+// How fast a number goes through a value it reached by `came` in `before` seconds and leaves by `goes` in `after` (Fritsch and
+// Butland's rule): not at all where it turns back, and never so fast that it would swing past either of its neighbours
+Real through(Real came, Real before, Real goes, Real after) {
+    if (before <= 0 || after <= 0 || came * goes <= 0) return 0;
+    return 3 * (before + after) / ((2 * after + before) * before / came + (after + 2 * before) * after / goes);
+}
+
+}  // namespace
+
+Posture mixed(const Posture& a, const Posture& b, Real way) {
+    return eachNumber(b, [&](const auto& of) { return of(a) + (of(b) - of(a)) * way; });
 }
 
 FallRules parseFallRules(const std::string& source, std::string* error) {
@@ -114,7 +131,7 @@ FallRules parseFallRules(const std::string& source, std::string* error) {
     }
     eachOfLua(L, "trunk", [&] { out.trunk.push_back({luaText(L, "joint"), luaNumber(L, "place")}); });
     eachOfLua(L, "places", [&] {
-        out.places.push_back({luaText(L, "name"), luaText(L, "on") == "knee", Vec3(luaNumber(L, "side"), luaNumber(L, "up"), luaNumber(L, "ahead"))});
+        out.places.push_back({luaText(L, "name"), luaNumber(L, "side"), luaNumber(L, "ahead")});
     });
     out.shuts = luaNumber(L, "shuts");
     out.opens = luaNumber(L, "opens");
@@ -151,9 +168,14 @@ const FallRules& fallRules() {
 Rising risingAt(const FallRules::Way& way, Real since) {
     Rising out;
     for (size_t s = 0; s < way.rise.size(); ++s) {
-        const FallRules::Phase &to = way.rise[s], &from = way.rise[s > 0 ? s - 1 : 0];
-        const Real part = to.over > 0 ? smoothstep01(std::clamp(since / to.over, Real(0), Real(1))) : Real(1);
-        out.posture = mixed(from.posture, to.posture, part);
+        const FallRules::Phase &to = way.rise[s], &from = way.rise[s > 0 ? s - 1 : 0], &first = way.rise[s > 1 ? s - 2 : 0], &next = way.rise[std::min(s + 1, way.rise.size() - 1)];
+        const Real t = to.over > 0 ? std::clamp(since / to.over, Real(0), Real(1)) : Real(1), part = smoothstep01(t);
+        out.posture = eachNumber(to.posture, [&](const auto& of) {
+            const Real a = of(from.posture), b = of(to.posture);
+            const Real leaves = from.rest > 0 ? Real(0) : through(a - of(first.posture), from.over, b - a, to.over);
+            const Real comes = to.rest > 0 ? Real(0) : through(b - a, to.over, of(next.posture) - b, next.over);
+            return a + (b - a) * part + to.over * t * (1 - t) * (leaves * (1 - t) - comes * t);
+        });
         out.quick = (s > 0 ? from.quick : way.lie.quick) + (to.quick - (s > 0 ? from.quick : way.lie.quick)) * part;
         since -= to.over + to.rest;
         if (since < 0) return out;
@@ -162,7 +184,52 @@ Rising risingAt(const FallRules::Way& way, Real since) {
     return out;
 }
 
-Pose posturePose(const FallRules& rules, const Posture& posture, const SolidBody& solid, const LimbRig& limbs, const Skeleton& skeleton) {
+Footing slopeOf(const std::vector<Footing>& found, const Vec3& middle, Real near) {
+    Footing out{true, middle, Vec3(0, 1, 0)};
+    Vec3 mean;
+    Real n = 0;
+    for (const Footing& f : found)
+        if (f.found) {
+            mean = mean + f.at;
+            n += 1;
+        }
+    if (n <= 0) return out;
+    mean = mean / n;
+    // The plane nearest to them all, up and down (least squares)
+    Real xx = 0, xz = 0, zz = 0, xy = 0, zy = 0;
+    for (const Footing& f : found) {
+        if (!f.found) continue;
+        const Vec3 d = f.at - mean;
+        xx += d.x * d.x;
+        xz += d.x * d.z;
+        zz += d.z * d.z;
+        xy += d.x * d.y;
+        zy += d.z * d.y;
+    }
+    constexpr Real kLine = 1e-6;   // (of what it would be: as good as in one line, and any plane goes through that)
+    const Real spans = xx * zz - xz * xz;
+    if (spans > kLine * (xx + zz) * (xx + zz)) out.out = normalize(Vec3(-(xy * zz - zy * xz) / spans, 1, -(zy * xx - xy * xz) / spans));
+    out.at = mean;
+    Real lifts = -1e9;
+    for (const Footing& f : found)
+        if (f.found && Vec3(f.at.x - middle.x, 0, f.at.z - middle.z).length() <= near) lifts = std::max(lifts, f.at.y - out.under(f.at));
+    if (lifts > -1e9) out.at.y += lifts;
+    return out;
+}
+
+Pose writtenPose(const FallRules& rules, const Posture& posture, const SolidBody& solid, const LimbRig& limbs, const Skeleton& skeleton, const Floor* floor) {
+    const Vec3 up(0, 1, 0);
+    // The ground just there; where none is found, the slope goes on
+    const auto ground = [&](const Vec3& p) {
+        if (floor == nullptr) return Footing{true, Vec3(p.x, 0, p.z), Vec3(0, 1, 0)};
+        const Footing f = floor->under ? floor->under(p) : Footing();
+        return f.found ? f : Footing{true, Vec3(p.x, floor->whole.under(p), p.z), floor->whole.out};
+    };
+    // Tipped so far from upright, and along the slope by as much as that is lying down
+    const auto leans = [&](Real degrees) {
+        if (floor == nullptr) return tipped(degrees);
+        return Quat::slerp(Quat(), Quat::between(up, floor->whole.out), std::abs(std::sin(degrees * DEG_TO_RAD))) * tipped(degrees);
+    };
     Pose pose = Pose::bind(skeleton);
     if (limbs.hips < 0) return pose;
     const std::vector<Mat4> made = worldJointMatrices(skeleton, pose);
@@ -171,19 +238,24 @@ Pose posturePose(const FallRules& rules, const Posture& posture, const SolidBody
     const auto turned = [&](int joint, const Quat& by) { turnTo(skeleton, joint, by * restOf(joint), pose); };
 
     // The trunk, from the hips up (rules.trunk is in that order)
-    const Quat pelvis = tipped(posture.pelvis), chest = tipped(posture.chest), head = tipped(posture.head);
+    const Quat pelvis = leans(posture.pelvis), chest = leans(posture.chest), head = leans(posture.head);
     turned(limbs.hips, pelvis);
     for (const FallRules::Trunk& t : rules.trunk) {
         const int piece = solid.find(t.role);
         if (piece >= 0) turned(solid.pieces[static_cast<size_t>(piece)].joint, t.place <= 1 ? Quat::slerp(pelvis, chest, t.place) : Quat::slerp(chest, head, t.place - 1));
     }
-    // The hips over the origin: under them it stands
-    slideJoint(skeleton, limbs.hips, Vec3(-hips.x, posture.up * solid.tall, posture.ahead * solid.tall - hips.z), pose);
+    // The hips over the origin: under them it stands. Low down, they are over the slope; standing, over the feet
+    Real below = 0;
+    if (floor != nullptr) {
+        constexpr Real kSits = 0.8;   // (leg lengths: down by that much, it is on the ground)
+        const Real low = std::clamp(-posture.up / kSits, Real(0), Real(1));
+        below = floor->whole.under(Vec3(0, 0, posture.ahead * limbs.leg)) - (1 - low) * floor->whole.under(Vec3());
+    }
+    slideJoint(skeleton, limbs.hips, Vec3(-hips.x, posture.up * limbs.leg + below, posture.ahead * limbs.leg - hips.z), pose);
 
     struct Leg {
         const Limb* limb;
         const Posture::Side* is;
-        Real out;
         Vec3 ankle;
         Quat foot;
     };
@@ -205,63 +277,108 @@ Pose posturePose(const FallRules& rules, const Posture& posture, const SolidBody
         }
         const Quat splayed = Quat::fromAxisAngle(Vec3(0, 0, 1), is.legOut * DEG_TO_RAD * out);
         const Quat thigh = pelvis * splayed * tipped(-is.legAhead), shin = thigh * tipped(is.knee);
-        const Quat foot = Quat::slerp(shin * tipped(is.toes), tipped(is.footTip), posture.stands);
+        // A foot tipped onto its toes stands on their ball; on its heel, on that
+        const Vec3 pivot = limb.sole[is.footTip >= 0 ? 1 : 0].in(made), put = pivot + Vec3(-hips.x, 0, is.footAhead * limbs.leg - hips.z);
+        const Footing on = ground(put);
+        const Quat stands = floor == nullptr ? tipped(is.footTip) : Quat::between(up, on.out) * tipped(is.footTip);
+        const Quat foot = Quat::slerp(shin * tipped(is.toes), stands, posture.stands);
         // The way its knee points: ahead, and out by as much. The leg is first bent that way, and then taken to its foot
         const Quat points = Quat::fromAxisAngle(Vec3(0, 1, 0), is.kneeOut * DEG_TO_RAD * out);
         const Quat bent = points * tipped(posture.pelvis * 0.5 - 40);
         turned(limb.upper, Quat::slerp(thigh, bent, posture.stands));
         turned(limb.lower, Quat::slerp(shin, bent * tipped(80), posture.stands));
         turned(limb.end, foot);
-        // A foot tipped onto its toes stands on their ball; on its heel, on that
-        const Vec3 pivot = limb.sole[is.footTip >= 0 ? 1 : 0].in(made);
-        const Vec3 ankle = pivot + tipped(is.footTip).rotate(end - pivot) + Vec3(-hips.x, 0, is.footAhead * solid.tall - hips.z);
-        legs.push_back({&limb, &is, out, ankle, foot * restOf(limb.end)});
+        Vec3 ankle = put + stands.rotate(end - pivot) + up * on.under(put);
+        if (floor != nullptr) {
+            // Half on a step, it stands on the step: no part of the sole goes into what is higher there
+            Real lifts = 0;
+            for (const BodyPoint& p : limb.sole) {
+                const Vec3 at = ankle + stands.rotate(p.in(made) - end);
+                lifts = std::max(lifts, ground(at).under(at) - std::max(at.y, on.under(at)));
+            }
+            ankle.y += lifts;
+        }
+        legs.push_back({&limb, &is, ankle, foot * restOf(limb.end)});
     }
     if (posture.stands <= 0) return pose;
 
     // The hips: up off the knees that are on the floor, and down as far as the feet need
     std::vector<Mat4> bones = worldJointMatrices(skeleton, pose);
     Real kneeling = 0, lifts = 0, room = 1e9;
-    for (const Leg& leg : legs) {
+    for (Leg& leg : legs) {
         const Vec3 hip = placeOf(bones, leg.limb->upper), knee = placeOf(bones, leg.limb->lower), ankle = placeOf(bones, leg.limb->end);
         const Real thigh = (knee - hip).length(), shin = (ankle - knee).length();
+        // A foot too far off for that has the hips come down to it, but not to the floor: from there it is the foot that comes nearer
+        constexpr Real kLow = 0.4, kStraight = 0.995;   // (of how long the leg is)
+        const Real reach = kStraight * (thigh + shin), above = std::min(std::abs(hip.y - leg.ankle.y), kLow * reach);
+        const Vec3 off(leg.ankle.x - hip.x, 0, leg.ankle.z - hip.z);
+        const Real most = std::sqrt(reach * reach - above * above);
+        if (off.length() > most) leg.ankle = leg.ankle + off * (most / off.length() - 1);
         room = std::min(room, legRoom(*leg.limb, bones, leg.ankle));
-        if (leg.is->kneels <= 0) continue;
+        if (leg.is->kneels <= kneeling) continue;   // (one that is leaving the floor carries nothing)
         constexpr Real kKnee = 0.034;   // (how tall: the middle of a knee is this far off what it kneels on)
-        const Real high = kKnee * solid.tall, rise = leg.ankle.y - high;
         const Vec3 to = normalize(Vec3(hip.x - leg.ankle.x, 0, hip.z - leg.ankle.z) + Vec3(0, 0, 1e-6));
-        const Vec3 on = Vec3(leg.ankle.x, high, leg.ankle.z) + to * std::sqrt(std::max(shin * shin - rise * rise, Real(0)));
+        // (how far on from the foot it is goes by how high the ground is there, and that by where it is)
+        Vec3 on = leg.ankle;
+        for (int nearer = 0; nearer < (floor == nullptr ? 1 : 3); ++nearer) {
+            const Real high = kKnee * solid.tall + ground(on).under(on), rise = leg.ankle.y - high;
+            on = Vec3(leg.ankle.x, high, leg.ankle.z) + to * std::sqrt(std::max(shin * shin - rise * rise, Real(0)));
+        }
         const Real aside = Vec3(hip.x - on.x, 0, hip.z - on.z).lengthSquared();
-        lifts += (high + std::sqrt(std::max(thigh * thigh - aside, Real(0))) - hip.y) * leg.is->kneels;
-        kneeling += leg.is->kneels;
+        lifts = (on.y + std::sqrt(std::max(thigh * thigh - aside, Real(0))) - hip.y) * leg.is->kneels;
+        kneeling = leg.is->kneels;
     }
-    Real shift = kneeling > 0 ? lifts / kneeling * std::min(kneeling, Real(1)) : Real(0);
-    shift = std::min(shift, room) * posture.stands;
+    const Real flies = std::max(lifts - room, Real(0)) * posture.hop, shift = (std::min(lifts, room) + flies) * posture.stands;
     slideJoint(skeleton, limbs.hips, Vec3(0, shift, 0), pose);
-    for (const Leg& leg : legs) {
+    for (Leg& leg : legs) {
+        leg.ankle.y += flies;
         const Vec3 is = placeOf(worldJointMatrices(skeleton, pose), leg.limb->end);
         bringEnd(limbs, *leg.limb, skeleton, is + (leg.ankle - is) * posture.stands, pose);
         turnTo(skeleton, leg.limb->end, leg.foot, pose);
     }
-    // The hands, on the floor or over a knee
+    // The hands, on the floor
     for (const Limb& limb : limbs.limbs) {
         if (limb.leg) continue;
         const Real out = placeOf(made, limb.upper).x >= hips.x ? 1 : -1;
         const Posture::Side& is = posture.side[out > 0 ? 0 : 1];
         Vec3 at;
         Real all = 0;
-        bones = worldJointMatrices(skeleton, pose);
         for (size_t p = 0; p < is.reach.size(); ++p) {
             if (is.reach[p] <= 0) continue;
             const FallRules::Place& place = rules.places[p];
-            Vec3 there = Vec3(place.at.x * out, place.at.y, place.at.z) * solid.tall;
-            if (place.knee)
-                for (const Leg& leg : legs)
-                    if (leg.out == out) there = there + placeOf(bones, leg.limb->lower);
-            at = at + there * is.reach[p];
+            at = at + Vec3(place.side * out, 0, place.ahead) * solid.tall * is.reach[p];
             all += is.reach[p];
         }
-        if (all > 0) layHand(limbs, limb, skeleton, at / all, Vec3(0, 1, 0), std::min(all, Real(1)) * posture.stands, pose);
+        if (all <= 0) continue;
+        at = at / all;
+        const Footing on = ground(at);
+        layHand(limbs, limb, skeleton, Vec3(at.x, on.under(at), at.z), on.out, std::min(all, Real(1)) * posture.stands, pose);
+        // A palm is turned over by the forearm, not at the wrist
+        for (const SolidPiece& hand : solid.pieces) {
+            if (hand.joint != limb.end || hand.parent < 0 || solid.pieces[static_cast<size_t>(hand.parent)].joint != limb.lower) continue;
+            const std::vector<Quat> turns = jointTurns(skeleton, pose);
+            const Quat &fore = turns[static_cast<size_t>(limb.lower)], &palm = turns[static_cast<size_t>(limb.end)];
+            turnTo(skeleton, limb.lower, Quat::fromAxisAngle((fore * hand.middle).rotate(Vec3(1, 0, 0)), jointBend(hand, fore, palm).round) * fore, pose);
+            turnTo(skeleton, limb.end, palm, pose);
+        }
+    }
+    return pose;
+}
+
+Pose posturePose(const FallRules& rules, const Posture& posture, const SolidBody& solid, const LimbRig& limbs, const Skeleton& skeleton, const Floor* floor) {
+    Pose pose = writtenPose(rules, posture, solid, limbs, skeleton, floor);
+    const std::vector<Quat> written = jointTurns(skeleton, pose);
+    std::vector<Quat> is;   // (each piece hangs from one before it)
+    for (const SolidPiece& piece : solid.pieces) {
+        const Quat& own = written[static_cast<size_t>(piece.joint)];
+        if (piece.parent < 0) {
+            is.push_back(own);
+            continue;
+        }
+        const size_t parent = static_cast<size_t>(piece.parent);
+        const Quat& above = written[static_cast<size_t>(solid.pieces[parent].joint)];
+        is.push_back(withinRange(piece, is[parent], (is[parent] * above.inverse() * own).normalized()));
+        turnTo(skeleton, piece.joint, is.back(), pose);
     }
     return pose;
 }

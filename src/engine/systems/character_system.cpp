@@ -30,14 +30,19 @@ void CharacterSystem::fixedUpdate(FrameContext& ctx) {
     if (showBalance_) feelBalance(ctx.world, now, dt);
 }
 
+void CharacterSystem::weigh(PosedCharacter& who) const {
+    if (!who.heavy.empty() || who.solid == nullptr) return;
+    for (const anim::SolidPiece& piece : who.solid->pieces) who.heavy.push_back(physics_->physicsWorld().middleOfHull(piece.skin));
+}
+
 void CharacterSystem::feelBalance(World& world, Real seconds, Real dt) {
     if (physics_ == nullptr) return;
     world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
-        if (who.heavy.empty() && who.solid != nullptr)
-            for (const anim::SolidPiece& piece : who.solid->pieces) who.heavy.push_back(physics_->physicsWorld().middleOfHull(piece.skin));
+        weigh(who);
         who.live = true;
         who.ground = groundFor(world, who);
-        who.poise = poiseAt(who, seconds, dt, physics_->physicsWorld().gravity());
+        // (one that goes by its muscles goes by its balance, and has it)
+        if (!who.fallen || !who.muscled) who.poise = poiseAt(who, seconds, dt, physics_->physicsWorld().gravity());
     });
 }
 
@@ -55,6 +60,7 @@ void CharacterSystem::moveLoose(World& world, Real seconds, Real dt) {
         if (!LoosePhysics::wants(who)) return;
         auto its = std::find_if(loose_.begin(), loose_.end(), [&](const std::pair<Entity, LoosePhysics>& l) { return l.first == e; });
         if (its == loose_.end()) its = loose_.insert(its, {e, LoosePhysics()});
+        weigh(who);
         who.live = true;
         who.ground = groundFor(world, who);
         if (who.fallen) {

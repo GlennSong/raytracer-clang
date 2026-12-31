@@ -179,15 +179,15 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
         out.build = number("build");
         lua_getfield(L, -1, "muscles");
         if (lua_istable(L, -1)) {
-            out.muscles = {number("quick"), number("legs"), number("aside"), number("upright"), number("reach"), number("back"), {}, {}, {}};
+            out.muscles = {number("quick"), number("legs"), number("upright"), number("rights"), number("grips"), number("late"), number("reach"), number("back"), {}, {}, {}};
             lua_getfield(L, -1, "bumped");
             if (lua_istable(L, -1)) out.muscles.bumped = {number("share"), number("least"), number("again")};
             lua_pop(L, 1);
             lua_getfield(L, -1, "step");
-            if (lua_istable(L, -1)) out.muscles.step = {number("from"), number("most"), number("over"), number("lift")};
+            if (lua_istable(L, -1)) out.muscles.step = {number("from"), number("most"), number("over"), number("lift"), number("round"), number("opens")};
             lua_pop(L, 1);
             lua_getfield(L, -1, "shaken");
-            if (lua_istable(L, -1)) out.muscles.shaken = {number("off"), number("quick"), number("sway"), number("aside"), number("grip"), number("settle")};
+            if (lua_istable(L, -1)) out.muscles.shaken = {number("off"), number("quick"), number("settle")};
             lua_pop(L, 1);
         }
         lua_pop(L, 1);

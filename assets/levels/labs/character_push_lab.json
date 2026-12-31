@@ -133,6 +133,94 @@
         0.2,
         0.5
       ]
+    },
+    {
+      "file": "physics_gym.lua",
+      "id": 7,
+      "name": "physics gym",
+      "opts": {},
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "seed": 1,
+      "shape": "script"
+    },
+    {
+      "character": {
+        "clip": "stand",
+        "kit": "catherine",
+        "muscles": true
+      },
+      "id": 8,
+      "name": "Catherine on the stairs' landing",
+      "position": [
+        -12.0,
+        1.36,
+        -8.0
+      ],
+      "shape": "character"
+    },
+    {
+      "character": {
+        "clip": "gabriela",
+        "kit": "catherine",
+        "muscles": true
+      },
+      "id": 9,
+      "name": "Catherine on the 10 degree slope",
+      "position": [
+        3.0,
+        0.494,
+        -7.8
+      ],
+      "shape": "character"
+    },
+    {
+      "character": {
+        "clip": "catherine/gabriela",
+        "kit": "lowpoly",
+        "muscles": true
+      },
+      "id": 10,
+      "name": "City person on the terrace steps",
+      "position": [
+        -6.0,
+        0.45,
+        -7.5
+      ],
+      "shape": "character"
+    },
+    {
+      "character": {
+        "clip": "catherine/gabriela",
+        "kit": "lowpoly",
+        "muscles": true
+      },
+      "id": 11,
+      "name": "City person on the 20 degree slope",
+      "position": [
+        9.0,
+        0.728,
+        -7.0
+      ],
+      "shape": "character"
+    },
+    {
+      "character": {
+        "clip": "catherine/gabriela",
+        "kit": "lowpoly",
+        "muscles": true
+      },
+      "id": 12,
+      "name": "City person on the 30 degree slope",
+      "position": [
+        12.0,
+        0.924,
+        -6.6
+      ],
+      "shape": "character"
     }
   ],
   "environment": {

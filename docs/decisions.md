@@ -35305,7 +35305,7 @@ her new place, but not for a wall in between, so she can step into one.
 
 ## ADR-0831 — Knocked off their feet, characters brace, land, and get up again
 
-**Status: built, 2026-12-31.** The end of piece 3, and piece 4, of `docs/body-physics-plan.md`.
+**Status: built, 2026-12-31.** The end of piece 3, and piece 4, of `docs/body-physics-plan.md`. The postures for getting up were rewritten in ADR-0834.
 
 **The problem.** A character that lost its footing went limp and lay there until somebody told it otherwise. Glenn: "I've seen her go ragdoll but once she's limp she
 doesn't come back to dance." And: "I would expect that if I hit her she would lose her balance and fall and then have to get back up and continue dancing."
@@ -35357,7 +35357,7 @@ still throw her legs up. She has two ways of getting up, and always takes the sa
 
 ## ADR-0832 — A character knows its own balance: what it stands on, and where its weight is heading
 
-**Status: the sensing is built, 2026-12-31 (piece 4a of `docs/body-physics-plan.md`). It is worked out and drawn. Nothing acts on it yet: that is piece 4b.**
+**Status: the sensing is built, 2026-12-31 (piece 4a of `docs/body-physics-plan.md`). It is worked out and drawn. Since ADR-0833 the hold, the steps and the falls go by it.**
 
 **The problem.** A character that is hit is pulled back to its dance, however its feet stand. Glenn: "I know her muscles rubber band her back into the dance routine, but I feel like if I shoot her in the midsection she
 might stumble backwards from it. Or if I were to kick her from the side she might stumble away from me in some way based on how her feet are oriented on the ground." Nothing in the engine knew how its feet stood.
@@ -35388,3 +35388,150 @@ while it is shown.
 the push comes.
 
 **Look at this again when** 4b acts on it: a moment outside must not be enough for a step, or she will take steps in the dance with nobody near her.
+
+---
+
+## ADR-0833 — What holds a character up comes through its feet
+
+**Status: built, 2026-12-31 (piece 4b of `docs/body-physics-plan.md`). Glenn tried it: "I shoved and kicked her around and she stumbles and gets back up and continues to dance." How far a step goes, and how she gets up, are now ADR-0834.**
+
+**The problem.** A character with muscles was kept at its spot by a force on its hips: up to 0.8 of its weight, from any side, however its feet stood. Glenn: "I know her muscles rubber band her back into the dance routine". So a push
+looked the same from the front and from the side, a kick had to be tuned to floor her every time, and she never stumbled because of how she stood. Glenn: "she should be able to survive a kick and not go limp everytime."
+
+**Words used here.** *Footprint*, *dot* and *lean* are those of ADR-0832. *Impulse* (N s, newton seconds) is how hard a push is in all: 77 N s gives somebody of 77 kg a speed of 1 m/s.
+
+**Decision.** The same rules for everybody, and none for a particular kind of push:
+
+1. *What the movement itself does is free.* From where the recording has her weight a step ago, now and in a step follows the force that moves it so, and she gets that force. A dancer who throws her weight about needs no help.
+2. *The rest can only be pressed out of the footprint.* Weight that is off topples away from the point the feet press on. They can bring it back by pressing further out on that side, and no further than the edge of the footprint. So feet
+   apart hold a push that feet together do not.
+3. *Turning is held by friction* under the soles: more with the feet apart, little on one foot. A blow out at an arm turns her, and past 30 degrees she steps round.
+4. *She steps when the dot is outside* for a tenth of a second and no step under way will catch it. The foot goes where her weight will be when it lands, and *she steers it until it does*. Never with the only foot she stands on, and the
+   foot that waits stays where it is.
+5. *She falls when no step would do:* her weight would topple more than 0.9 of a leg while the foot is on its way, or her hips drop too low.
+6. *A foot up on its toes has the ball down as well.* The tips of the toes alone are a line, with no room to press forward or back.
+7. *Getting up is still carried,* until both feet are back where the movement has them.
+
+The numbers are in `muscles`, `rigs.lua`. The shove went from an impulse of 150 to 60 N s and the kick from 350 to 90, because nothing unreal holds against them now. Walking into somebody gives a sixth of the blow it did: the player's body goes on
+pushing for as long as they touch, and that does most of it now.
+
+**Measured.**
+
+- *Untouched,* with the muscles started at each second from 3 to 57 of the dance, and 8 times each in standing, walking and running: 134 starts, and nobody steps or falls. Catherine is 0.4 to 0.8 cm from the recording on average.
+- *A shove* (60 N s, from eight sides at four moments of the dance): 31 of 32 times she steps or sways, and once she falls. *A kick* (90 N s): 27 of 32 times she keeps her feet. A city person who stands falls from 4 of 8 kicks.
+- *A hit on the hand:* 20 N s on an arm that is held out turns her 12 degrees, and from the other side 12 degrees the other way. With the hand near the body, hardly at all.
+- *Knocked down* (400 N s, five movements from four sides): 20 of 20 get up, once, facing as they did.
+- *Walked into* at the player's walk: they step aside from all eight sides. At a run one in eight falls.
+
+**What went wrong on the way,** because each looked like bad tuning and was not. Taken over in a fast moment, she was given the push of that moment twice. Judged by the spot the movement has while her feet were still where she got up, she was thrown
+forward. A landing spot fixed when the foot left was 7 cm out, and the next step had to make up for it.
+
+**What is not real.** Somebody who walks *on the spot*, as on a treadmill, still falls from 9 of 32 light pushes (30 N s): the foot that waits stands still while the recording's slides back under them. Covering ground is piece 5, and that is
+where it belongs. The feet slide without friction towards where the movement has them. She looks for ground under a step, not for walls. Her arms do nothing to save her yet (4c).
+
+**Tests.** `test_solid_body.cpp`: a push that one stance takes standing and another only with a step; a blow at the hand turns the body the way it went, from both sides; a kick floors a person from some sides and not from others; nobody steps
+unless touched. The edge of the footprint is a limit in the code (`LoosePhysics::press`), and no test measures that force by itself.
+
+**Not taken.** *A lower limit on the old force:* it would still hold as well from every side. *Letting friction on the soles do it all:* the muscles place the feet each step, and friction fought them.
+
+**Look at this again when** a character walks over the ground (piece 5), and when 4c lets the arms and hips help.
+
+---
+
+## ADR-0834 — Nobody's joints go further than they do, and getting up takes force
+
+**Status: built, 2026-12-31, after Glenn tried piece 4b of `docs/body-physics-plan.md`. He has yet to try this.** It changes ADR-0831 (getting up) and ADR-0833 (stepping).
+
+**The problem.** Glenn: "that whole getting up animation ... is funky and robotic and breaks. Her joints should have constraints ... Also her feet should not bend back like that, that breaks a constraint." He had also seen her
+"do a near split". And once the joints were right: "the motion is very linear looking and showing some springiness and force when necessary is what a person would do to get up."
+
+**Words used here.** *Range*: how far a joint goes in each direction. *Posture*: how somebody holds themself, as a few numbers (ADR-0831).
+
+**The joints: what was wrong.** Every joint had a range all along (ADR-0827). But the muscles were allowed to widen it to whatever they were asked for, so that a recorded dance that goes a little too far still plays as recorded. The postures for
+getting up were asked for in the same way, so they widened it too, and nothing said no to a foot bent backwards.
+
+**Decision.**
+
+1. *Only a recorded movement may widen a joint's range.* Somebody who falls, lies or gets up may not. A joint that was too far out comes back in, and its range closes behind it.
+2. *A posture is brought within the joints' range before the muscles are asked for it,* for whoever's body it is. The postures were rewritten so that there is hardly anything to bring in. The main rule for whoever writes one is at the top of
+   `falls.lua`: a hip folds 125 degrees and no further.
+3. *Lengths in a posture are in how long the legs are,* no longer in how tall somebody is. Catherine and a city person differ in that, and it put knees in the ground.
+4. *A foot written further off than the leg reaches comes nearer,* where the body lies low. Before, the hips were pulled down to it, and shot up as soon as the foot came in.
+5. *Steps: the feet take turns, and land no further apart than the thighs open.* The near split was not one long step. It was the same foot stepping twice while the other waited behind it.
+6. *Clothes are a limit too:* `gives` in a character's own file says how far apart the thighs get in them, in degrees. Catherine's dress has 45.
+
+**Force: what was wrong.** Each posture eased evenly into the next and stopped there, eight times over. That is what looked like a machine.
+
+7. *Getting up goes through a posture without stopping,* unless it rests there or turns back. So force can be written as a person uses it: a wind-up the other way, a short time, and a little past where it settles. The muscles are also
+   firmer where she pushes.
+8. *From her back* she draws her knees in, throws her legs and arms forward, and that carries her up into the sit. With her feet in, she dips with her arms back and springs up off her toes, and catches herself in her knees. The hop is
+   `hop` in `falls.lua`: her feet may leave the floor. Catherine goes 9 cm up for 0.27 seconds, which is how long a jump that high takes.
+9. *From her front* she pushes her chest up, takes her weight on her knees, pushes off her hands, swings a foot in front and drives up over it onto her toes.
+
+**Her skirt.** For a moment, coming up onto her knees, her seat and thighs came out through the back of it. I had put that down to the cloth. It was her hips: the posture had them higher than her legs could reach, so they were held down, and
+then went up at 2 m/s from one moment to the next, while the skirt stayed behind. With rule 4 and the right height it stays within about 1 cm of her there; it had been 5.
+
+**Measured.**
+
+- *Getting up after 400 N s:* no joint more than 5 degrees past its range for Catherine, and none more than 10 for a city person, which the tests hold them to. Those are wrists, for a moment, as somebody pushes up off them.
+- *20 of 20* get up, once each. From lying to standing takes about 3.7 seconds. It was nearly 5.
+- *A kick* (90 N s, from eight sides at four moments of the dance): 30 of 32 times she keeps her feet; it was 27. Her thighs open 88 degrees at most, and 66 after a shove. It was 113 to 116.
+
+**What is not real.** She is still carried by the hips while she gets up, as in ADR-0831, so the spring is in the timing and not in her legs. The hop would look the same if she were hurt or tired. It is still a hand-written list, and always the
+same one.
+
+**Not solved.** A blow of 400 N s, over four times the kick, throws her thighs 50 to 60 degrees past their range for about a tenth of a second as it lands.
+
+**Tests.** `test_solid_body.cpp`: a joint is brought back within its range and no further; getting up asks nothing of a body that its joints do not do, puts no knee in the ground, and never has the hips change speed by more than 0.8 m/s from one step to
+the next; a real body's joints while it gets up; feet no further apart than its thighs open.
+
+**Not taken.** *A recorded get-up:* it is the better answer if this still looks made up. Her muscles and joints would go on top, as they do in the dance. *A spring in the blend itself* (every posture overshooting by the same amount): it would wobble where she is slow.
+
+**Look at this again if** it still looks like a list of poses, or somebody has to get up tired, hurt or in a hurry.
+
+---
+
+## ADR-0835 — Standing on a slope, and getting up on whatever ground there is
+
+**Status: built, 2026-12-31, after Glenn first opened the physics gym. He has yet to try this.** It adds to ADR-0833 (balance through the feet) and ADR-0834 (getting up).
+
+**The problem.** The push lab now has a gym: stairs, landings and slopes (`physics_gym.lua`). Glenn: "as soon as it started I saw a bunch of catherines fly off!" Nobody had touched them. They lost their footing on the slopes four to six seconds in. And:
+"if she fell on the stairs on her butt she will have a hard time getting up. If she falls on an incline she plays the get up anim but her legs don't conform to the incline." Everything about balance and getting up had been tried on a level floor only.
+
+**Standing: what was wrong, and what was done.**
+
+1. *Speeds that were not there.* How fast somebody's weight moves is worked out from three moments close together, and each had its feet settled on the ground by itself. On a slope they settled a little differently each time, and the difference
+   looked like speed. Now all three use the ground as the feet have settled on it.
+2. *A slope pushes sideways.* Whoever stands on one is pushed downhill by it, the more so the more of their weight is on their feet. The muscles only answered once the body had already moved. Now they push back against it from the start, by as much
+   as the ground's lean and the weight on it say.
+3. *Half a foot on a step still carries.* The footprint was taken at the heel and at the ball of the foot only. With the toes over the edge of a step, it was a line as thin as the heels, and they tipped over it. Now it goes as far as the ground does.
+
+**Getting up: what was done.**
+
+4. *A posture is held on the ground there is.* Before somebody gets up, the ground round them is measured, 25 points about a leg's length each way. Their back and hips go by the slope of it as a whole. Each foot, knee and hand goes to the real ground under it, and a
+   foot half on a step stands on the step. On a level floor nothing changes.
+
+**Measured.** *Nobody touched, 12 to 14 seconds, Catherine and a city person, each facing three ways:* on slopes up to 20 degrees nobody steps, slides or falls, dancing or not. *Knocked down and getting up, on the flat and on slopes of 10, 20 and 30 degrees:* all 48 are up after one fall, and stay up.
+*On stairs,* with the edge of the step in seven different places: 111 of 112 get up, and 92 stay up. Before, feet were asked for up to 78 cm inside the ground.
+
+*On the flat, as before:* she dances 60 stretches untouched without a step, and keeps her feet after 30 of 32 kicks.
+
+**Not solved.**
+
+- *Running on the spot,* a city person floored from one side now falls a second time after getting up: 1 of the 20 falls that are measured, where ADR-0834 had none. Planted feet slide in such a movement, which is for piece 5 to deal with.
+- *Dancing on 30 degrees:* 3 runs of 6 still fall. The dance is recorded on a level floor, and its wide steps do not suit a roof.
+- *On stairs a foot may still be asked for up to 28 cm into a step* for a moment, about a step and a half high, while it swings from one to another. Nothing yet lifts a foot over an edge as somebody gets up. The step itself stops the foot, so what shows is a foot pressed against it.
+- *On stairs 20 of 112 do not stay up.* One never got up, the others fell again within a second or two, and 16 were down when the 14 seconds were over. They get up in the same way as on a floor, so their legs trail onto the step above and catch there, 30 to 60 cm behind where they should be.
+  A person would sit on the step and stand up from there. That wants a movement of its own, see below.
+
+**What stays when there are recordings.** Glenn: "we're still in a prototype phase... so I would assume in the end we actually build it with data sets for her animation." Yes. The postures in `falls.lua` are hand-written stand-ins. Recorded get-ups (from her front, her back, sitting on a step) take their place. Everything
+here, the balance, the joints' ranges, the muscles, and fitting to the ground, works on whatever movement is asked for, so it stays. So the postures are not worth polishing for their own sake.
+
+**Tests.** `test_solid_body.cpp`: nobody slides down a slope or steps on it for nothing; a foot half over the edge of a step is held up as far as the edge; getting up puts the feet on the ground there is, on a slope and on stairs, and ends standing on the slope (on stairs: gets up); ground taken as one slope goes as it does.
+
+**Tried and taken out again.** *Looking for the nearest spot where both feet lie flat* before standing or stepping: 94 to 96 of 112 stayed up in place of 92, which is no more than chance. *No grip while getting up:* 92 of 112 either way. It had looked like the answer
+while I tried one place for the edge only, which is why the stairs are now measured with seven.
+
+**Not taken.** *Letting the feet grip as much as the slope pushes:* tried, from none to ten times as much. It made no difference to the sliding, and dancers fell more often. *Straightening the ground out under them:* it would look right from nowhere but the front.
+
+**Look at this again when** somebody walks over the gym (piece 5), or the first recorded get-up arrives.

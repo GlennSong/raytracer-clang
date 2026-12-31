@@ -56,6 +56,7 @@ struct CharacterKit {
     Real height = 0;                               // how tall it stands in the world (m); 0: the file's own size
     Real stride = 0;                               // the widest the thighs open in a movement made for others, whose clothes let
                                                    // them (degrees; ADR-0825); 0: as wide as it likes
+    Real gives = 0;                                // ...and the widest they go at all, in a step to stay up (ADR-0834)
     // `materials` in the manifest: numbers that take the place of the file's own, by the material's name in the file.
     // Put into the bodies' meshes as they load, so whoever draws them reads one material.
     std::map<std::string, std::map<std::string, float>> materials;   // "Leather" -> "coat" -> 0.5

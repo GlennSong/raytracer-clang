@@ -138,6 +138,21 @@ Real pastLimit(const SolidPiece& piece, const JointBend& bend) {
     return std::max({std::abs(bend.ahead) - piece.ahead, std::abs(bend.aside) - piece.aside, std::abs(bend.round) - piece.round});
 }
 
+namespace {
+
+// The swing jointBend took apart into these two (the tangents of half of each)
+Quat swung(Real ahead, Real aside) { return Quat(0, std::tan(aside / 2), std::tan(ahead / 2), 1).normalized(); }
+
+}  // namespace
+
+Quat withinRange(const SolidPiece& piece, const Quat& parent, const Quat& own) {
+    const JointBend bend = jointBend(piece, parent, own);
+    if (pastLimit(piece, bend) <= 0) return own;
+    const Quat swing = swung(std::clamp(bend.ahead, -piece.ahead, piece.ahead), std::clamp(bend.aside, -piece.aside, piece.aside));
+    const Quat round = Quat::fromAxisAngle(Vec3(1, 0, 0), std::clamp(bend.round, -piece.round, piece.round));
+    return (parent * piece.middle * swing * round * piece.own.inverse()).normalized();
+}
+
 SolidPiece reaching(SolidPiece piece, const Quat& parent, const Quat& own) {
     const JointBend bend = jointBend(piece, parent, own);
     if (pastLimit(piece, bend) <= 0) return piece;
@@ -148,8 +163,7 @@ SolidPiece reaching(SolidPiece piece, const Quat& parent, const Quat& own) {
         return is < 0 ? -more : more;
     };
     const Real ahead = grow(piece.ahead, bend.ahead), aside = grow(piece.aside, bend.aside), round = grow(piece.round, bend.round);
-    const Quat swing = Quat(0, std::tan(aside / 2), std::tan(ahead / 2), 1).normalized();   // (as jointBend takes one apart)
-    piece.middle = (piece.middle * swing).normalized();
+    piece.middle = (piece.middle * swung(ahead, aside)).normalized();
     piece.own = (piece.own * Quat::fromAxisAngle(Vec3(1, 0, 0), -round)).normalized();
     // Turns do not add up, so what is still past, of a large one, is let go both ways
     const JointBend left = jointBend(piece, parent, own);

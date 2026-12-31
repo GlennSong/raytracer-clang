@@ -26,10 +26,10 @@ local MAX   = 500    -- bullet cap, like the C++ shooter
 --   impulse  how hard (N s): somebody of 77 kg, if all of them went with it, would leave at impulse / 77 m/s
 --   speed    how fast the hand or the foot goes (m/s). What it hits leaves no faster: an arm gives way, and takes little of a kick
 local PUSHES = {
-    -- the shove: somebody puts a foot out, and keeps their feet
-    { on = "fire", reach = 1.5, below = 0.1, across = 0.2, impulse = 150, speed = 5 },
-    -- the kick floors them, from any side (at 300 half of them stepped out of it)
-    { on = "kick", reach = 1.8, below = 0.55, across = 0.15, impulse = 350, speed = 12 },
+    -- the shove: somebody puts a foot out, or a few, and nearly always keeps their feet
+    { on = "fire", reach = 1.5, below = 0.1, across = 0.2, impulse = 60, speed = 5 },
+    -- the kick: how they stand decides whether they stay up. Dancing on the flat, nearly all do (30 of 32)
+    { on = "kick", reach = 1.8, below = 0.55, across = 0.15, impulse = 90, speed = 12 },
 }
 
 -- A little gun, kit-bashed from primitives. The barrel runs along local +Z (the

@@ -41,6 +41,7 @@ public:
     GroundBelow groundFor(World& world, const PosedCharacter& who) const;
 
 private:
+    void weigh(PosedCharacter& who) const;   // where each of its solid pieces has the middle of its weight, once
     Real since(double time);   // seconds they have played at `time` on the simulation's clock
     std::string bonesCommand(World& world, const ControlCommand& cmd);
     std::string characterCommand(World& world, const ControlCommand& cmd);

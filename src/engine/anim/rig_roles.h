@@ -64,22 +64,24 @@ struct RigTable {
     struct Muscles {
         Real quick = 0;                       // times a second a muscle would swing, as the spring it is
         Real legs = 0;                        // how hard the legs hold the hips up, in times the body's weight
-        Real aside = 0;                       // ...and sideways
-        Real upright = 0;                     // ...and turned the way they should be (N m)
-        Real reach = 0;                       // how far off the hips can be and the legs still hold them, in leg lengths
+        Real upright = 0;                     // ...and from tipping over (N m)
+        Real rights = 0;                      // how readily its feet press its weight back to where it should be (1/s)
+        Real grips = 0;                       // how well its soles hold against turning round (friction)
+        Real late = 0;                        // how long it takes to feel that it is off balance (s)
+        Real reach = 0;                       // how far the hips can drop and the legs still hold them, in leg lengths
         Real back = 0;                        // from where the muscles had it to the movement itself (s)
         struct Shaken {                       // knocked off its movement, until it is steady again
             Real off = 0;                     // from how far off that is (m, on average over its weight, sideways)
-            Real quick = 0, sway = 0;         // `quick`, then; and how readily its legs bring the hips back over them
-            Real aside = 0;                   // ...with how much force, in times the body's weight
-            Real grip = 0;                    // how well its feet grip, which slide otherwise
+            Real quick = 0;                   // `quick`, then, for all but its legs
             Real settle = 0;                  // how long it takes to be firm again (s)
         };
         Shaken shaken;
-        struct Step {                         // ...and it puts a foot out, once its weight is heading too far off its feet
-            Real from = 0, most = 0;          // from how far, and how far one step goes at most (leg lengths)
+        struct Step {                         // ...and it puts a foot out, once its weight is heading off its feet
+            Real from = 0, most = 0;          // the shortest one worth taking, and how far one goes at most (leg lengths)
             Real over = 0;                    // how long each foot takes (s)
             Real lift = 0;                    // how high it goes (leg lengths)
+            Real round = 0;                   // twisted further than this over its feet, it steps round (degrees)
+            Real opens = 0;                   // the furthest its thighs go apart, whatever it wears (degrees)
         };
         Step step;
         struct Bumped {                       // somebody walks into it, taken to weigh what it does

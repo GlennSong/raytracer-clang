@@ -249,26 +249,29 @@ rigs.limbs = {
 -- MUSCLES (ADR-0828): how the body does a movement by its own strength.
 --   quick    how readily it answers: a muscle is a spring that would swing this many times a second
 --   legs     how hard the legs hold up the hips while a foot is on the ground, in times the body's own weight
---   aside    ...and how hard sideways, which is far less. (As hard as up, they swallowed a push of 100 N s in two steps of the
---            physics, and nobody swayed: they stood like a post until 125 sent them half a metre.)
---   upright  ...and how hard they keep them turned the way the movement has them (N m)
---   reach    how far the hips can be from where the movement has them, in lengths of its leg, and the legs still hold them.
+--   upright  ...and how hard they keep them from tipping over (N m)
+--   What brings it back when something knocks it off its movement has to come through its feet (ADR-0833):
+--   rights   how readily they press its weight back to where it should be: that much of the way a second, or as much as feet in
+--            that place can
+--   grips    how well its soles hold against turning round on the ground: friction. Feet apart hold better than together
+--   late     how long it takes to feel that it is off balance (s)
+--   reach    how far its hips can drop below where the movement has them, in lengths of its leg, and the legs still hold them.
 --            Further, and it has lost its footing: it falls (falls.lua)
 --   back     how long it takes from where its muscles had it back to the movement itself (s)
 --   shaken   something knocked it off its movement: it sways, and rights itself.
 --            off     from how far off that is (m sideways, on average over its weight)
---            quick   how readily its muscles answer then: a limb that was hit eases back
---            sway    how readily its legs bring the hips back over its feet, and
---            aside   with how much force at most then, in times its own weight
---            grip    how well its feet grip the ground (else they slide as the movement has them)
+--            quick   how readily its muscles answer then, but for its legs: a limb that was hit eases back
 --            settle  how long it takes to be firm again, once it is back (s)
---   step     ...and it puts a foot out, and goes on from there (ADR-0830). Lengths in lengths of its leg.
---            from    once its weight is heading this far from where it should be
+--   step     its weight is heading off its feet: it puts a foot where it can catch it, and goes on from there (ADR-0830). If no
+--            number of steps would catch it, it falls. Lengths in lengths of its leg.
+--            from    the shortest step worth taking
 --            most    how far one step goes; further, and it takes another
 --            over    how long each foot takes (s)
 --            lift    how high it goes
+--            round   twisted further than this over its feet, it steps round (degrees)
 --   bumped   somebody walks into it (ADR-0830). They are taken to weigh what it does
---            share   how much it gets of the blow of two such bodies that meet and go on together; whoever walks gives way too
+--            share   how much it gets of the blow of two such bodies that meet and go on together. Whoever walks gives way too, and
+--                    keeps on pushing for as long as they touch. (At the player's walk they step aside, at a run a few fall)
 --            least   slower than this, they only touch (m/s)
 --            again   somebody who keeps on walking pushes again after this long (s)
 do
@@ -293,14 +296,16 @@ do
     add { joint = "hand", weight = 0.006, ahead = 40, aside = 80, round = 30, stiff = 0.3, strong = 12 }
     add { joint = "thigh", weight = 0.1, middle = { 0.12, -0.7, 0.7 }, ahead = 80, aside = 45, round = 50, stiff = 6, strong = 250 }
     add { joint = "shin", weight = 0.0465, aside = 10, round = 35, stiff = 4, strong = 200 }
-    add { joint = "foot", weight = 0.0145, ahead = 40, aside = 25, round = 25, stiff = 1.5, strong = 120 }
+    -- (a foot flat on the ground points 35 degrees down from the ankle to the ball; from there it goes 20 up and 50 down. From a
+    -- foot as modelled in heels, which points down already, the same range would let it fold back under)
+    add { joint = "foot", weight = 0.0145, middle = { 0, -0.77, 0.64 }, ahead = 35, aside = 25, round = 25, stiff = 1.5, strong = 120 }
   end
   rigs.solids = { humanoid = {
     build = 21, pieces = pieces,
-    muscles = { quick = 10, legs = 5, aside = 1.3, upright = 300, reach = 0.4, back = 0.3,
-                shaken = { off = 0.02, quick = 2.5, sway = 0.8, aside = 0.8, grip = 0.9, settle = 0.8 },
-                step = { from = 0.3, most = 0.6, over = 0.28, lift = 0.09 },
-                bumped = { share = 0.55, least = 0.5, again = 0.6 } },
+    muscles = { quick = 10, legs = 5, upright = 300, rights = 3, grips = 0.9, late = 0.1, reach = 0.4, back = 0.3,
+                shaken = { off = 0.02, quick = 2.5, settle = 0.8 },
+                step = { from = 0.1, most = 0.9, over = 0.28, lift = 0.09, round = 30, opens = 70 },
+                bumped = { share = 0.09, least = 0.5, again = 0.6 } },
   } }
 end
 

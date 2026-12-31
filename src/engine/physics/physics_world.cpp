@@ -387,6 +387,7 @@ struct PhysicsWorld::Impl {
         float weight = 0;                           // kg, of the whole
         JPH::BodyID hand;                           // what carries its first part, driven to where that should be...
         JPH::Ref<JPH::SixDOFConstraint> grip;       // ...and how it pulls; null: nothing does
+        Real over = 0;                              // the step it was last told to pull for (s)
     };
     std::unordered_map<RagdollId, Muscles> muscles; // of those that have any
     void letGo(Muscles& of) {
@@ -1349,11 +1350,11 @@ PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>&
     return id;
 }
 
-void PhysicsWorld::flexRagdoll(RagdollId id, const std::vector<Quat>& turned, Real quick) {
+void PhysicsWorld::flexRagdoll(RagdollId id, const std::vector<Quat>& turned, const std::vector<Real>& quick, bool recorded) {
     if (!impl || id >= impl->ragdolls.size() || !impl->ragdolls[id]) return;
     const std::unordered_map<RagdollId, Impl::Muscles>::const_iterator its = impl->muscles.find(id);
     JPH::Ragdoll& r = *impl->ragdolls[id];
-    if (its == impl->muscles.end() || turned.size() != r.GetBodyCount()) return;
+    if (its == impl->muscles.end() || turned.size() != r.GetBodyCount() || quick.size() != turned.size()) return;
     const JPH::RagdollSettings& made = *r.GetRagdollSettings();
     for (std::size_t i = 0; i < turned.size(); ++i) {
         const int joint = made.GetConstraintIndexForBodyIndex(static_cast<int>(i));
@@ -1364,26 +1365,28 @@ void PhysicsWorld::flexRagdoll(RagdollId id, const std::vector<Quat>& turned, Re
         c.SetSwingMotorState(JPH::EMotorState::Position);
         c.SetTwistMotorState(JPH::EMotorState::Position);
         // (Jolt's own "frequency" goes by the two parts at the joint, not by the whole arm that hangs from a shoulder)
-        const float w = static_cast<float>(quick), hold = its->second.beyond[i] * w * w;
+        const float w = static_cast<float>(quick[i]), hold = its->second.beyond[i] * w * w;
         JPH::MotorSettings pull;
         pull.mSpringSettings = JPH::SpringSettings(JPH::ESpringMode::StiffnessAndDamping, hold, 2 * hold / w);
         pull.SetTorqueLimit(most);
         c.GetSwingMotorSettings() = c.GetTwistMotorSettings() = pull;
         const std::size_t over = static_cast<std::size_t>(made.mSkeleton->GetJoint(static_cast<int>(i)).mParentJointIndex);
         const JPH::Quat aim = (toJolt(turned[over]).Conjugated() * toJolt(turned[i])).Normalized();
-        // A movement may go past the joint's range, and then the range goes with it: jammed at its end, the joint would turn the
-        // whole arm another way
+        // A recorded movement may go past the joint's range (`recorded`), and then the range goes with it: jammed at its end, the
+        // joint would turn the whole arm another way. After that the range closes behind the joint as it comes back, and never opens
         const JPH::SwingTwistConstraintSettings& range = static_cast<const JPH::SwingTwistConstraintSettings&>(*made.mParts[i].mToParent);
-        JPH::Quat bend = (c.GetConstraintToBody1().Conjugated() * aim * c.GetConstraintToBody2()).Normalized(), swing, twist;
+        JPH::Quat bend = recorded ? (c.GetConstraintToBody1().Conjugated() * aim * c.GetConstraintToBody2()).Normalized() : c.GetRotationInConstraintSpace(), swing, twist;
         if (bend.GetW() < 0) bend = -bend;
         bend.GetSwingTwist(swing, twist);
         const auto angle = [](float sine, float cosine) { return 2 * std::atan2(sine, cosine); };
-        constexpr float kSpare = 0.1f;   // (radians, for where the body is late)
-        const auto widen = [](float most, float is) { return std::min(std::max(most, is + kSpare), JPH::JPH_PI); };
-        c.SetNormalHalfConeAngle(widen(range.mNormalHalfConeAngle, std::abs(angle(swing.GetZ(), swing.GetW()))));
-        c.SetPlaneHalfConeAngle(widen(range.mPlaneHalfConeAngle, std::abs(angle(swing.GetY(), swing.GetW()))));
-        c.SetTwistMaxAngle(widen(range.mTwistMaxAngle, angle(twist.GetX(), twist.GetW())));
-        c.SetTwistMinAngle(-widen(-range.mTwistMinAngle, -angle(twist.GetX(), twist.GetW())));
+        const auto reaches = [&](float most, float now, float is) {
+            constexpr float kSpare = 0.1f;   // (radians, for where the body is late)
+            return std::max(most, recorded ? std::min(is + kSpare, JPH::JPH_PI) : std::min(now, is));
+        };
+        c.SetNormalHalfConeAngle(reaches(range.mNormalHalfConeAngle, c.GetNormalHalfConeAngle(), std::abs(angle(swing.GetZ(), swing.GetW()))));
+        c.SetPlaneHalfConeAngle(reaches(range.mPlaneHalfConeAngle, c.GetPlaneHalfConeAngle(), std::abs(angle(swing.GetY(), swing.GetW()))));
+        c.SetTwistMaxAngle(reaches(range.mTwistMaxAngle, c.GetTwistMaxAngle(), angle(twist.GetX(), twist.GetW())));
+        c.SetTwistMinAngle(-reaches(-range.mTwistMinAngle, -c.GetTwistMinAngle(), -angle(twist.GetX(), twist.GetW())));
         c.SetTargetOrientationBS(aim);
     }
 }
@@ -1398,6 +1401,7 @@ void PhysicsWorld::carryRagdoll(RagdollId id, const Carried& how, Real dt) {
     const std::unordered_map<RagdollId, Impl::Muscles>::iterator its = impl->muscles.find(id);
     if (its == impl->muscles.end()) return;
     Impl::Muscles& m = its->second;
+    if (how.pushed.lengthSquared() > 0) impl->bodies().AddForce(impl->ragdolls[id]->GetBodyID(0), toJolt(how.pushed));
     if (how.up <= 0 && how.aside <= 0 && how.upright <= 0) {
         impl->letGo(m);
         return;
@@ -1415,6 +1419,9 @@ void PhysicsWorld::carryRagdoll(RagdollId id, const Carried& how, Real dt) {
         if (m.hand.IsInvalid()) return;
         JPH::SixDOFConstraintSettings grip;   // (free to go anywhere: only its springs pull)
         grip.mPosition1 = grip.mPosition2 = here;
+        const JPH::Quat own = (impl->bodies().GetRotation(part) * toJolt(how.stands).Conjugated()).Normalized();
+        grip.mAxisX2 = own.RotateAxisX();
+        grip.mAxisY2 = own.RotateAxisY();
         m.grip = static_cast<JPH::SixDOFConstraint*>(impl->bodies().CreateConstraint(&grip, m.hand, part));
         for (int axis = 0; axis < JPH::SixDOFConstraintSettings::Num; ++axis)
             m.grip->SetMotorState(static_cast<JPH::SixDOFConstraintSettings::EAxis>(axis), JPH::EMotorState::Position);
@@ -1423,15 +1430,25 @@ void PhysicsWorld::carryRagdoll(RagdollId id, const Carried& how, Real dt) {
     for (int axis = 0; axis < JPH::SixDOFConstraintSettings::Num; ++axis) {
         const bool turns = axis >= JPH::SixDOFConstraintSettings::NumTranslation;
         const bool aside = axis == JPH::SixDOFConstraintSettings::TranslationX || axis == JPH::SixDOFConstraintSettings::TranslationZ;
-        const float w = aside ? static_cast<float>(how.quickAside) : quick;
+        const Real own = aside ? how.quickAside : axis == JPH::SixDOFConstraintSettings::RotationY ? how.quickRound : 0;
+        const float w = own > 0 ? static_cast<float>(own) : quick;
         const float hold = (turns ? m.beyond.front() : m.weight) * w * w;
         JPH::MotorSettings& pull = m.grip->GetMotorSettings(static_cast<JPH::SixDOFConstraintSettings::EAxis>(axis));
         pull.mSpringSettings = JPH::SpringSettings(JPH::ESpringMode::StiffnessAndDamping, hold, 2 * hold / w);
-        if (turns) pull.SetTorqueLimit(static_cast<float>(how.upright));
+        // (Jolt turns it about the part's own axes)
+        if (turns) pull.SetTorqueLimit(static_cast<float>(axis == JPH::SixDOFConstraintSettings::RotationY ? how.round : how.upright));
         else pull.SetForceLimit(static_cast<float>(aside ? how.aside : how.up));
     }
     m.grip->SetTargetOrientationBS(toJolt(how.turned).Normalized());
     impl->bodies().MoveKinematic(m.hand, toJoltR(to), JPH::Quat::sIdentity(), static_cast<float>(dt));
+    m.over = dt;
+}
+
+std::optional<Real> PhysicsWorld::ragdollCarried(RagdollId id) const {
+    if (!impl) return {};
+    const std::unordered_map<RagdollId, Impl::Muscles>::const_iterator its = impl->muscles.find(id);
+    if (its == impl->muscles.end() || its->second.grip == nullptr || its->second.over <= 0) return {};
+    return static_cast<Real>(its->second.grip->GetTotalLambdaMotorTranslation().GetY()) / its->second.over;
 }
 
 PhysicsBodyId PhysicsWorld::ragdollBody(RagdollId id, int part) const {

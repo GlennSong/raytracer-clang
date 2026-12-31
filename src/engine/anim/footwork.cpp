@@ -15,7 +15,7 @@ struct Placed {
 };
 Placed placed(const Footwork::Part& part, const Standing& to, const Vec3& p, Real now) {
     const Real way = part.way(now);
-    const Vec3 was = part.from.place(p);
+    const Vec3 was = part.held ? part.held->ankle : part.from.place(p);
     return {was + (to.place(p) - was) * way, part.from.turn + (to.turn - part.from.turn) * way};
 }
 
@@ -26,6 +26,7 @@ void leave(Footwork::Part& part, const Standing& to, const Vec3& p, Real now, Re
     part.from.by = is.at - part.from.turned().rotate(p);
     part.since = since;
     part.over = over;
+    part.held.reset();
 }
 
 }  // namespace
@@ -36,15 +37,21 @@ bool Footwork::under(Real now) const {
     return std::any_of(feet.begin(), feet.end(), [&](const Part& p) { return now < p.since + p.over; });
 }
 
-void stepTo(Footwork& footwork, const LimbRig& rig, const Skeleton& skeleton, const Pose& pose, const Standing& to, size_t first, Real now, Real over) {
+void stepTo(Footwork& footwork, const LimbRig& rig, const Skeleton& skeleton, const Pose& pose, const Standing& to, size_t first, Real now, Real over, bool holds) {
     const std::vector<Mat4> bones = worldJointMatrices(skeleton, pose);
+    Pose is = pose;
+    standAt(footwork, rig, skeleton, now, is);
+    const std::vector<Mat4> there = worldJointMatrices(skeleton, is);
+    const std::vector<Quat> turns = jointTurns(skeleton, is);
     footwork.feet.resize(rig.limbs.size());
     Real since = now + over;
     for (size_t l = 0; l < rig.limbs.size(); ++l) {
         const Limb& limb = rig.limbs[l];
         if (!limb.leg) continue;
         leave(footwork.feet[l], footwork.to, placeOf(bones, limb.end), now, l == first ? now : since, over);
-        if (l != first) since += over;
+        if (l == first) continue;
+        if (holds) footwork.feet[l].held = Footwork::Part::Held{placeOf(there, limb.end), turns[static_cast<size_t>(limb.end)]};
+        since += over;
     }
     leave(footwork.hips, footwork.to, placeOf(bones, rig.hips), now, now, since - now);
     footwork.to = to;
@@ -99,20 +106,24 @@ void joinAt(Footwork& footwork, const LimbRig& rig, const Skeleton& skeleton, co
     footwork.to.by = Vec3(slid.x, 0, slid.z);
 }
 
-bool turnBack(Footwork& footwork, const LimbRig& rig, const Skeleton& skeleton, const Pose& clip, Real turns, Real now, Real over) {
-    if (footwork.to.turn == 0 || footwork.under(now) || turns <= 0) return false;
+void turnBy(Footwork& footwork, const LimbRig& rig, const Skeleton& skeleton, const Pose& clip, Real by, Real now, Real over) {
     const Vec3 hips = placeOf(worldJointMatrices(skeleton, clip), rig.hips), is = footwork.to.place(hips);
     Standing to;
-    to.turn = footwork.to.turn - std::clamp(footwork.to.turn, -turns, turns);
+    to.turn = footwork.to.turn + by;
     const Vec3 slid = is - to.turned().rotate(hips);
     to.by = Vec3(slid.x, footwork.to.by.y, slid.z);
     // (turning left, the left foot goes first: it opens the way)
     size_t first = rig.limbs.size();
     for (size_t l = 0; l < rig.limbs.size(); ++l) {
         const Limb& limb = rig.limbs[l];
-        if (limb.leg && (first == rig.limbs.size() || (limb.sole.front().in(skeleton.bindWorld()).x > 0) == (footwork.to.turn < 0))) first = l;
+        if (limb.leg && (first == rig.limbs.size() || (limb.sole.front().in(skeleton.bindWorld()).x > 0) == (by > 0))) first = l;
     }
     stepTo(footwork, rig, skeleton, clip, to, first, now, over);
+}
+
+bool turnBack(Footwork& footwork, const LimbRig& rig, const Skeleton& skeleton, const Pose& clip, Real turns, Real now, Real over) {
+    if (footwork.to.turn == 0 || footwork.under(now) || turns <= 0) return false;
+    turnBy(footwork, rig, skeleton, clip, -std::clamp(footwork.to.turn, -turns, turns), now, over);
     return true;
 }
 
@@ -141,7 +152,8 @@ void standAt(const Footwork& footwork, const LimbRig& rig, const Skeleton& skele
         Placed at = placed(part, footwork.to, placeOf(bones, limb.end), now);
         const Real gone = std::clamp((now - part.since) / part.over, Real(0), Real(1));
         at.at = at.at + up * (footwork.lift * std::sin(PI * gone));
-        feet.push_back({&limb, at.at, Quat::fromAxisAngle(up, at.turn) * turns[static_cast<size_t>(limb.end)]});
+        const Quat clip = turns[static_cast<size_t>(limb.end)];
+        feet.push_back({&limb, at.at, part.held ? Quat::slerp(part.held->turned, footwork.to.turned() * clip, part.way(now)) : Quat::fromAxisAngle(up, at.turn) * clip});
         shift = std::min(shift, legRoom(limb, there, at.at));
     }
     slideJoint(skeleton, rig.hips, up * shift, pose);

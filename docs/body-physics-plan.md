@@ -194,8 +194,8 @@ The dodge covers only cars now. It becomes one rule for anything that comes at s
 
 ## The order of work
 
-Each piece ends with something to look at and is checked before the next. Where the last column is bold (pieces 4, 4a, 4b, 5,
-8 and 10), I would stop for you to look.
+Each piece ends with something to look at and is checked before the next. Where the last column is bold (pieces 4, 4a, 4b, 4f,
+5, 8 and 10), I would stop for you to look.
 
 ### Part A: her body gets weight
 
@@ -206,9 +206,11 @@ Each piece ends with something to look at and is checked before the next. Where 
 | 3 | **Pushes.** Sway, step, or fall, braced as the phone app has her | you walk into her, throw crates at her, and hit her with a car |
 | 4 | **Getting up,** from her front and from her back | **she gets up and goes on with what she was doing** |
 | 4a | **Sensing her balance.** Her footprint and the dot are worked out and drawn on the floor, with a tick box in the Debug window. Nothing about how she moves changes. *Built, ADR-0832* | **her footprint and the dot while she dances, sways and is pushed: you can judge whether the idea is right before anything depends on it** |
-| 4b | **Through her feet.** The hold gets its limit, for leaning and for twisting; she steps when the dot leaves the footprint, and round when she is twisted; she falls when no step would do. All at once, because with a weaker hold and no better steps she would only fall more | **shoot her in the stomach and she stumbles back; kick her from the side, with her feet together and apart** |
+| 4b | **Through her feet.** The hold gets its limit, for leaning and for twisting; she steps when the dot leaves the footprint, and round when she is twisted; she falls when no step would do. All at once, because with a weaker hold and no better steps she would only fall more. *Built, ADR-0833; Glenn tried it: "she stumbles and gets back up and continues to dance". What he found wrong, her joints and how she gets up, is ADR-0834* | **shoot her in the stomach and she stumbles back; kick her from the side, with her feet together and apart** |
 | 4c | **Her body helps.** Hips and arms against the fall, getting low, and a sense that comes a little late. These are postures in Lua, in the same form as her falls | she throws out her arms, or drops, and is saved by it |
 | 4d | **Only the limb that is hit gives way** | shoot her hand: the arm flies back and turns her |
+| 4e | **Balls to throw.** A tennis ball, a football (soccer), a basketball and a heavy exercise ball, each with its real size, weight and bounce. You pick one up, carry it and throw it, harder the longer you hold. Picking up and carrying are there already (`CarrySystem`, `carry_items.lua`): the balls are lines in that list, and the throw and the bounce are new. *Asked for by Glenn, 2026-12-31* | you throw a basketball at her and she sways or steps; a tennis ball hardly moves her; she knocks one away with an arm as she dances |
+| 4f | **Pulling somebody along.** Your hand takes hold of the hand, wrist, ankle or foot you point at, with a grip that gives out at some force. The pull goes through her arm or leg into her body, and her balance does the rest: she leans, steps after you, stumbles, or falls and is dragged. She gets up once you let go. *Asked for by Glenn, 2026-12-31* | **you take her by the wrist and walk off with her; you pull a leg from under her** |
 
 All of this is for everybody on the shared bones, city people included, because it goes by their own feet and weight.
 
@@ -216,7 +218,7 @@ All of this is for everybody on the shared bones, city people included, because 
 
 | | Piece | What you will see |
 |---|---|---|
-| 5 | **The player can be any character,** named in the level. On foot first: stand, walk, run, turn, jump, land, crouch, in third person. Which movement plays at what speed is a table in Lua. The city player goes first, because there is a "before" to compare with; then Catherine | **you walk the city player, and then Catherine, around a small course with a slope, steps and crates** |
+| 5 | **The player can be any character,** named in the level. On foot first: stand, walk, run, turn, jump, land, crouch, in third person. Which movement plays at what speed is a table in Lua. The city player goes first, because there is a "before" to compare with; then Catherine | **you walk the city player, and then Catherine, around a small course with a slope, steps and crates**. The course is there already: the physics gym in `labs/character_push_lab.json` |
 | 6 | **Pushes reach the player,** through the one rule for hard hits that is there now | you run into things and stumble; a car floors you |
 
 ### Part C: the old way goes
@@ -302,7 +304,10 @@ Glenn accepted these as I had put them forward, and expects to learn as we go: "
 ## Settled about balance, 2026-12-31
 
 1. **Balance comes before walking her.** Glenn: "balance is more fundamental I believe". What makes her stumble is also what will keep her up when you walk her into things.
-2. **A kick does not always floor her.** Glenn: "she should be able to survive a kick and not go limp everytime." It depends on how she stands. Today the kick is tuned to floor her every time; the test that holds it to that goes with 4b.
+2. **A kick does not always floor her.** Glenn: "she should be able to survive a kick and not go limp everytime." It depends on how she stands. Since 4b she keeps her feet after 30 kicks of 32.
+3. **The movements written by hand are stand-ins.** Glenn: "we're still in a prototype phase... so I would assume in the end we actually build it with data sets for her animation." How she falls and gets up is a list of postures in `falls.lua` for now. Recorded movements
+   will take their place: getting up from her front, from her back, and from sitting on a step, to begin with. There are none yet. Her balance, how far her joints go, her muscles, and fitting to the ground (ADR-0835) work on whatever movement is asked for, so they stay. So
+   the postures need to be good enough to try the rest with, and no better.
 
 ## Not in this plan
 
@@ -311,7 +316,7 @@ Glenn accepted these as I had put them forward, and expects to learn as we go: "
 - Holding a planted foot still in the dance. Glenn, after trying 4a: "can this help prevent her feet from sliding?" The engine now knows which parts of a sole are down, which this needs, but it would change the dance too. With a foot
   within 1 cm of the floor the recording drifts 4 to 5 cm a second as a rule, and more than 50 cm a second a tenth of the time, part of which is real steps and pivots.
 - Her hands pushing her skirt, and two people's hair or clothes touching.
-- Fighting, carrying someone, or being dragged.
+- Fighting, or carrying someone. (Being pulled and dragged was on this list too, until Glenn asked for it: piece 4f.)
 - Sitting down on any chair by herself, as she does in the phone app. Piece 7 gives her the player's seats only.
 - What she decides to do, beyond getting out of the way and bracing (piece 10). That belongs to the one brain. So do fear, anger, and remembering who kicked her.
 - Recording what you do with her: step 8 of the first plan, next after this.

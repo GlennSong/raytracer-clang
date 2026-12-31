@@ -38,6 +38,7 @@ struct LimbRig {
     int hips = -1;
     std::vector<Quat> rest;           // per joint, its turn at rest
     Real leg = 0;                     // from the hip to the ground (the file's metres)
+    Real opens = 0;                   // the furthest its clothes let the thighs apart (radians; 0: as far as the hips do)
     std::vector<int> skirt;           // the joints of what it wears round its thighs (character_kit.h, `with_thighs`)
 };
 // `meshes`: the skin, in the skeleton's rest pose, from which the soles and palms are read

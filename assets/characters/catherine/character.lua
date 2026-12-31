@@ -9,6 +9,7 @@ character = {
   as_made = true,                 -- every mesh, in the file's own materials and pictures
   height = 1.911,                 -- m, to the top of her cap: 6'0" of her and 4.5 % of cap, as the phone app has her
   stride = 30,                    -- degrees her thighs open in a walk or a run made for others: her dress is tight (ADR-0825)
+  gives = 45,                     -- ...and the furthest it lets them, when she puts a foot out to stay up (ADR-0834)
   -- Her bones that no other character has, by how their names begin. Those everyone shares are sorted in rigs.lua.
   sets = {
     -- Her hair: ten locks, each a chain of two or three bones, springing back to how it is styled (ADR-0826). `spring` and

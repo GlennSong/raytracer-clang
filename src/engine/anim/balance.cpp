@@ -21,9 +21,14 @@ Balance balanceOf(const std::vector<Vec3>& touching, Real floor, const Vec3& wei
     }
     if (!touching.empty()) out.floor = high;
     out.footprint = convexHull(soles);
-    const Real topples = std::sqrt(std::max(weight.y - out.floor, Real(0)) / gravity);
+    const Real topples = out.topples(gravity);
     out.heads = Vec2(weight.x + goes.x * topples, weight.z + goes.z * topples);
     return out;
+}
+
+Real Balance::topples(Real gravity) const {
+    constexpr Real kLow = 0.1;   // (m: lower than that nobody is balancing)
+    return std::sqrt(std::max(weight.y - floor, kLow) / gravity);
 }
 
 Real insideBy(const Poly2& outline, const Vec2& p) {
