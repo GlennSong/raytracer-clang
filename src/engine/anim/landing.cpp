@@ -11,8 +11,6 @@ namespace anim {
 
 namespace {
 
-Vec3 placeOf(const std::vector<Mat4>& bones, int joint) { return bones[static_cast<size_t>(joint)].transformPoint(Vec3(0, 0, 0)); }
-
 constexpr int kAlong = 14, kRound = 24;   // places on a roll of skin: along its line, and round it
 
 }  // namespace

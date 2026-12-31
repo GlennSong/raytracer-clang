@@ -102,8 +102,10 @@ public:
 
     void setLinearVelocity(PhysicsBodyId id, const Vec3& velocity);
     // A hand `across` metres wide goes from `from` along `way`, and gives the first thing it meets a blow of `impulse` (N s) that
-    // way, where it meets it. True if that was something that can move; a wall, or what is driven, is in the way.
-    bool push(const Vec3& from, const Vec3& way, Real across, Real impulse);
+    // way, where it meets it. True if that was something that can move; a wall, or what is driven, is in the way. Of somebody's
+    // body it is the part it reaches that has the most hanging from it: an arm in front of a chest does not stop it. The hand goes
+    // at `speed` (m/s), and sends nothing off faster than that, however light it is; 0 leaves that open.
+    bool push(const Vec3& from, const Vec3& way, Real across, Real impulse, Real speed = 0);
     // A dynamic body's weight (its inertia scaled to match) and its air drag (< 0: left as it is). A part knocked off a
     // car is a box of the shape's density -- a door weighed what a slab of water would (ADR-0353).
     void setBodyMass(PhysicsBodyId id, Real kg, Real linearDamping = -1, Real angularDamping = -1);
@@ -166,6 +168,8 @@ public:
     // standing, which is what keeps a crouched player under a ledge crouched.
     bool setCharacterHeight(CharacterId id, Real halfHeight, Real radius);
     Vec3 characterPosition(CharacterId id) const;
+    // Whether its last move brought it up against one of `bodies`
+    bool characterMeets(CharacterId id, const std::vector<PhysicsBodyId>& bodies) const;
     // IS ANY DYNAMIC BODY (a crate, a ragdoll's block, a car on its wheels) within the box `halfExtent` about `centre`,
     // among what a character can touch? A character with none near can be moved on any thread, alongside others: it
     // pushes nothing (ADR-0562).
@@ -260,6 +264,8 @@ public:
         Vec3 velocity, spin;        // how it moves as it is made, besides the whole's (m/s, radians/s)
     };
     RagdollId addRagdoll(const std::vector<RagdollPart>& parts, const Vec3& velocity);
+    // Where the middle of the weight of a part with that `hull` is (the middle of the points, if they make no solid)
+    Vec3 middleOfHull(const std::vector<Vec3>& hull) const;
     void removeRagdoll(RagdollId id);
     // A part as a body of the world
     PhysicsBodyId ragdollBody(RagdollId id, int part) const;
@@ -271,9 +277,18 @@ public:
     // (world, one a part), as a spring that swings `quick` radians a second and is damped so that it does not swing past, with
     // no more than its strength. A spring comes 2 / quick seconds late.
     void flexRagdoll(RagdollId id, const std::vector<Quat>& turned, Real quick);
-    // ...and its first part is carried to `at`, turned so, by the end of the next step, with at most that much force (N) and
-    // torque (N m) from outside. 0 of both: nothing carries it.
-    void carryRagdoll(RagdollId id, const Vec3& at, const Quat& turned, Real quick, Real force, Real torque, Real dt);
+    // ...and its first part is carried from outside, as its legs would: to `at` by the end of the next step, and turned towards
+    // `turned` (a spring too: it comes late).
+    struct Carried {
+        Vec3 at;
+        Quat turned;
+        Real quick = 0, quickAside = 0;   // how readily, up and down and turning; and sideways (radians a second)
+        Real up = 0, aside = 0;           // with at most that much force (N)
+        Real upright = 0;                 // ...and torque (N m). 0 of all three: nothing carries it
+    };
+    void carryRagdoll(RagdollId id, const Carried& how, Real dt);
+    // How well its parts grip what they touch (0: they slide)
+    void gripRagdoll(RagdollId id, Real friction);
 
     // --- A hanging part (ADR-0826) ------------------------------------------
     // Something small that swings from a thing that moves: a zip's pull, an earring. It is a weight on a joint, and what it

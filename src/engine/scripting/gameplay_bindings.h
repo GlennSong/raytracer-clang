@@ -78,7 +78,7 @@ struct GameplayContext {
     // holds fire then, so a click on a panel is not a shot. Defaults true.
     bool pointerFree = true;
     // physics.push (PhysicsWorld::push). Empty (no physics here): nothing is pushed.
-    std::function<bool(const Vec3& from, const Vec3& way, double across, double impulse)> push;
+    std::function<bool(const Vec3& from, const Vec3& way, double across, double impulse, double speed)> push;
     // The control channel's verbs (ADR-0253). control.run(line) runs any verb on `commands`;
     // control.command{...} hands its `run` function (a registry ref) to `addCommand`, which registers it owned by
     // the calling script and answers "" or why it was refused. Null / empty = control.* errors.
@@ -107,9 +107,10 @@ struct GameplayContext {
 //               color=, emission=}                       -- a dynamic physics cube
 //   spawn.model{mesh=, position=, color=, metallic=, roughness=, script=}
 //                                                        -- a procgen mesh entity
-//   physics.push{from=, along=, reach=, across=, impulse=}
+//   physics.push{from=, along=, reach=, across=, impulse=, speed=}
 //     -- push the first thing a hand `across` metres wide meets within `reach` metres that way, with so many newton
-//        seconds. True if it was something that can move
+//        seconds, but send nothing off faster than the hand's own `speed` (m/s; 0 or left out: no limit). True if it was
+//        something that can move
 //   sound.play{clip=, volume=, pitch=, position=, range=, music=}
 //     -- fire a sound cue (PlaySound on the EventBus). `clip` is a file path
 //        or a name registered via AudioSystem::registerClip (procedural PCM).

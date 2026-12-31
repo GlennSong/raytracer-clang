@@ -298,7 +298,7 @@ int l_physics_push(lua_State* L) {
     const Vec3 from = fieldVec3(L, 1, "from"), along = fieldVec3(L, 1, "along");
     const double reach = optField(L, 1, "reach", 0.0), across = optField(L, 1, "across", 0.1), impulse = optField(L, 1, "impulse", 0.0);
     const bool aims = along.lengthSquared() > 0 && reach > 0;
-    lua_pushboolean(L, aims && g->push && g->push(from, normalize(along) * reach, across, impulse));
+    lua_pushboolean(L, aims && g->push && g->push(from, normalize(along) * reach, across, impulse, optField(L, 1, "speed", 0.0)));
     return 1;
 }
 

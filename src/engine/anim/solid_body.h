@@ -36,6 +36,7 @@ struct SolidPiece {
 struct SolidBody {
     std::vector<SolidPiece> pieces;
     RigTable::Muscles muscles;
+    Real tall = 0;                    // how tall it stands (the file's metres)
     Real weight = 0;                  // kg at the file's size; it goes with the square of the size
     int find(const std::string& role) const;   // -1: none
 };

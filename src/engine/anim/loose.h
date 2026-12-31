@@ -64,6 +64,24 @@ struct SoftNet {
     };
     std::vector<Strand> strands;      // all as long as one another where they are `round`
 
+    // The skin a round net lies on. Each point is under a patch of it, and moves as all skin does, with several bones at once:
+    // where a leg folds, it is not where any one of them would have it.
+    struct Under {
+        struct Corner {               // of the patch
+            int strand = 0, row = 0;
+            Real share = 0;           // how much of what is straight over the point is that corner's
+        };
+        Corner over[3];
+        Real off = 0;                 // how far out from it the patch is, as modelled (the file's metres)
+        struct Pull {
+            int joint = -1;
+            Real share = 0;
+            Vec3 at, out;             // where it is and which way it faces, in that joint's space
+        };
+        std::vector<Pull> pulls;
+    };
+    std::vector<Under> skin;
+
     // ITS KNOTS, strand by strand: a round net's top, which goes with the body; the joints; the tip. A strand by itself goes
     // with the body by its first joint.
     size_t first() const { return round ? 1 : 0; }   // which knot of a strand its first joint is
@@ -75,6 +93,9 @@ SoftNet softNet(const SoftRule& rule, const std::vector<int>& joints, const Skel
 // none of it lies further in from the line between the two beside it than it was modelled, as a band round two poles. (Only
 // joints that hang from the same one.)
 void tighten(const SoftNet& net, const Skeleton& skeleton, Pose& pose);
+// Pushes the joints of a round net out until all of it is as far off the skin under it as it was modelled. (Only joints that
+// hang from none of the net's own. Turning them as the net then lies closed a fold a little, and let skin out in the dance.)
+void clearSkin(const SoftNet& net, const Skeleton& skeleton, Pose& pose);
 // Where its knots are when its joints are at `bones`
 std::vector<Vec3> netKnots(const SoftNet& net, const std::vector<Mat4>& bones);
 // How each of its joints is turned from where the net is held, strand by strand, with its knots at `now` in place of `held`

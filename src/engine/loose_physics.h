@@ -22,13 +22,21 @@ public:
     // The physics has just done its step to `now`: notes in `who` what that did, and sends what holds the parts to where it is
     // when the next step, of `dt`, ends. After a jump of the clip, or of the character, everything is put there instead.
     void step(PhysicsWorld& physics, PosedCharacter& who, Real now, Real dt);
+    // Somebody at `from`, who goes at `velocity`, is up against it: on its feet, it is pushed the way they go
+    void bump(PhysicsWorld& physics, const PosedCharacter& who, const Vec3& from, const Vec3& velocity, Real now, Real dt);
     // ...and `who` goes as it plays again
     void letGo(PhysicsWorld& physics, PosedCharacter* who);
 
 private:
     void fall(PhysicsWorld& physics, PosedCharacter& who, Real now, Real dt);
     void pull(PhysicsWorld& physics, PosedCharacter& who, Real then, Real dt, bool taken);
-    bool lostFooting(const PosedCharacter& who) const;
+    void catchItself(PosedCharacter& who, Real then, Real dt, Real gravity);
+    bool lostFooting(const PosedCharacter& who, const Vec3& hips) const;
+    // Off its feet (ADR-0831): it goes down, gets on with that (true: to the next part of it, which pulls elsewhere), and its
+    // muscles pull towards how it holds itself meanwhile
+    void goDown(PosedCharacter& who, Real now);
+    bool moveDown(const PhysicsWorld& physics, PosedCharacter& who, Real now, Real dt);
+    void pullDown(PhysicsWorld& physics, PosedCharacter& who, Real then, Real dt);
     void giveBack(PhysicsWorld& physics, PosedCharacter& who, Real now);
     void noteBody(PhysicsWorld& physics, PosedCharacter& who, Real now);
     void make(PhysicsWorld& physics, const PosedCharacter& who, const Holding& held);
@@ -41,7 +49,12 @@ private:
     std::vector<uint32_t> driven_;    // ...per SolidBody::pieces, while they are driven; none when there is no net to meet them
     std::optional<uint32_t> body_;    // ...of the body the physics has, its parts in the order of SolidBody::pieces
     bool wasLimp_ = false;            // ...which had no muscles at the last step
-    std::vector<BonePlace> sought_;   // ...and where they last pulled towards
+    Real shaken_ = 0;                 // ...how much something has knocked it off its movement (1: just now)
+    Real off_ = 0;                    // ...and how far off it was then (m, on average over its weight, sideways)
+    Real stepped_ = -1;               // ...when it last put a foot out (-1: it did not)
+    Real bumped_ = -1;                // ...when somebody last walked into it (-1: nobody did)
+    Vec3 stepsBy_;                  // ...how far its movement had to go then to where that took it (in the world)
+    std::vector<BonePlace> sought_, soughtBefore_;   // ...and where they last pulled towards, and the time before that
     Holding sent_;                    // where all of it was last sent...
     Real at_ = -1;                    // ...for this moment
     bool placed_ = true;              // ...and whether it was put there

@@ -5,10 +5,13 @@
 // component says what plays; systems/character_system.h plays it. Its pose is built up in one place and in one order
 // (poseAt, ADR-0823). `now` everywhere is the character's own clock: seconds since it began.
 
+#include "anim/balance.h"
+#include "anim/footwork.h"
 #include "anim/gaze.h"
 #include "anim/limbs.h"
 #include "anim/loose.h"
 #include "anim/playing.h"
+#include "anim/posture.h"
 #include "anim/rig_roles.h"
 #include "anim/skeleton.h"
 #include "anim/solid_body.h"
@@ -106,7 +109,19 @@ struct PosedCharacter {
     // By its MUSCLES (ADR-0828) the physics has it as well, but every joint pulls towards what it plays. Limp comes first, and
     // knocked off its feet it goes limp by itself.
     bool muscled = false;
-    bool takenByPhysics() const { return solid != nullptr && !solid->pieces.empty() && (limp || muscled); }
+    bool takenByPhysics() const { return solid != nullptr && !solid->pieces.empty() && (limp || muscled || down); }
+    // KNOCKED OFF ITS FEET (ADR-0831; none: it stands): its muscles hold it braced as it goes over, give as it lands, and are at
+    // ease while it lies; then it gets up, and goes on with what it plays. Moments; -1: not yet.
+    struct Down {
+        Real since = 0;               // it began to fall
+        Real landed = -1;             // the first of it met the ground
+        Real held = 0;                // the last moment something was under it
+        Real calm = 0;                // for how long nothing of it has moved
+        bool back = false;            // it is on its back
+        Real rises = -1;              // it began to get up...
+        anim::Standing stands;        // ...here (in the skeleton's space; `by` is on the ground there)
+    };
+    std::optional<Down> down;
     struct Fallen {
         anim::Pose pose;              // what no piece moves (fingers, a face) is so: as it plays now, or did when it went limp
         std::vector<BonePlace> before, after;   // each piece's joint in the world, at the last two steps...
@@ -120,9 +135,23 @@ struct PosedCharacter {
         std::vector<Quat> turned;     // per joint, in its own space
         Vec3 slid;                    // the first piece's, in its parent's space
         Real from = 0, over = 0;      // seconds
+        bool steps = false;           // its feet are not off: they get there by stepping (`footwork`)
         Real left(Real now) const { return over > 0 ? 1 - smoothstep01(std::clamp((now - from) / over, Real(0), Real(1))) : 0; }
     };
     std::optional<Back> back;
+    // ITS BALANCE at the end of the physics' last step (ADR-0832; none: it is off its feet, or nobody has worked it out). What it
+    // plays is taken to be balanced, though a recording rarely is to the centimetre and a dancer leans on purpose. So what counts
+    // is how far its weight is heading from where that would take it, laid out from where what it plays leans.
+    struct Poise {
+        anim::Balance is, plays;      // as its body is, and as what it plays would have it. The same, unless the physics has it
+        Vec2 leans;                   // where in its footprint what it plays has its weight: at most StanceRules::leans of the way out
+        Vec2 dot;                     // ...and where its weight is heading, from there
+        Real inside = 0;              // how far that is inside its footprint (m; below 0: outside, and only a step helps)
+    };
+    std::optional<Poise> poise;
+    std::vector<Vec3> heavy;          // per solid piece, the middle of its weight, in its joint's space (the file's metres);
+                                      // empty: the physics has not been asked yet
+    anim::Footwork footwork;          // where on the floor its movement goes on, since it was pushed off its spot (ADR-0830)
     std::vector<Mat4> bones;         // its last pose: where each bone is, in the skeleton's space
     Real shownAt = -1;                // the moment its meshes were last given (-1: none)...
     bool jumped = false;              // ...and whether something has changed at a stroke since
@@ -165,8 +194,26 @@ void beginFall(PosedCharacter& who, Real now, const std::vector<BonePlace>& ther
 std::vector<BonePlace> soughtAt(PosedCharacter& who, Real now);
 // The physics lets it go at `now`, and it plays on from the pose it is in
 void endFall(PosedCharacter& who, Real now);
+// It has to put a foot out to stay up: from `now` its movement goes on `by` further over the floor (in the world), the foot that
+// catches it first. False: there is no ground there to step on.
+bool stepAside(PosedCharacter& who, const Vec3& by, Real now);
+// What it does while it is `down`, and how readily its muscles answer (times a second)
+anim::Rising downAt(const PosedCharacter& who, Real now);
+// Which of its solid pieces is its chest, and the way that faces, as the physics has it (in the world)
+size_t chestOf(const PosedCharacter& who);
+Vec3 chestFaces(const PosedCharacter& who);
+// It has lain long enough at `now`, and gets up from where its pieces are
+void beginRising(PosedCharacter& who, Real now);
+// It is on its feet at `now`, and steps back into what it plays
+void standUp(PosedCharacter& who, Real now);
+// A step round towards the way its movement faces, if it does not yet
+void faceAgain(PosedCharacter& who, Real now);
 // How far the lower of its feet is down, as the physics has them: 1 on the ground .. 0 in the air (StanceRules::lifted)
 Real footDown(const PosedCharacter& who);
+// Its balance at `now`, the end of a step of `dt`: none while it is down or limp. Changes nothing of it.
+std::optional<PosedCharacter::Poise> poiseAt(const PosedCharacter& who, Real now, Real dt, Real gravity);
+// ...drawn on the ground: its footprint white, where what it plays leans grey, and its dot green inside the footprint and red outside
+void drawPoise(const PosedCharacter& who, DebugDraw& out);
 // How far each of that net's joints is from where it is held, with its knots at `now`
 std::vector<PosedCharacter::Drift> driftsOf(const PosedCharacter& who, size_t net, const Holding::Net& held, const std::vector<Vec3>& now);
 // That pose as the renderer is given it (posed_mesh.h's rows)

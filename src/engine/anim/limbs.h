@@ -50,6 +50,14 @@ void limitFolds(const LimbRig& rig, const Skeleton& skeleton, Pose& pose, const 
 // Bends the limb so that its wrist or ankle is at `end`, or as near as it reaches. The knee or elbow keeps to the side it is
 // on, and the hand or foot keeps the way it is turned.
 void bringEnd(const LimbRig& rig, const Limb& limb, const Skeleton& skeleton, const Vec3& end, Pose& pose);
+// The parts those are made of. Where a joint is; turned until it is turned `to`; slid by so much, with all that hangs from it
+Vec3 placeOf(const std::vector<Mat4>& bones, int joint);
+// The frame whose x is `x`, and whose z is as near `z` as that lets it be: a bone and its hinge, say
+Quat hingedFrame(const Vec3& x, const Vec3& z);
+void turnTo(const Skeleton& skeleton, int joint, const Quat& to, Pose& pose);
+void slideJoint(const Skeleton& skeleton, int joint, const Vec3& by, Pose& pose);
+// How far the hips could go up (below 0: must come down) before that leg would not reach with its ankle at `goal`
+Real legRoom(const Limb& limb, const std::vector<Mat4>& bones, const Vec3& goal);
 // The lowest point of a leg's sole
 Real soleHeight(const Limb& leg, const std::vector<Mat4>& bones);
 

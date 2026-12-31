@@ -8,23 +8,6 @@
 namespace engine {
 namespace anim {
 
-namespace {
-
-// The frame whose x is `x` and whose z is as near `z` as that lets it be
-Quat frameOf(const Vec3& x, const Vec3& z) {
-    const Vec3 a = normalize(x), c = normalize(z - a * dot(z, a)), b = cross(c, a);
-    Mat4 m;
-    const Vec3 columns[3] = {a, b, c};
-    for (int k = 0; k < 3; ++k) {
-        m.m[0][k] = columns[k].x;
-        m.m[1][k] = columns[k].y;
-        m.m[2][k] = columns[k].z;
-    }
-    return Quat::fromRotationMatrix(m);
-}
-
-}  // namespace
-
 int SolidBody::find(const std::string& role) const {
     for (size_t p = 0; p < pieces.size(); ++p)
         if (pieces[p].role == role) return static_cast<int>(p);
@@ -60,6 +43,7 @@ SolidBody solidBody(const RigTable& table, const RoleMap& roles, const Skeleton&
     sort();
 
     SolidBody out;
+    out.tall = tall;
     out.weight = table.build * tall * tall;
     out.muscles = table.muscles;
     std::vector<int> made(rules, -1);   // which piece came of each rule
@@ -126,14 +110,14 @@ SolidBody solidBody(const RigTable& table, const RoleMap& roles, const Skeleton&
         if (limb != limbs.limbs.end()) {
             // An elbow or a knee: from straight, which is the way of the upper half
             const Real half = (limb->least + limb->most) / 2;
-            own = frameOf(along[p], limb->hinge);
-            middle = frameOf(Quat::fromAxisAngle(limb->hinge, half).rotate(along[static_cast<size_t>(piece.parent)]), limb->hinge);
+            own = hingedFrame(along[p], limb->hinge);
+            middle = hingedFrame(Quat::fromAxisAngle(limb->hinge, half).rotate(along[static_cast<size_t>(piece.parent)]), limb->hinge);
             piece.ahead = (limb->most - limb->least) / 2;
         } else {
             const RigTable::Piece& rule = table.pieces[static_cast<size_t>(of[joint])];
             const Vec3 goes = normalize(rule.middle.lengthSquared() > 0 ? rule.middle : along[p]);
             // Ahead is about the body's own left where it points up, down or ahead; about upright where it points sideways
-            middle = frameOf(goes, std::abs(goes.x) > std::abs(goes.y) && std::abs(goes.x) > std::abs(goes.z) ? Vec3(0, 1, 0) : Vec3(1, 0, 0));
+            middle = hingedFrame(goes,std::abs(goes.x) > std::abs(goes.y) && std::abs(goes.x) > std::abs(goes.z) ? Vec3(0, 1, 0) : Vec3(1, 0, 0));
             own = Quat::between(goes, along[p]) * middle;
         }
         piece.own = (turns[joint].inverse() * own).normalized();

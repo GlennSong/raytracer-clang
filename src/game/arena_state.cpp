@@ -193,8 +193,8 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
         Vec3 hit;
         return d.lengthSquared() > 1e-8 && physSys.physicsWorld().castRay(from, d * 1.05, hit);
     });
-    scripts.setPush([&physSys](const Vec3& from, const Vec3& way, double across, double impulse) {
-        return physSys.physicsWorld().push(from, way, across, impulse);
+    scripts.setPush([&physSys](const Vec3& from, const Vec3& way, double across, double impulse, double speed) {
+        return physSys.physicsWorld().push(from, way, across, impulse, speed);
     });
     // A behaviour may `require` a library beside it (a prefab's script: model_moves.lua). Found as a recipe's
     // modules are, and watched once read, so an edit to the library reloads a watched level too.

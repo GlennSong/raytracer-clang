@@ -285,6 +285,65 @@ TEST_CASE(a_tight_skirt_spans_the_gap_between_two_legs) {
     CHECK_APPROX(at(pose, 0, 1).y, 0.0, 1e-9);
 }
 
+TEST_CASE(a_skirt_is_held_clear_of_skin_that_two_bones_move) {
+    // Two rows of twelve round a barrel of skin 1 cm inside them, which goes half with the hips and half with a thigh
+    constexpr int kRound = 12, kRings = 9;
+    constexpr Real kOut = 0.2, kSkin = 0.19;
+    anim::Skeleton bones;
+    const int hips = bones.addJoint("hips", -1, Transform()), thigh = bones.addJoint("thigh", hips, Transform());
+    std::vector<int> joints;
+    for (int row = 0; row < 2; ++row)
+        for (int i = 0; i < kRound; ++i) {
+            const Real a = TAU * i / kRound;
+            Transform at;
+            at.position = Vec3(kOut * std::sin(a), -0.1 - 0.1 * row, kOut * std::cos(a));
+            joints.push_back(bones.addJoint((row == 0 ? "top_" : "hem_") + std::to_string(i + 1), hips, at));
+        }
+    bones.finalize();
+    anim::SkinnedMesh skin;
+    for (int ring = 0; ring < kRings; ++ring)
+        for (int i = 0; i < 3 * kRound; ++i) {
+            const Real a = TAU * i / (3 * kRound);
+            Vertex v;
+            v.normal = Vec3(std::sin(a), 0, std::cos(a));
+            v.position = v.normal * kSkin + Vec3(0, -0.06 - 0.02 * ring, 0);
+            skin.bind.vertices.push_back(v);
+            VertexWeights w;
+            w.joints[0] = static_cast<uint16_t>(hips);
+            w.joints[1] = static_cast<uint16_t>(thigh);
+            w.weights[0] = w.weights[1] = 0.5f;
+            skin.influences.push_back(w);
+        }
+    anim::SoftRule rule;
+    rule.rows = {"top_", "hem_"};
+    rule.sinks = 0.01;
+    const anim::SoftNet net = anim::softNet(rule, joints, bones, {skin});
+    CHECK(!net.skin.empty());
+    if (net.skin.empty()) return;
+    const auto place = [&](const anim::Pose& pose, size_t strand, size_t row) { return pose.locals[static_cast<size_t>(net.strands[strand].joints[row])]; };
+
+    // As it was made, it stays
+    const anim::Pose made = anim::Pose::bind(bones);
+    anim::Pose pose = made;
+    anim::clearSkin(net, bones, pose);
+    for (size_t strand = 0; strand < static_cast<size_t>(kRound); ++strand) {
+        CHECK_APPROX((place(pose, strand, 1).position - place(made, strand, 1).position).length(), 0.0, 1e-6);
+        CHECK_APPROX(std::abs(place(pose, strand, 1).orientation.dot(place(made, strand, 1).orientation)), 1.0, 1e-6);
+    }
+
+    // The thigh comes forward by 10 cm, so the skin does by 5: at the front the skirt goes with it, corners and all between them,
+    // and it stays where it was at the back
+    pose.locals[static_cast<size_t>(thigh)].position = Vec3(0, 0, 0.1);
+    anim::clearSkin(net, bones, pose);
+    for (size_t row = 0; row < 2; ++row) {
+        const Vec3 front = place(pose, 0, row).position, beside = place(pose, 1, row).position;
+        CHECK(front.z > kOut + 0.048);
+        CHECK(front.z < kOut + 0.06);
+        CHECK(((front + beside) * 0.5).z > ((place(made, 0, row).position + place(made, 1, row).position) * 0.5).z + 0.045);
+        CHECK_APPROX((place(pose, kRound / 2, row).position - place(made, kRound / 2, row).position).length(), 0.0, 1e-6);
+    }
+}
+
 TEST_CASE(a_characters_loose_part_hangs_from_it_and_stays_calm_when_the_clip_jumps_back) {
     // A chest that stands half a second, goes 3 m along x in another half, stands two, and is back at its start; a pull hangs
     // from it

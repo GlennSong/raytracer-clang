@@ -654,7 +654,7 @@ void PhysicsWorld::setLinearVelocity(PhysicsBodyId id, const Vec3& velocity) {
     impl->bodies().SetLinearVelocity(JPH::BodyID(id), toJolt(velocity));
 }
 
-bool PhysicsWorld::push(const Vec3& from, const Vec3& way, Real across, Real impulse) {
+bool PhysicsWorld::push(const Vec3& from, const Vec3& way, Real across, Real impulse, Real speed) {
     const Real reach = way.length();
     if (!impl || reach <= 0) return false;
     const Vec3 along = way / reach;
@@ -666,7 +666,48 @@ bool PhysicsWorld::push(const Vec3& from, const Vec3& way, Real across, Real imp
     if (first == met.end() || impl->bodies().GetMotionType(JPH::BodyID(first->body)) != JPH::EMotionType::Dynamic) return false;
     RayHit wall;   // (the sweep knows nothing of what stands still)
     if (castRayHit(from, first->point - from, wall) && !wall.dynamic) return false;
-    impl->bodies().AddImpulse(JPH::BodyID(first->body), toJolt(along * impulse), toJoltR(first->point));
+    // What a blow there has to move: the thing itself, or of somebody's body that part and all that hangs from it
+    const JPH::CollisionGroup::GroupID whose = impl->bodies().GetCollisionGroup(JPH::BodyID(first->body)).GetGroupID();
+    const JPH::Ragdoll* body = whose < impl->ragdolls.size() ? impl->ragdolls[whose].GetPtr() : nullptr;
+    const auto weightOf = [&](JPH::BodyID id) {
+        const JPH::BodyLockRead lock(impl->physicsSystem.GetBodyLockInterface(), id);
+        return lock.Succeeded() && lock.GetBody().IsDynamic() ? Real(1) / lock.GetBody().GetMotionProperties()->GetInverseMass() : Real(0);
+    };
+    const auto partOf = [&](PhysicsBodyId id) {
+        if (body == nullptr) return -1;
+        const JPH::Array<JPH::BodyID>& parts = body->GetBodyIDs();
+        const JPH::Array<JPH::BodyID>::const_iterator at = std::find(parts.begin(), parts.end(), JPH::BodyID(id));
+        return at == parts.end() ? -1 : static_cast<int>(at - parts.begin());
+    };
+    const auto moves = [&](PhysicsBodyId id) {
+        const int part = partOf(id);
+        if (part < 0) return weightOf(JPH::BodyID(id));
+        const JPH::Skeleton& skeleton = *body->GetRagdollSettings()->mSkeleton;
+        Real all = 0;
+        for (int p = 0; p < skeleton.GetJointCount(); ++p) {
+            int above = p;
+            while (above >= 0 && above != part) above = skeleton.GetJoint(above).mParentJointIndex;
+            if (above == part) all += weightOf(body->GetBodyID(p));
+        }
+        return all;
+    };
+    // A hand held up in front of a chest is only in the way: of the parts of one body the push meets, the one that moves the most
+    // with it takes it. On the half kilo of the hand alone, the blow that floors somebody flung that off at 40 m/s and left them standing.
+    std::vector<SweepHit>::const_iterator struck = first;
+    Real most = moves(first->body);
+    for (std::vector<SweepHit>::const_iterator h = first; h != met.end() && partOf(first->body) >= 0; ++h) {
+        if (h->character || partOf(h->body) < 0) continue;
+        const Real its = moves(h->body);
+        if (its > most) {
+            most = its;
+            struck = h;
+        }
+    }
+    // Nothing leaves faster than what hits it goes
+    const JPH::BodyID hit(struck->body);
+    const Real goes = dot(fromJolt(impl->bodies().GetLinearVelocity(hit)), along);
+    if (speed > 0) impulse = std::min(impulse, most * std::max(speed - goes, Real(0)));
+    impl->bodies().AddImpulse(hit, toJolt(along * impulse), toJoltR(struck->point));
     return true;
 }
 
@@ -1117,6 +1158,14 @@ bool PhysicsWorld::sweepBox(const Vec3& halfExtent, const Vec3& from, const Quat
     return true;
 }
 
+bool PhysicsWorld::characterMeets(CharacterId id, const std::vector<PhysicsBodyId>& bodies) const {
+    if (!impl || id >= impl->characters.size() || !impl->characters[id].controller) return false;
+    const JPH::CharacterVirtual::ContactList& met = impl->characters[id].controller->GetActiveContacts();
+    return std::any_of(met.begin(), met.end(), [&](const JPH::CharacterVirtual::Contact& c) {
+        return c.mHadCollision && std::find(bodies.begin(), bodies.end(), c.mBodyB.GetIndexAndSequenceNumber()) != bodies.end();
+    });
+}
+
 Vec3 PhysicsWorld::characterVelocity(CharacterId id) const {
     if (!impl || id >= impl->characters.size()) return Vec3();
     const JPH::CharacterVirtual* ch = impl->characters[id].controller.GetPtr();
@@ -1169,6 +1218,13 @@ JPH::ShapeRefC solidRound(const std::vector<Vec3>& points, float rounded) {
 
 // --- Ragdoll -----------------------------------------------------------------
 
+Vec3 PhysicsWorld::middleOfHull(const std::vector<Vec3>& hull) const {
+    if (const JPH::ShapeRefC solid = impl ? solidRound(hull, 0.01f) : JPH::ShapeRefC()) return fromJolt(solid->GetCenterOfMass());
+    Vec3 middle;
+    for (const Vec3& p : hull) middle = middle + p / static_cast<Real>(hull.size());
+    return middle;
+}
+
 PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>& parts, const Vec3& velocity) {
     if (!impl || parts.empty()) return INVALID_RAGDOLL;
     JPH::Ref<JPH::Skeleton> skeleton = new JPH::Skeleton;
@@ -1188,6 +1244,8 @@ PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>&
             const JPH::ShapeRefC solid = solidRound(p.hull, 0.01f);
             if (solid == nullptr) return INVALID_RAGDOLL;
             part.SetShape(solid);
+            // (met along its way, not only where a step ends: an arm that was hit went through the floor between two)
+            part.mMotionQuality = JPH::EMotionQuality::LinearCast;
             solids = true;
         }
         part.mPosition = toJoltR(p.position);
@@ -1330,25 +1388,28 @@ void PhysicsWorld::flexRagdoll(RagdollId id, const std::vector<Quat>& turned, Re
     }
 }
 
-void PhysicsWorld::carryRagdoll(RagdollId id, const Vec3& at, const Quat& turned, Real quick, Real force, Real torque, Real dt) {
+void PhysicsWorld::gripRagdoll(RagdollId id, Real friction) {
+    if (!impl || id >= impl->ragdolls.size() || !impl->ragdolls[id]) return;
+    for (const JPH::BodyID part : impl->ragdolls[id]->GetBodyIDs()) impl->bodies().SetFriction(part, static_cast<float>(friction));
+}
+
+void PhysicsWorld::carryRagdoll(RagdollId id, const Carried& how, Real dt) {
     if (!impl || id >= impl->ragdolls.size() || !impl->ragdolls[id]) return;
     const std::unordered_map<RagdollId, Impl::Muscles>::iterator its = impl->muscles.find(id);
     if (its == impl->muscles.end()) return;
     Impl::Muscles& m = its->second;
-    if (force <= 0 && torque <= 0) {
+    if (how.up <= 0 && how.aside <= 0 && how.upright <= 0) {
         impl->letGo(m);
         return;
     }
-    const float w = static_cast<float>(quick);
+    const float quick = static_cast<float>(how.quick);
     // (a spring sags under what it carries: it is held that much higher)
-    const Vec3 up = fromJolt(-impl->physicsSystem.GetGravity() / (w * w)), to = at + up;
+    const Vec3 to = how.at + fromJolt(-impl->physicsSystem.GetGravity() / (quick * quick));
     if (m.grip == nullptr) {
-        // It takes hold of the part as that is now
+        // It takes hold of the part where that is now. The hand itself never turns, so that up is always up to it
         const JPH::BodyID part = impl->ragdolls[id]->GetBodyID(0);
-        JPH::RVec3 here;
-        JPH::Quat so;
-        impl->bodies().GetPositionAndRotation(part, here, so);
-        JPH::BodyCreationSettings hand(new JPH::EmptyShape(), here, so, JPH::EMotionType::Kinematic, Layers::NOTHING);
+        const JPH::RVec3 here = impl->bodies().GetPosition(part);
+        JPH::BodyCreationSettings hand(new JPH::EmptyShape(), here, JPH::Quat::sIdentity(), JPH::EMotionType::Kinematic, Layers::NOTHING);
         hand.mAllowSleeping = false;
         m.hand = impl->bodies().CreateAndAddBody(hand, JPH::EActivation::Activate);
         if (m.hand.IsInvalid()) return;
@@ -1361,13 +1422,16 @@ void PhysicsWorld::carryRagdoll(RagdollId id, const Vec3& at, const Quat& turned
     }
     for (int axis = 0; axis < JPH::SixDOFConstraintSettings::Num; ++axis) {
         const bool turns = axis >= JPH::SixDOFConstraintSettings::NumTranslation;
+        const bool aside = axis == JPH::SixDOFConstraintSettings::TranslationX || axis == JPH::SixDOFConstraintSettings::TranslationZ;
+        const float w = aside ? static_cast<float>(how.quickAside) : quick;
         const float hold = (turns ? m.beyond.front() : m.weight) * w * w;
         JPH::MotorSettings& pull = m.grip->GetMotorSettings(static_cast<JPH::SixDOFConstraintSettings::EAxis>(axis));
         pull.mSpringSettings = JPH::SpringSettings(JPH::ESpringMode::StiffnessAndDamping, hold, 2 * hold / w);
-        if (turns) pull.SetTorqueLimit(static_cast<float>(torque));
-        else pull.SetForceLimit(static_cast<float>(force));
+        if (turns) pull.SetTorqueLimit(static_cast<float>(how.upright));
+        else pull.SetForceLimit(static_cast<float>(aside ? how.aside : how.up));
     }
-    impl->bodies().MoveKinematic(m.hand, toJoltR(to), toJolt(turned).Normalized(), static_cast<float>(dt));
+    m.grip->SetTargetOrientationBS(toJolt(how.turned).Normalized());
+    impl->bodies().MoveKinematic(m.hand, toJoltR(to), JPH::Quat::sIdentity(), static_cast<float>(dt));
 }
 
 PhysicsBodyId PhysicsWorld::ragdollBody(RagdollId id, int part) const {

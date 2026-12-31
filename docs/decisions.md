@@ -35230,3 +35230,161 @@ happens (pieces 3 and 4). *Jolt's own way to set a spring by how often it swings
 her she would lose her balance and fall and then have to get back up and continue dancing." Those are pieces 3 and 4, and there a limb that was hit has to come back slowly. She sits only on something that is there. The strengths are set by hand.
 
 **Look at this again if** a push has to move her feet (piece 3 has to weaken the hold sideways), or a crowd is to have muscles at once.
+
+**Since then:** she sways (ADR-0829), steps (ADR-0830), and falls and gets up (ADR-0831). She no longer goes limp when she loses her footing, the
+kick is 350 N s and lands lower, and a push now goes to the heaviest part of the body it meets. The numbers for a shove and a kick above are from before that.
+
+## ADR-0829 — Pushed a little, a character sways and rights itself
+
+**Status: built, 2026-12-31.** The first part of piece 3 of `docs/body-physics-plan.md`.
+
+**The problem.** With muscles (ADR-0828) a character could be hit, but nothing about it looked like losing balance. The arm or leg that was hit bent, and snapped back.
+Glenn: "Her leg will very rapidly spring back to where it was. I would expect that if I hit her she would lose her balance". A person who is shoved
+goes over a little as a whole, and comes back slower than they went.
+
+**Words used here.** *Hold*: the force that carries the hips while a foot is on the ground, as the legs would (ADR-0828). *Shaken*: knocked off
+its movement, and not yet steady again. *N s* (newton second): the size of a push; 100 N s gives a person of 77 kg a speed of 1.3 metres a second.
+
+**Decision.**
+
+1. *One question decides it:* how far the body's weight is, sideways, from where the movement has it. More than 2 cm and still going, and it is shaken. Then it
+   settles over 0.8 seconds.
+2. *Shaken, everything is softer.* Muscles answer 2.5 times a second and not 10, so a limb that was hit eases back. The hold gives way sideways, so the hips go with
+   the push, and the feet grip the floor, so that the body goes over them.
+3. *Legs push sideways far less than up,* shaken or not (`aside`, 1.3 times the body's weight; 5 upwards). With one strength for both, the legs swallowed a push of 100 N s in two
+   steps of the physics. A city person then stood like a post up to 100 N s, and went half a metre at 125, with nothing in between.
+4. *A push goes to the heaviest part of whoever it meets,* not to the first part in its way. That was often a hand held in front of the chest. It
+   flew off at 30 to 50 metres a second, and the body behind it hardly moved.
+
+All the numbers are in `rigs.lua` (`muscles.shaken`), for everybody on the shared bones.
+
+**A mistake on the way.** At first a character was shaken for as long as it was off its place at all. Its gripping feet then held it a hand's breadth away,
+too loose to pull itself up, and it leaned there for good. So "and still going" belongs to the question.
+
+**Measured.** A city person pushed at the chest with 70 N s sways 5 cm and is back within three seconds, from all four sides. With nobody
+touching her, Catherine is as close to the recording as before: 0.4 cm on average.
+
+**Not done.** Swaying is all one softness. A person tenses the side that is falling, and lifts an arm to balance.
+
+**Look at this again if** somebody has to be pushed for a long time, as in a crowd: this was made for one push at a time.
+
+## ADR-0830 — Pushed harder, a character puts a foot out and goes on from there
+
+**Status: built, 2026-12-31.** The second part of piece 3 of `docs/body-physics-plan.md`.
+
+**The problem.** Between swaying and falling there is a step: the foot goes to where the weight is heading. But a recorded dance was made on one spot of the
+floor. If she steps half a metre to the left, everything after it has to happen half a metre to the left, or she slides back.
+
+**Decision.**
+
+1. *When.* The weight is heading for a spot on the floor: where it is now, and on from there by its speed times the time a body that tall takes to topple. Robots
+   that walk use the same sum (the "capture point"). If that spot is further from where it should be than 0.3 of a leg's length, it steps.
+2. *Where to.* To that spot, but at most 0.6 of a leg. If that is not enough, it takes another step once the first foot is down.
+3. *How.* The foot on the side it is going lifts and comes down in 0.28 seconds, and then the other one. The hips go with them. The legs are bent to reach by what is there
+   already (ADR-0825).
+4. *Its movement goes on there.* A character now has a place and a direction where its recording goes on (`anim/footwork.h`). Everything else, such as the feet
+   finding the ground and the skirt, comes after that and does not know about it. A character that never stepped comes out bit for bit as before.
+5. *With no ground there, it does not step.* It goes over the edge.
+6. *Walked into, it gets a push too.* Glenn: "if I bump into her by walking into her should she not stumble?" She did not: a walker pushes with 100 newtons, and her legs swallowed that. Now somebody who walks into
+   a character on its muscles gives it one push the way they go, and another after 0.6 s if they keep on. Its strength is 0.55 of the blow of two bodies of one weight that meet and go on together: whoever walks gives way too. It is the same push as a
+   shove, so swaying, stepping and falling follow by themselves (`muscles.bumped` in `rigs.lua`).
+
+**Measured,** pushed at the chest from three sides. Catherine steps from 125 N s on and moves 0.25 to 0.6 m; at 250 she still keeps her feet. A city person steps from
+100 on, moves 0.2 to 0.5 m, and begins to fall at 200: they weigh less. The left click's shove is 150, so it makes either of them step.
+Walked into at the player's pace (6 m/s) from three sides, square and a shoulder's breadth off, Catherine moves half a metre and never falls, a city person falls once in six. Run into (11.4 m/s), Catherine keeps her feet and a city person
+falls half the time. Under 1.5 m/s neither of them moves.
+
+**What is not real.** The step is worked out and not learned: the foot goes in a plain arc, and the hold still carries the hips while it is in the air. She looks for ground under
+her new place, but not for a wall in between, so she can step into one.
+
+**Not taken.** *Sliding her back to her old place afterwards:* the plan ruled that out, and it looks like a conveyor belt.
+
+**Not done.** Stepping aside before somebody reaches her. That is a decision, and those are made in the one brain (`src/apps/citysim/brain/`), not in her body.
+
+**Look at this again if** she has to step round things, or up a kerb.
+
+## ADR-0831 — Knocked off their feet, characters brace, land, and get up again
+
+**Status: built, 2026-12-31.** The end of piece 3, and piece 4, of `docs/body-physics-plan.md`.
+
+**The problem.** A character that lost its footing went limp and lay there until somebody told it otherwise. Glenn: "I've seen her go ragdoll but once she's limp she
+doesn't come back to dance." And: "I would expect that if I hit her she would lose her balance and fall and then have to get back up and continue dancing."
+
+**Words used here.** *Posture*: how somebody holds themself, written as a few numbers: degrees from standing straight, and lengths in how tall they are. *Hold*: see ADR-0829.
+
+**Decision.** Falling and getting up are a list of postures, and the muscles pull towards them one after the other.
+
+1. *The postures are data,* in `assets/scripts/falls.lua`: one list for falling on the face, one for falling on the back. They are the phone app's, where Glenn tuned
+   them on Catherine. They are written by the names of the shared bones, so a city person uses the same ones.
+2. *Falling.* Nothing holds the hips any more. The arms come up to brace, the eyes shut, and the muscles go soft as the body lands and softer as it lies.
+3. *Which way up.* The way it falls decides the first list. Lying, the way its chest faces does.
+4. *Lying* lasts until nothing has moved for half a second: 0.9 seconds at least, 4 at most.
+5. *Getting up* goes through eight or nine postures: up on the hands, onto the knees or into a sitting position, the feet in under it, and up. They are laid out from where the body lies, and
+   the hold comes back during the first of them.
+6. *Rejoining.* Standing, it steps into its movement in 0.7 seconds, with the footwork of ADR-0830. It turns to face the way the movement does with steps of at
+   most 60 degrees.
+7. *Unticking "limp"* gets a character up in the same way. One that falls out of the world is put back where it began after 4 seconds.
+8. *Its walk-into shape* (the upright capsule that others bump into) stays off until the physics has given the body back. Switched on earlier, it stood in the middle of the
+   body, which was still being moved by its muscles, and knocked it down again.
+
+**The kick is lower,** 0.55 m under the eyes, and 350 N s. At eye height the same kick turned her heels over head for up to two seconds. My first guess was
+that the raised legs of the brace did it. Measuring showed it was the height of the blow.
+
+**An arm through the floor.** Glenn, trying it: "Her arm has gone through the ground and she can't get up." He was pushing her while she lay there, which had not been tested. Two things were wrong.
+*Her pieces met the floor only where a step of the physics ended,* and at 60 m/s an arm goes a metre between two steps. Deep in a floor 0.4 m thick, the nearest way out was underneath, and from there it pulled her down each time she
+rose. They are now checked along their way (Jolt's "linear cast"). *And the arm got all of a kick that was meant for a body.* A push now has a speed as well, that of the hand (5 m/s) or the foot (12). It sends nothing off faster than that, and what
+it hits counts for the part and all that hangs from it: for the hips the whole body, for a forearm two kilos. Of 100 falls with more pushes on the way down and up, 24 had a piece through the floor before, and 9 never got up. With the first change alone:
+none of 350. With both, the fastest piece went 14 m/s; it had been 215.
+
+**Her skirt while she gets up.** Glenn had seen it in the dance: "her pelvis/butt was poking through the back of the dress." In a crouch it was much worse. The skirt was held where
+her thighs would carry it (ADR-0826). But skin at a fold follows the hips and the thigh at once, and is where neither alone would have it. So the skirt is now also held off the skin itself:
+every point of skin under it pushes out the patch of cloth that lies over it. The push is shared between the patch's corners and averaged, because pushes added up one after another puffed the skirt out.
+
+**Measured.** Catherine was kicked from eight sides at three moments of the dance. The kick of 350 N s floored her all 24 times, one of 300 did so 22 times, and she stood again after every fall, about 6 to 8
+seconds after the kick. A city person is floored by 250 N s at the chest, and gets up each time. Skin that a standing Catherine has covered, and that shows as
+she gets up, in a drawing from four sides: her seat, 78 dots on average (818 before); the top of her thighs, 336 (455 before). In the dance: 1.2 spots of skin
+outside the dress on average, over 14 seconds; the recorded skirt has 20. The rule adds no time that could be measured: two Catherines, muscles, hair and skirt, take about 1.7 ms of processor time a step.
+
+**What is not real.** Getting up is not balancing. The hold carries her hips up, as it does when she stands, because pushing up from the floor by muscles alone is the same
+unsolved problem. Her hands and knees meet the floor, but it is not they that lift her.
+
+**Not done.** In the deepest crouch a narrow slit of thigh still shows at the outer hip, where the cloth folds in. She gets up into a wall or under a table if one is there. A blow high on the chest can
+still throw her legs up. She has two ways of getting up, and always takes the same time.
+
+**Not taken.** *Recorded falls:* they would only fit the floor and the push they were recorded with. *Turning the skirt's bones the way the cloth lies:* it made the slit narrower, and let skin out in the dance.
+
+**Look at this again if** she has to get up in a tight place, or a new character wears a wide skirt.
+
+## ADR-0832 — A character knows its own balance: what it stands on, and where its weight is heading
+
+**Status: the sensing is built, 2026-12-31 (piece 4a of `docs/body-physics-plan.md`). It is worked out and drawn. Nothing acts on it yet: that is piece 4b.**
+
+**The problem.** A character that is hit is pulled back to its dance, however its feet stand. Glenn: "I know her muscles rubber band her back into the dance routine, but I feel like if I shoot her in the midsection she
+might stumble backwards from it. Or if I were to kick her from the side she might stumble away from me in some way based on how her feet are oriented on the ground." Nothing in the engine knew how its feet stood.
+
+**Words used here.** *Footprint*: the outline drawn round the parts of its soles that touch the ground. *The dot*: the spot on the ground its weight is heading for. *Lean*: where in the footprint the movement it plays has its weight.
+
+**Decision.**
+
+1. *One place works it out:* `anim/balance.{h,cpp}`, for every character with legs and solid pieces, city people included. The drawing asks it now. The hold, the steps and the falls will ask the same.
+2. *The weight* is that of its solid pieces, each at the middle that the physics itself uses (`PhysicsWorld::middleOfHull`). So the balance and the physics cannot disagree about it.
+3. *The dot* is where the weight is, plus its speed times the square root of its height over gravity. That is the time a body so high takes to topple. (Walking robots use it too, as the "capture point".)
+4. *A sole touches* where it is within 2 % of the leg's length of the ground: 2 cm for Catherine (`touches` in `rigs.lua`).
+5. *What it plays is taken to be balanced.* The dot is laid out from the lean, and moves by how far the body's weight is heading from where the movement alone would take it. The lean is kept to at most half of the way from the
+   middle of the footprint to its edge (`leans` in `rigs.lua`).
+6. *Down, limp or in the air* there is no balance to draw.
+
+**Why the dance is taken to be balanced.** My first version compared the recording's own dot with its footprint. Over the whole dance it was outside 52 % of the time, by 7 cm as a rule and 54 at most. Partly a dancer does
+that on purpose. But I also worked out where the recording would have to press on the floor to move as it does, and three quarters of the time that is outside its soles as well, which no real dancer can do. So a recording is not exact
+enough to be judged this way. It is a suggestion of how to move, not a record of the forces.
+
+**Measured.** Catherine dancing by her own muscles for 58 seconds, with nobody touching her: her dot is outside 8.5 % of the time she has a foot flat enough to stand on. Those are 132 moments. Half last one step of the physics (a sixtieth of a second), and
+the longest 0.17 seconds. Nearly all come when very little of her sole is down. A city person who stands is inside all the time, with 6 cm to spare. It takes 0.23 ms a step for Catherine and 0.02 to 0.05 for a city person, and is only worked out
+while it is shown.
+
+**What is not real.** Hands and knees on the ground do not count yet, only soles. The half in rule 5 is a choice, not a measurement: nearer 1, a dancer who leans far would be tipped over by less.
+
+**Not taken.** *Sideways push instead of weight and speed:* the recording is too rough for it, as above. *Counting any lean as the middle of the footprint:* then it would make no difference which way a dancer already leans when
+the push comes.
+
+**Look at this again when** 4b acts on it: a moment outside must not be enough for a step, or she will take steps in the dance with nobody near her.

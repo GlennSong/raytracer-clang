@@ -259,7 +259,8 @@ TEST_CASE(bare_hands_shove_and_kick_and_a_drawn_gun_does_neither) {
     sys.setServices(&input, &cam, nullptr, &events);
     std::vector<double> pushes;
     Vec3 way;
-    sys.setPush([&](const Vec3&, const Vec3& w, double, double impulse) {
+    sys.setPush([&](const Vec3&, const Vec3& w, double, double impulse, double speed) {
+        CHECK(speed > 0);   // (without one, an arm gets the whole of a kick)
         pushes.push_back(impulse);
         way = w;
         return true;

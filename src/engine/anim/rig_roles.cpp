@@ -169,7 +169,7 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
         }
         lua_getfield(L, -1, "stance");
         if (lua_istable(L, -1))
-            out.stance = {number("ankle"), number("drop"), number("step"), number("lifted"), number("settle"), number("hold")};
+            out.stance = {number("ankle"), number("drop"), number("step"), number("lifted"), number("settle"), number("hold"), number("touches"), number("leans")};
     }
     lua_settop(L, base + 1);
     // solids[kind] = { build =, pieces = { { joint = role, weight =, middle = { x, y, z }, ahead =, ... }, ... } }
@@ -178,7 +178,18 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
     if (lua_istable(L, -1)) {
         out.build = number("build");
         lua_getfield(L, -1, "muscles");
-        if (lua_istable(L, -1)) out.muscles = {number("quick"), number("legs"), number("upright"), number("reach"), number("back")};
+        if (lua_istable(L, -1)) {
+            out.muscles = {number("quick"), number("legs"), number("aside"), number("upright"), number("reach"), number("back"), {}, {}, {}};
+            lua_getfield(L, -1, "bumped");
+            if (lua_istable(L, -1)) out.muscles.bumped = {number("share"), number("least"), number("again")};
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "step");
+            if (lua_istable(L, -1)) out.muscles.step = {number("from"), number("most"), number("over"), number("lift")};
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "shaken");
+            if (lua_istable(L, -1)) out.muscles.shaken = {number("off"), number("quick"), number("sway"), number("aside"), number("grip"), number("settle")};
+            lua_pop(L, 1);
+        }
         lua_pop(L, 1);
         lua_getfield(L, -1, "pieces");
         const lua_Integer n = lua_istable(L, -1) ? static_cast<lua_Integer>(lua_rawlen(L, -1)) : 0;

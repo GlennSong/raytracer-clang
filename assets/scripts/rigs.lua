@@ -223,6 +223,8 @@ rigs.limbs = {
       drop = 0.35,      -- the furthest the hips come down for a lower foot
       step = 0.45,      -- the highest ground a foot is put up on
       lifted = 0.12,    -- a foot this far off the ground is in the air: it no longer lies along the ground
+      touches = 0.02,   -- a point of its sole this near the ground is on it, and counts for its balance (ADR-0832)
+      leans = 0.5,      -- how near the edge of its footprint a movement can lean by itself: 0 the middle, 1 the edge
       settle = 14,      -- how quickly it follows ground that changes under it (a second: two thirds of the way in 1/14 s)
       hold = 0.35,      -- how long a hand takes to a thing it holds, and back (s)
     },
@@ -247,10 +249,28 @@ rigs.limbs = {
 -- MUSCLES (ADR-0828): how the body does a movement by its own strength.
 --   quick    how readily it answers: a muscle is a spring that would swing this many times a second
 --   legs     how hard the legs hold up the hips while a foot is on the ground, in times the body's own weight
+--   aside    ...and how hard sideways, which is far less. (As hard as up, they swallowed a push of 100 N s in two steps of the
+--            physics, and nobody swayed: they stood like a post until 125 sent them half a metre.)
 --   upright  ...and how hard they keep them turned the way the movement has them (N m)
 --   reach    how far the hips can be from where the movement has them, in lengths of its leg, and the legs still hold them.
---            Further, and it has lost its footing: it goes limp
+--            Further, and it has lost its footing: it falls (falls.lua)
 --   back     how long it takes from where its muscles had it back to the movement itself (s)
+--   shaken   something knocked it off its movement: it sways, and rights itself.
+--            off     from how far off that is (m sideways, on average over its weight)
+--            quick   how readily its muscles answer then: a limb that was hit eases back
+--            sway    how readily its legs bring the hips back over its feet, and
+--            aside   with how much force at most then, in times its own weight
+--            grip    how well its feet grip the ground (else they slide as the movement has them)
+--            settle  how long it takes to be firm again, once it is back (s)
+--   step     ...and it puts a foot out, and goes on from there (ADR-0830). Lengths in lengths of its leg.
+--            from    once its weight is heading this far from where it should be
+--            most    how far one step goes; further, and it takes another
+--            over    how long each foot takes (s)
+--            lift    how high it goes
+--   bumped   somebody walks into it (ADR-0830). They are taken to weigh what it does
+--            share   how much it gets of the blow of two such bodies that meet and go on together; whoever walks gives way too
+--            least   slower than this, they only touch (m/s)
+--            again   somebody who keeps on walking pushes again after this long (s)
 do
   local pieces = {
     { joint = "hips", weight = 0.142 },
@@ -277,7 +297,10 @@ do
   end
   rigs.solids = { humanoid = {
     build = 21, pieces = pieces,
-    muscles = { quick = 10, legs = 5, upright = 300, reach = 0.4, back = 0.3 },
+    muscles = { quick = 10, legs = 5, aside = 1.3, upright = 300, reach = 0.4, back = 0.3,
+                shaken = { off = 0.02, quick = 2.5, sway = 0.8, aside = 0.8, grip = 0.9, settle = 0.8 },
+                step = { from = 0.3, most = 0.6, over = 0.28, lift = 0.09 },
+                bumped = { share = 0.55, least = 0.5, again = 0.6 } },
   } }
 end
 

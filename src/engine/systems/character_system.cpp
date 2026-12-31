@@ -9,6 +9,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 namespace engine {
@@ -26,6 +27,18 @@ void CharacterSystem::fixedUpdate(FrameContext& ctx) {
     const Real now = since(ctx.clock.simulatedTime() - (ctx.fixedStepCount - 1 - ctx.fixedStepIndex) * dt);
     moveCapsules(ctx.world, now, dt);
     moveLoose(ctx.world, now, dt);
+    if (showBalance_) feelBalance(ctx.world, now, dt);
+}
+
+void CharacterSystem::feelBalance(World& world, Real seconds, Real dt) {
+    if (physics_ == nullptr) return;
+    world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
+        if (who.heavy.empty() && who.solid != nullptr)
+            for (const anim::SolidPiece& piece : who.solid->pieces) who.heavy.push_back(physics_->physicsWorld().middleOfHull(piece.skin));
+        who.live = true;
+        who.ground = groundFor(world, who);
+        who.poise = poiseAt(who, seconds, dt, physics_->physicsWorld().gravity());
+    });
 }
 
 void CharacterSystem::moveLoose(World& world, Real seconds, Real dt) {
@@ -44,6 +57,12 @@ void CharacterSystem::moveLoose(World& world, Real seconds, Real dt) {
         if (its == loose_.end()) its = loose_.insert(its, {e, LoosePhysics()});
         who.live = true;
         who.ground = groundFor(world, who);
+        if (who.fallen) {
+            world.each<CharacterController>([&](Entity, CharacterController& walker) {
+                if (!physics.characterMeets(walker.characterId, who.fallen->bodies)) return;
+                its->second.bump(physics, who, physics.characterPosition(walker.characterId), physics.characterVelocity(walker.characterId), seconds, dt);
+            });
+        }
         its->second.step(physics, who, seconds, dt);
     });
 }
@@ -53,8 +72,8 @@ void CharacterSystem::moveCapsules(World& world, Real seconds, Real dt) {
     world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
         const RigidBody* body = who.capsule.valid() ? world.get<RigidBody>(who.capsule) : nullptr;
         if (body == nullptr || body->motion != BodyMotion::Kinematic || body->bodyId == INVALID_PHYSICS_BODY) return;
-        // Once the physics has its body, its own pieces are what others meet
-        if (who.takenByPhysics()) {
+        // Once the physics has its body, and until it has given that back, its own pieces are what others meet
+        if (who.takenByPhysics() || who.fallen) {
             physics_->physicsWorld().setBodyMet(body->bodyId, false);   // (it may never have been sent anywhere yet)
             who.capsuleAt = -1;
             return;
@@ -96,6 +115,7 @@ void CharacterSystem::render(FrameContext& ctx) {
         who.between = static_cast<Real>(ctx.interpolation);
         showPose(who, now, ctx.renderer);
         if (showBones_) drawBones(who, ctx.debug);
+        if (showBalance_) drawPoise(who, ctx.debug);
     });
     drawPanel(ctx);
 }
@@ -123,10 +143,12 @@ std::string CharacterSystem::characterCommand(World& world, const ControlCommand
         world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
             (what == "feet" ? who.feelsGround : what == "hands" ? who.holdsOn : what == "loose" ? who.loose : what == "limp" ? who.limp : who.muscled) = cmd.args[1] == "on";
         });
+    } else if (what == "balance" && cmd.args.size() == 2 && (cmd.args[1] == "on" || cmd.args[1] == "off")) {
+        showBalance_ = cmd.args[1] == "on";
     } else if (what == "stop" && cmd.args.size() == 1) {
         world.each<PosedCharacter>([&](Entity, PosedCharacter& who) { stopLayers(who, now_, playing_); });
     } else if (!cmd.args.empty()) {
-        return "err usage: character [look camera | look clip | play <movement> [<set> ...] | stop | feet on | feet off | hands on | hands off | loose on | loose off | muscles on | muscles off | limp on | limp off]";
+        return "err usage: character [look camera | look clip | play <movement> [<set> ...] | stop | feet on | feet off | hands on | hands off | loose on | loose off | muscles on | muscles off | limp on | limp off | balance on | balance off]";
     }
     std::string out = "ok";
     world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
@@ -138,7 +160,13 @@ std::string CharacterSystem::characterCommand(World& world, const ControlCommand
             char hips[64];
             const Vec3& at = who.fallen->after.front().at;
             std::snprintf(hips, sizeof hips, "%.2f %.2f %.2f", static_cast<double>(at.x), static_cast<double>(at.y), static_cast<double>(at.z));
-            out += std::string(who.limp ? ", is limp" : ", moves by its muscles") + ", its hips at " + hips;
+            out += std::string(who.limp ? ", is limp" : !who.down ? ", moves by its muscles" : who.down->rises >= 0 ? ", is getting up" : ", is down") + ", its hips at " + hips;
+        }
+        if (showBalance_ && who.poise) {
+            const Real inside = who.poise->inside;
+            char dot[96];
+            std::snprintf(dot, sizeof dot, ", its weight heads %.0f cm %s its footprint", static_cast<double>(std::abs(inside) * 100), inside >= 0 ? "inside" : "outside");
+            out += who.poise->is.stands() ? dot : ", has no foot on the ground";
         }
         out += ";";
     });
@@ -175,6 +203,9 @@ void CharacterSystem::drawPanel(FrameContext& ctx) {
     ImGui::Begin("Debug");
     if (ImGui::CollapsingHeader("Characters", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Checkbox("Show their bones", &showBones_);
+        if (playing_) ImGui::Checkbox("Show their balance", &showBalance_);
+        if (playing_ && showBalance_)
+            ImGui::TextWrapped("White: what they stand on. The dot: where their weight is heading, green inside of that and red outside. Grey: where it would be if nobody had touched them.");
         ImGui::TextWrapped("Untick a set and it sleeps: its bones stay as they were modelled.");
         ctx.world.each<PosedCharacter>([&](Entity e, PosedCharacter& who) {
             ImGui::PushID(static_cast<int>(e.index));

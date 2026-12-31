@@ -1,6 +1,6 @@
 # The animation framework: a plan
 
-**Status: approved by Glenn, 2026-12-30. Steps 0 to 5 are done (step 1: ADR-0822, step 2: ADR-0823, step 3: ADR-0824, step 4: ADR-0825, step 5: ADR-0826; Natsumi's turn in step 3 waits for her files); steps 6 and 7 have a plan of their own, `docs/body-physics-plan.md`, approved the same day; its first piece is built, ADR-0827.** Branch `claude/character-sandbox`.
+**Status: approved by Glenn, 2026-12-30. Steps 0 to 5 are done (step 1: ADR-0822, step 2: ADR-0823, step 3: ADR-0824, step 4: ADR-0825, step 5: ADR-0826; Natsumi's turn in step 3 waits for her files); steps 6 and 7 have a plan of their own, `docs/body-physics-plan.md`, approved the same day; its first four pieces are built, ADR-0827 to 0831.** Branch `claude/character-sandbox`.
 
 ## Why
 

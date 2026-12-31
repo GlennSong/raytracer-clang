@@ -96,6 +96,18 @@ Vec3 spinBetween(const Quat& from, const Quat& to, Real dt) {
     return axis * (angle / dt);
 }
 
+// Muscles come `late` seconds late, so they pull towards where the movement will be by then, going on as it does now: from `was`
+// to `sought` in `dt`
+std::vector<Quat> goingOn(const std::vector<BonePlace>& was, const std::vector<BonePlace>& sought, Real late, Real dt) {
+    std::vector<Quat> out;
+    for (size_t p = 0; p < sought.size(); ++p) {
+        const Vec3 spin = spinBetween(was[p].turned, sought[p].turned, dt);
+        const Real fast = spin.length();
+        out.push_back(fast > 0 ? (Quat::fromAxisAngle(spin / fast, fast * late) * sought[p].turned).normalized() : sought[p].turned);
+    }
+    return out;
+}
+
 }  // namespace
 
 bool LoosePhysics::wants(const PosedCharacter& who) {
@@ -182,29 +194,171 @@ void LoosePhysics::giveBack(PhysicsWorld& physics, PosedCharacter& who, Real now
 // Its muscles pull, for the step that ends at `then`, towards what it plays then. `taken`: the physics has only just got it
 void LoosePhysics::pull(PhysicsWorld& physics, PosedCharacter& who, Real then, Real dt, bool taken) {
     const anim::SolidBody& solid = *who.solid;
-    const Real quick = TAU * solid.muscles.quick, size = who.size * who.at.scale.y;
-    std::vector<BonePlace> sought = soughtAt(who, then);
-    // Muscles come that much late, so they pull towards where the movement will be by then, going on as it goes now
-    const Real early = 2 / quick;
-    std::vector<Quat> turned;
-    for (size_t p = 0; p < sought.size(); ++p) {
-        const Vec3 spin = spinBetween(sought_[p].turned, sought[p].turned, dt);
-        const Real fast = spin.length();
-        turned.push_back(fast > 0 ? (Quat::fromAxisAngle(spin / fast, fast * early) * sought[p].turned).normalized() : sought[p].turned);
+    const anim::RigTable::Muscles& firm = solid.muscles;
+    const anim::RigTable::Muscles::Shaken& soft = firm.shaken;
+    const Real size = who.size * who.at.scale.y;
+    Real off = 0;
+    for (size_t p = 0; p < sought_.size() && !taken; ++p) {
+        const Vec3 d = who.fallen->after[p].at - sought_[p].at;
+        off += solid.pieces[p].share * std::sqrt(d.x * d.x + d.z * d.z);
     }
+    if (taken) {
+        shaken_ = 0;
+        stepped_ = -1;
+        soughtBefore_ = sought_;
+    } else {
+        // Only while it is still being carried off. (As long as it was off at all, feet that grip held it a hand's breadth from its
+        // place, too loose to pull itself up: it leaned there for good)
+        constexpr Real kCarried = 0.05;   // (m/s)
+        if (off > soft.off * size && off - off_ > kCarried * dt) shaken_ = 1;
+        else if (soft.settle > 0) shaken_ = std::max(Real(0), shaken_ - dt / soft.settle);
+    }
+    off_ = off;
+    const Real loose = smoothstep01(shaken_);
+    if (loose > 0 && !taken) catchItself(who, then, dt, physics.gravity());
+    const auto between = [&](Real when, Real then) { return when * std::pow(then / when, loose); };
+    const Real quick = TAU * between(firm.quick, soft.quick);
+    std::vector<BonePlace> sought = soughtAt(who, then);
+    const std::vector<Quat> turned = goingOn(sought_, sought, 2 / (TAU * firm.quick), dt);
     physics.flexRagdoll(*body_, turned, quick);
     // No legs carry anybody through the air. (Its own pieces hide the ground for the first step: groundFor knows them after that)
     const Real down = taken ? 1 : footDown(who), weight = solid.weight * size * size * physics.gravity();
-    physics.carryRagdoll(*body_, sought.front().at, sought.front().turned, quick, down * solid.muscles.legs * weight, down * solid.muscles.upright, dt);
+    PhysicsWorld::Carried hips;
+    hips.at = sought.front().at;
+    hips.turned = turned.front();
+    hips.quick = quick;
+    hips.quickAside = TAU * between(firm.quick, soft.sway);
+    hips.up = down * firm.legs * weight;
+    hips.aside = down * between(firm.aside, soft.aside) * weight;
+    hips.upright = down * firm.upright;
+    physics.carryRagdoll(*body_, hips, dt);
+    physics.gripRagdoll(*body_, soft.grip * loose);
+    soughtBefore_ = std::move(sought_);
     sought_ = std::move(sought);
+}
+
+void LoosePhysics::bump(PhysicsWorld& physics, const PosedCharacter& who, const Vec3& from, const Vec3& velocity, Real now, Real dt) {
+    if (!body_ || !who.fallen || who.limp || who.down) return;
+    const anim::RigTable::Muscles::Bumped& rules = who.solid->muscles.bumped;
+    if (bumped_ >= 0 && now < bumped_ + rules.again) return;
+    const Vec3 &is = who.fallen->after.front().at, &was = who.fallen->before.front().at;
+    Vec3 there = is - from;
+    there.y = 0;
+    if (there.lengthSquared() <= 0) return;
+    const Vec3 way = normalize(there);
+    const Real closes = dot(velocity - (is - was) / dt, way);
+    if (closes <= rules.least) return;
+    // (two bodies of one weight that meet and go on together: each gets half the speed)
+    const Real size = who.size * who.at.scale.y, weight = who.solid->weight * size * size;
+    constexpr Real kWide = 0.4;   // (m: a chest and shoulders)
+    if (physics.push(from, there + way * kWide, kWide, rules.share * weight / 2 * closes, closes)) bumped_ = now;
+}
+
+// It puts a foot where its weight is heading, if that is too far from where it should be to lean back from. Weight that moves goes on
+// for its speed times the time a body as high as that takes to topple (the "capture point" of walking robots).
+void LoosePhysics::catchItself(PosedCharacter& who, Real then, Real dt, Real gravity) {
+    if (who.limbs == nullptr) return;
+    const anim::RigTable::Muscles::Step& rules = who.solid->muscles.step;
+    const Real leg = who.limbs->leg * who.size * who.at.scale.y;
+    const Real now = then - dt;
+    // (one step at a time, and the next one may begin once the first foot is down)
+    if (stepped_ >= 0 && now < stepped_ + rules.over) return;
+    Vec3 is, was, meant, before;
+    for (size_t p = 0; p < sought_.size(); ++p) {
+        const Real share = who.solid->pieces[p].share;
+        is = is + who.fallen->after[p].at * share;
+        was = was + who.fallen->before[p].at * share;
+        meant = meant + sought_[p].at * share;
+        before = before + soughtBefore_[p].at * share;
+    }
+    const Vec3 off = is - meant, speed = (off - (was - before)) / dt;
+    const Vec3 toGo = stepped_ >= 0 ? stepsBy_ * (1 - who.footwork.hips.way(now)) : Vec3(0, 0, 0);   // (it is on its way there already)
+    Vec3 heads = off + speed * std::sqrt(std::max(is.y - who.at.position.y, leg * 0.1) / gravity) - toGo;
+    heads.y = 0;
+    const Real far = heads.length();
+    if (far < rules.from * leg) return;
+    const Vec3 by = heads * std::min(rules.most * leg / far, Real(1));
+    if (!stepAside(who, by, now)) return;
+    stepped_ = now;
+    stepsBy_ = toGo + by;
 }
 
 // Whether its hips are too far from where the movement has them for any legs to hold. Held all the same, somebody knocked across
 // the floor was thrown back over it by every touch of a foot, faster each time.
-bool LoosePhysics::lostFooting(const PosedCharacter& who) const {
+bool LoosePhysics::lostFooting(const PosedCharacter& who, const Vec3& hips) const {
     if (who.limbs == nullptr) return false;
     const Real leg = who.limbs->leg * who.size * who.at.scale.y;
-    return (who.fallen->after.front().at - sought_.front().at).length() > who.solid->muscles.reach * leg;
+    return (who.fallen->after.front().at - hips).length() > who.solid->muscles.reach * leg;
+}
+
+void LoosePhysics::goDown(PosedCharacter& who, Real now) {
+    if (!anim::fallRules().valid()) {   // (the log says why)
+        who.limp = true;
+        return;
+    }
+    // Which way it is going over: backwards, if its chest goes the way its back is
+    const size_t chest = chestOf(who);
+    const Vec3 goes = who.fallen->after[chest].at - who.fallen->before[chest].at, faces = chestFaces(who);
+    PosedCharacter::Down down;
+    down.since = down.held = now;
+    down.back = goes.x * faces.x + goes.z * faces.z < 0;
+    who.down = down;
+    who.back.reset();
+}
+
+bool LoosePhysics::moveDown(const PhysicsWorld& physics, PosedCharacter& who, Real now, Real dt) {
+    const anim::FallRules& rules = anim::fallRules();
+    PosedCharacter::Down& down = *who.down;
+    if (down.rises >= 0) {
+        if (!downAt(who, now).done) return false;
+        standUp(who, now);
+        shaken_ = 0;
+        stepped_ = now;   // (its feet are busy: it is stepping back into what it plays)
+        stepsBy_ = Vec3(0, 0, 0);
+        return true;
+    }
+    constexpr Real kClear = 0.3;   // (the upward part of the way its chest faces: less, and it is on its side)
+    const Vec3 faces = chestFaces(who);
+    const bool wasBack = down.back;
+    if (std::abs(faces.y) > kClear) down.back = faces.y > 0;
+
+    const bool calm = physics.ragdollSpeed(*body_) < rules.still;
+    const Vec3 below(0, -rules.lands * who.solid->tall * who.size * who.at.scale.y, 0);
+    Vec3 at, out;
+    if (calm || !who.ground || who.ground(who.fallen->after.front().at, below, at, out) || who.ground(who.fallen->after[chestOf(who)].at, below, at, out)) {
+        down.held = now;
+        if (down.landed < 0) down.landed = now;
+    }
+    down.calm = calm ? down.calm + dt : 0;
+    const Real lain = now - down.landed;
+    if (down.landed < 0 || down.held < now || lain < rules.least || (down.calm < rules.waits && lain < rules.most)) return down.back != wasBack;
+    beginRising(who, now);
+    return true;
+}
+
+void LoosePhysics::pullDown(PhysicsWorld& physics, PosedCharacter& who, Real then, Real dt) {
+    const anim::FallRules& rules = anim::fallRules();
+    const anim::RigTable::Muscles& firm = who.solid->muscles;
+    const Real size = who.size * who.at.scale.y, quick = TAU * downAt(who, then).quick;
+    std::vector<BonePlace> sought = soughtAt(who, then);
+    const std::vector<Quat> turned = goingOn(sought_, sought, 2 / quick, dt);
+    physics.flexRagdoll(*body_, turned, quick);
+    PhysicsWorld::Carried hips;   // (nothing carries somebody who falls, or lies)
+    if (who.down->rises >= 0) {
+        // Its hands, knees and feet push it up, and take the weight over the first stage of it
+        const Real over = rules.way(who.down->back).rise.front().over;
+        const Real takes = over > 0 ? smoothstep01(std::clamp((then - who.down->rises) / over, Real(0), Real(1))) : Real(1);
+        const Real most = takes * firm.legs * who.solid->weight * size * size * physics.gravity();
+        hips.at = sought.front().at;
+        hips.turned = turned.front();
+        hips.quick = hips.quickAside = quick;
+        hips.up = hips.aside = most;
+        hips.upright = takes * firm.upright;
+    }
+    physics.carryRagdoll(*body_, hips, dt);
+    physics.gripRagdoll(*body_, rules.grip);
+    soughtBefore_ = std::move(sought_);
+    sought_ = std::move(sought);
 }
 
 void LoosePhysics::noteBody(PhysicsWorld& physics, PosedCharacter& who, Real now) {
@@ -260,18 +414,49 @@ void LoosePhysics::note(PhysicsWorld& physics, PosedCharacter& who, const Holdin
 
 void LoosePhysics::step(PhysicsWorld& physics, PosedCharacter& who, Real now, Real dt) {
     const Real then = now + dt;
-    // A clip that starts again starts elsewhere, and no muscles take anybody there. Limp, nobody gets up yet
-    const bool leaps = !who.limp && leapt(who, now, then);
-    if (body_ && !who.limp && (wasLimp_ || leaps)) letGo(physics, &who);
+    // Limp no longer: it gets up from where it lies, unless it is as good as on its feet
+    const bool rouses = body_ && wasLimp_ && !who.limp;
+    bool elsewhere = false;   // what its muscles pull towards is not where it was a step ago
+    if (rouses) {
+        who.down.reset();
+        elsewhere = lostFooting(who, soughtAt(who, now).front().at);
+        if (elsewhere) goDown(who, now);
+    }
+    // Fallen off the world, it is put back where it began
+    const bool lost = body_ && !who.limp && who.down && who.down->rises < 0 && now - who.down->held > anim::fallRules().lost;
+    if (lost) {
+        who.down.reset();
+        who.footwork = {};
+    }
+    // A clip that starts again starts elsewhere, and no muscles take anybody there. Limp or down, nobody follows it
+    const bool leaps = !who.limp && !who.down && leapt(who, now, then);
+    if (body_ && !who.limp && ((rouses && !who.down) || leaps || lost)) letGo(physics, &who);
     // (a body the physics has ends up where it does, not where it was sent)
     const bool had = body_.has_value();
     if (had) noteBody(physics, who, now);
-    if (had && !who.limp && lostFooting(who)) who.limp = true;
-    if (had && !who.takenByPhysics()) giveBack(physics, who, now);
+    if (had && !who.limp) {
+        if (who.down && !elsewhere) elsewhere = moveDown(physics, who, now, dt);
+        const bool stands = !who.down || who.down->rises >= 0;
+        if (stands && !elsewhere && lostFooting(who, sought_.front().at)) {
+            goDown(who, now);
+            elsewhere = true;
+        }
+    }
+    // (stepping back into what it plays, it still needs its muscles)
+    const bool joining = who.back && who.back->steps && who.back->left(now) > 0;
+    if (had && !who.takenByPhysics() && !joining) giveBack(physics, who, now);
     if (made_) note(physics, who, had ? holdingAt(who, now) : sent_);
-    const bool taken = who.takenByPhysics() && !leaps && (!body_ || (who.limp && !wasLimp_));
+    const bool taken = who.takenByPhysics() && !leaps && (!body_ || who.limp != wasLimp_);
     if (taken) fall(physics, who, now, dt);
-    if (body_ && !who.limp) pull(physics, who, then, dt, taken);
+    if (body_ && !who.limp) {
+        if (who.down && (elsewhere || taken)) sought_ = soughtAt(who, now);
+        if (who.down) {
+            pullDown(physics, who, then, dt);
+        } else {
+            pull(physics, who, then, dt, taken);
+            faceAgain(who, now);
+        }
+    }
     wasLimp_ = body_ && who.limp;
     Holding held = holdingAt(who, then);
     if (!made_) {

@@ -31,21 +31,24 @@ void standAndHold(const PosedCharacter& who, Real now, Settled& settled, anim::P
     const anim::StanceRules& rules = anim::humanoidRig().stance;
     const Mat4 toWorld = stands(who), toSelf = toWorld.inverse();
     const Quat upright = who.at.orientation.inverse();
+    const Real floor = who.footwork.floor;
 
     std::vector<anim::Footing> ground;
     if (who.ground && who.feelsGround) {
-        const Real above = rules.step * limbs.leg, below = rules.drop * limbs.leg;
+        const Real above = floor + rules.step * limbs.leg, below = rules.drop * limbs.leg - floor;
         for (const Vec3& probe : anim::footProbes(limbs, anim::worldJointMatrices(skeleton, pose))) {
             anim::Footing f;
             const Vec3 from = toWorld.transformPoint(Vec3(probe.x, above, probe.z)), to = toWorld.transformPoint(Vec3(probe.x, -below, probe.z));
             f.found = who.ground(from, to - from, f.at, f.out);
             f.at = toSelf.transformPoint(f.at);
+            f.at.y -= floor;
             f.out = upright.rotate(f.out);
             ground.push_back(f);
         }
     }
     const anim::Pose flat = pose;
     anim::standOn(rules, limbs, skeleton, ground, now, settled.stance, pose);
+    if (floor != 0) anim::slideJoint(skeleton, limbs.hips, Vec3(0, floor, 0), pose);
     anim::carrySkirt(limbs, skeleton, flat, pose);
 
     const Real dt = now - settled.heldAt;
@@ -86,16 +89,59 @@ bool still(const PosedCharacter& who, Real now) {
     });
 }
 
+// What it plays, with no elbow or knee the wrong way
+anim::Pose playedAt(const PosedCharacter& who, Real now) {
+    const std::vector<char> asleep = sleepingJoints(who);
+    anim::Pose pose = anim::playedPose(*who.skeleton, who.plays, now, asleep);
+    if (who.limbs != nullptr) anim::limitFolds(*who.limbs, *who.skeleton, pose, asleep);
+    return pose;
+}
+
+// How it holds itself while it is down (ADR-0831)
+anim::Pose downPose(const PosedCharacter& who, Real now) {
+    const PosedCharacter::Down& down = *who.down;
+    const anim::Skeleton& skeleton = *who.skeleton;
+    const anim::FallRules& rules = anim::fallRules();
+    anim::Pose pose = anim::posturePose(rules, downAt(who, now).posture, *who.solid, *who.limbs, skeleton);
+    if (down.rises >= 0) anim::moveBy(down.stands, *who.limbs, skeleton, pose);
+    anim::carrySkirt(*who.limbs, skeleton, anim::Pose::bind(skeleton), pose);
+
+    // Its eyes are screwed up from the moment it goes over, and open as it gets up. So go its face and fingers, which no posture
+    // speaks of: from what it plays to how they were modelled, and back
+    const auto part = [&](Real since, Real over) { return over > 0 ? smoothstep01(std::clamp(since / over, Real(0), Real(1))) : Real(1); };
+    const Real gone = part(now - down.since, rules.shuts) * (down.rises < 0 ? 1 : 1 - part(now - down.rises, rules.opens));
+    if (gone < 1) {
+        std::vector<char> spoken(pose.locals.size(), 0);   // (the solid pieces and all they hang from, and the skirt, which goes by the legs)
+        for (const anim::SolidPiece& piece : who.solid->pieces)
+            for (int j = piece.joint; j >= 0; j = skeleton.joint(j).parent) spoken[static_cast<size_t>(j)] = 1;
+        for (const int j : who.limbs->skirt) spoken[static_cast<size_t>(j)] = 1;
+        const anim::Pose plays = playedAt(who, now);
+        for (size_t j = 0; j < pose.locals.size(); ++j)
+            if (!spoken[j]) pose.locals[j] = lerp(plays.locals[j], pose.locals[j], gone);
+    }
+    if (who.gazeRig != nullptr && !who.gazeRig->lids.empty()) anim::shutLids(*who.gazeRig, skeleton, gone, pose, sleepingJoints(who));
+    return pose;
+}
+
 // The body at `now`, all but its loose parts, going on from `settled`
 anim::Pose bodyAt(const PosedCharacter& who, Real now, Settled& settled) {
     const anim::Skeleton& skeleton = *who.skeleton;
     const std::vector<char> asleep = sleepingJoints(who);
+    if (who.down && !who.limp) {
+        settled = {};
+        return downPose(who, now);
+    }
 
     // 1. What it plays, and the layers over it
     anim::Pose pose = anim::playedPose(skeleton, who.plays, now, asleep);
     if (who.live && who.limbs != nullptr) {
-        // 2. No elbow or knee the wrong way; then feet and hands where they have to be
+        // 2. No elbow or knee the wrong way, on the spot it was pushed to; then feet and hands where they have to be
         anim::limitFolds(*who.limbs, skeleton, pose, asleep);
+        if (who.footwork.moved()) {
+            const anim::Pose clip = pose;
+            anim::standAt(who.footwork, *who.limbs, skeleton, now, pose);
+            anim::carrySkirt(*who.limbs, skeleton, clip, pose);
+        }
         standAndHold(who, now, settled, pose);
     }
     if (who.live && who.gazeRig != nullptr) {
@@ -125,6 +171,7 @@ anim::Pose bodyAt(const PosedCharacter& who, Real now, Settled& settled) {
         for (size_t j = 0; j < pose.locals.size(); ++j) pose.locals[j].orientation = (pose.locals[j].orientation * Quat::slerp(Quat(), who.back->turned[j], left)).normalized();
         Transform& first = pose.locals[static_cast<size_t>(who.solid->pieces.front().joint)];
         first.position = first.position + who.back->slid * left;
+        if (who.back->steps && who.limbs != nullptr) anim::feetAs(played, *who.limbs, skeleton, pose);
         if (who.limbs != nullptr) anim::carrySkirt(*who.limbs, skeleton, played, pose);
     }
     return pose;
@@ -183,7 +230,10 @@ void holdNets(const PosedCharacter& who, anim::Pose& pose) {
             }
     if (!skirt) return;
     anim::carrySkirt(*who.limbs, skeleton, anim::Pose::bind(skeleton), pose);
-    for (const anim::SoftNet& net : who.parts->nets) anim::tighten(net, skeleton, pose);
+    for (const anim::SoftNet& net : who.parts->nets) {
+        anim::tighten(net, skeleton, pose);
+        anim::clearSkin(net, skeleton, pose);
+    }
 }
 
 // From where they are held, its nets (and what hangs from it, if `hanging`) moved as far as physics has: `share` of the way
@@ -331,34 +381,209 @@ std::vector<BonePlace> soughtAt(PosedCharacter& who, Real now) {
     return piecesOf(who, who.fallen->pose);
 }
 
-void endFall(PosedCharacter& who, Real now) {
-    if (!who.fallen) return;
+namespace {
+
+// From how it is at `now` it goes over to what it plays, in so many seconds
+void goBack(PosedCharacter& who, const anim::Pose& is, Real now, Real over) {
     who.back.reset();
     Settled settled = who.stepped;
-    const anim::Pose plays = bodyAt(who, now, settled), is = fallenPose(who, plays, who.fallen->after);
+    const anim::Pose plays = bodyAt(who, now, settled);
     PosedCharacter::Back back;
     for (size_t j = 0; j < is.locals.size(); ++j) back.turned.push_back((plays.locals[j].orientation.inverse() * is.locals[j].orientation).normalized());
     const size_t first = static_cast<size_t>(who.solid->pieces.front().joint);
     back.slid = is.locals[first].position - plays.locals[first].position;
     back.from = now;
-    back.over = who.solid->muscles.back;
+    back.over = over;
     who.back = std::move(back);
+}
+
+}  // namespace
+
+void endFall(PosedCharacter& who, Real now) {
+    if (!who.fallen) return;
+    who.back.reset();
+    Settled settled = who.stepped;
+    goBack(who, fallenPose(who, bodyAt(who, now, settled), who.fallen->after), now, who.solid->muscles.back);
     who.fallen.reset();
 }
 
-Real footDown(const PosedCharacter& who) {
-    if (!who.fallen || who.limbs == nullptr || !who.ground) return 0;
+anim::Rising downAt(const PosedCharacter& who, Real now) {
+    const PosedCharacter::Down& down = *who.down;
+    const anim::FallRules::Way& way = anim::fallRules().way(down.back);
+    if (down.rises >= 0) return anim::risingAt(way, now - down.rises);
+    anim::Rising out{way.brace.posture, way.brace.quick, false};
+    if (down.landed < 0) return out;
+    Real since = now - down.landed;
+    for (const anim::FallRules::Phase* to : {&way.land, &way.lie}) {
+        const Real part = to->over > 0 ? smoothstep01(std::clamp(since / to->over, Real(0), Real(1))) : Real(1);
+        out.posture = anim::mixed(out.posture, to->posture, part);
+        out.quick += (to->quick - out.quick) * part;
+        since -= to->over;
+    }
+    return out;
+}
+
+size_t chestOf(const PosedCharacter& who) {
+    const int upper = who.solid->find("upper_chest"), chest = who.solid->find("chest");
+    return static_cast<size_t>(std::max(upper >= 0 ? upper : chest, 0));
+}
+
+Vec3 chestFaces(const PosedCharacter& who) {
+    const size_t chest = chestOf(who), joint = static_cast<size_t>(who.solid->pieces[chest].joint);
+    return (who.fallen->after[chest].turned * who.limbs->rest[joint].inverse()).rotate(Vec3(0, 0, 1));
+}
+
+void beginRising(PosedCharacter& who, Real now) {
+    const Mat4 toSelf = stands(who).inverse();
+    const BonePlace &hips = who.fallen->after.front(), &top = who.fallen->after[chestOf(who)];
+    PosedCharacter::Down& down = *who.down;
+    // Which way it would face, getting up from there: the way its head is, on its face; its feet, on its back
+    down.back = chestFaces(who).y > 0;
+    const Vec3 at = toSelf.transformPoint(hips.at), along = (toSelf.transformPoint(top.at) - at) * (down.back ? -1 : 1);
+    down.stands.turn = std::atan2(along.x, along.z);
+    down.stands.by = Vec3(at.x, 0, at.z) + down.stands.turned().rotate(Vec3(0, 0, anim::fallRules().way(down.back).place * who.solid->tall));
+    const Vec3 from = stands(who).transformPoint(down.stands.by + Vec3(0, at.y + 0.3 * who.solid->tall, 0));
+    Vec3 floor, out;
+    if (who.ground && who.ground(from, Vec3(0, -who.solid->tall * who.size * who.at.scale.y, 0), floor, out)) down.stands.by.y = toSelf.transformPoint(floor).y;
+    else down.stands.by.y = at.y - anim::fallRules().lands / 2 * who.solid->tall;   // (on a thing that is no ground, such as a car)
+    down.rises = now;
+}
+
+void standUp(PosedCharacter& who, Real now) {
+    const anim::Pose is = downPose(who, now), clip = playedAt(who, now);
+    const anim::RigTable::Muscles::Step& step = who.solid->muscles.step;
+    who.footwork.lift = step.lift * who.limbs->leg;
+    who.footwork.floor = who.down->stands.by.y;
+    anim::Pose level = is;   // (as if the floor it began on were there: `floor` is added last)
+    anim::slideJoint(*who.skeleton, who.limbs->hips, Vec3(0, -who.footwork.floor, 0), level);
+    anim::joinAt(who.footwork, *who.limbs, *who.skeleton, level, clip, anim::fallRules().turns, now, step.over);
+    who.down.reset();
+    goBack(who, is, now, anim::fallRules().joins);
+    who.back->steps = true;
+}
+
+void faceAgain(PosedCharacter& who, Real now) {
+    if (who.limbs == nullptr || who.solid == nullptr || who.footwork.to.turn == 0 || who.footwork.under(now)) return;
+    anim::turnBack(who.footwork, *who.limbs, *who.skeleton, playedAt(who, now), anim::fallRules().turns, now, who.solid->muscles.step.over);
+}
+
+bool stepAside(PosedCharacter& who, const Vec3& by, Real now) {
+    if (who.limbs == nullptr || who.limbs->hips < 0 || who.solid == nullptr) return false;
+    const anim::LimbRig& rig = *who.limbs;
     const Mat4 toWorld = stands(who);
-    const std::vector<Mat4> bones = anim::worldJointMatrices(*who.skeleton, fallenPose(who, who.fallen->pose, who.fallen->after));
-    const Real air = anim::humanoidRig().stance.lifted * who.limbs->leg * who.size * who.at.scale.y;
-    Real lowest = air;
+    const Vec3 slide = who.at.orientation.inverse().rotate(Vec3(by.x, 0, by.z)) / (who.size * who.at.scale.y);
+    const anim::Pose clip = playedAt(who, now);
+    anim::Pose is = clip;
+    anim::standAt(who.footwork, rig, *who.skeleton, now, is);
+    const std::vector<Mat4> bones = anim::worldJointMatrices(*who.skeleton, is);
+
+    // Going forward or back, the foot that is behind comes past the other; going sideways, the one on that side goes first, or
+    // the legs would cross
+    const anim::StanceRules& rules = anim::humanoidRig().stance;
+    const Vec3 way = normalize(slide), ahead = anim::jointTurns(*who.skeleton, is)[static_cast<size_t>(rig.hips)].rotate(rig.rest[static_cast<size_t>(rig.hips)].inverse().rotate(Vec3(0, 0, 1)));
+    const bool aside = std::abs(dot(way, ahead)) < std::sqrt(Real(0.5));
+    size_t first = rig.limbs.size();
+    Real best = 0;
+    for (size_t l = 0; l < rig.limbs.size(); ++l) {
+        if (!rig.limbs[l].leg) continue;
+        const Vec3 foot = anim::placeOf(bones, rig.limbs[l].end);
+        const Real along = dot(foot, way) * (aside ? 1 : -1);
+        if (first == rig.limbs.size() || along > best) {
+            first = l;
+            best = along;
+        }
+    }
+    if (first == rig.limbs.size()) return false;
+    const Vec3 lands = toWorld.transformPoint(anim::placeOf(bones, rig.limbs[first].end) + slide + Vec3(0, who.footwork.floor, 0)), up(0, rules.step * rig.leg * who.size * who.at.scale.y, 0);
+    Vec3 at, out;
+    if (who.ground && !who.ground(lands + up, up * -3, at, out)) return false;
+    anim::Standing to = who.footwork.to;
+    to.by = to.by + slide;
+    who.footwork.lift = who.solid->muscles.step.lift * rig.leg;
+    anim::stepTo(who.footwork, rig, *who.skeleton, clip, to, first, now, who.solid->muscles.step.over);
+    return true;
+}
+
+namespace {
+
+// How far off the ground a foot is in the air (m)
+Real liftedOff(const PosedCharacter& who) { return anim::humanoidRig().stance.lifted * who.limbs->leg * who.size * who.at.scale.y; }
+
+// The points of its soles that have ground within that, posed so: where that ground is, and how far above it they are
+struct Sole {
+    Vec3 on;
+    Real above = 0;
+};
+std::vector<Sole> solesOver(const PosedCharacter& who, const anim::Pose& pose) {
+    const Mat4 toWorld = stands(who);
+    const std::vector<Mat4> bones = anim::worldJointMatrices(*who.skeleton, pose);
+    const Real air = liftedOff(who);
+    std::vector<Sole> out;
     for (const anim::Limb& limb : who.limbs->limbs)
         for (const anim::BodyPoint& p : limb.sole) {
             const Vec3 sole = toWorld.transformPoint(p.in(bones));
-            Vec3 at, out;
-            if (who.ground(sole + Vec3(0, air, 0), Vec3(0, -2 * air, 0), at, out)) lowest = std::min(lowest, sole.y - at.y);
+            Vec3 at, up;
+            if (who.ground(sole + Vec3(0, air, 0), Vec3(0, -2 * air, 0), at, up)) out.push_back({at, sole.y - at.y});
         }
+    return out;
+}
+
+// The middle of its weight, with its solid pieces there
+Vec3 weightAt(const PosedCharacter& who, const std::vector<BonePlace>& pieces) {
+    const Real size = who.size * who.at.scale.y;
+    Vec3 out;
+    for (size_t p = 0; p < pieces.size(); ++p) out = out + (pieces[p].at + pieces[p].turned.rotate(who.heavy[p] * size)) * who.solid->pieces[p].share;
+    return out;
+}
+
+anim::Balance balanceIn(const PosedCharacter& who, const anim::Pose& pose, const Vec3& before, Real dt, Real gravity) {
+    const Real touches = anim::humanoidRig().stance.touches * who.limbs->leg * who.size * who.at.scale.y;
+    std::vector<Vec3> touching;
+    for (const Sole& sole : solesOver(who, pose))
+        if (sole.above <= touches) touching.push_back(sole.on);
+    const Vec3 weight = weightAt(who, piecesOf(who, pose));
+    const Real floor = who.at.position.y + who.footwork.floor * who.size * who.at.scale.y;
+    return anim::balanceOf(touching, floor, weight, (weight - before) / dt, gravity);
+}
+
+}  // namespace
+
+Real footDown(const PosedCharacter& who) {
+    if (!who.fallen || who.limbs == nullptr || !who.ground) return 0;
+    const Real air = liftedOff(who);
+    Real lowest = air;
+    for (const Sole& sole : solesOver(who, fallenPose(who, who.fallen->pose, who.fallen->after))) lowest = std::min(lowest, sole.above);
     return 1 - smoothstep(Real(0), air, lowest);
+}
+
+std::optional<PosedCharacter::Poise> poiseAt(const PosedCharacter& who, Real now, Real dt, Real gravity) {
+    if (who.limbs == nullptr || who.solid == nullptr || who.heavy.size() != who.solid->pieces.size() || !who.ground || who.down || who.limp) return {};
+    // What it plays, now and a step ago. (Worked out on the side: nothing of it has moved on for this)
+    Settled settled = who.stepped, earlier = who.stepped;
+    const anim::Pose plays = bodyAt(who, now, settled);
+    const Vec3 was = weightAt(who, piecesOf(who, leapt(who, now - dt, now) ? plays : bodyAt(who, now - dt, earlier)));
+    PosedCharacter::Poise out;
+    out.plays = balanceIn(who, plays, was, dt, gravity);
+    out.is = who.fallen ? balanceIn(who, fallenPose(who, who.fallen->pose, who.fallen->after), weightAt(who, who.fallen->before), dt, gravity) : out.plays;
+    out.leans = anim::keptWithin(out.is.footprint, out.plays.heads, anim::humanoidRig().stance.leans);
+    out.dot = out.leans + (out.is.heads - out.plays.heads);
+    out.inside = anim::insideBy(out.is.footprint, out.dot);
+    return out;
+}
+
+void drawPoise(const PosedCharacter& who, DebugDraw& out) {
+    if (!who.poise) return;
+    constexpr Real kAbove = 0.01, kDot = 0.03;   // (m)
+    const Vec3 lines(1, 1, 1), steady(0.2, 1, 0.3), tips(1, 0.2, 0.15), recorded(0.5, 0.5, 0.55), up(0, 1, 0);
+    const PosedCharacter::Poise& poise = *who.poise;
+    const Poly2& feet = poise.is.footprint;
+    if (!poise.is.stands()) return;
+    const auto on = [&](const Vec2& p) { return Vec3(p.x, poise.is.floor + kAbove, p.y); };
+    for (size_t k = 0; k < feet.size(); ++k) out.line(on(feet[k]), on(feet[(k + 1) % feet.size()]), lines);
+    out.circle(on(poise.leans), up, kDot, recorded);
+    const Vec3 colour = poise.inside >= 0 ? steady : tips;
+    out.line(on(poise.leans), on(poise.dot), colour);
+    for (const Real wide : {kDot, kDot * 0.66, kDot * 0.33}) out.circle(on(poise.dot), up, wide, colour);
 }
 
 std::vector<PosedCharacter::Drift> driftsOf(const PosedCharacter& who, size_t net, const Holding::Net& held, const std::vector<Vec3>& now) {
@@ -416,9 +641,9 @@ Vec3 setColour(int set) {
 
 Vec3 capsulePlace(const PosedCharacter& who, Real now) {
     Vec3 under(0, 0, 0);
-    if (who.hips >= 0) under = anim::playedPlace(*who.skeleton, who.plays, who.hips, now, sleepingJoints(who)) * who.size;
+    if (who.hips >= 0) under = anim::hipsAt(who.footwork, anim::playedPlace(*who.skeleton, who.plays, who.hips, now, sleepingJoints(who)), now) * who.size;
     return who.at.position +
-           who.at.orientation.rotate(Vec3(under.x * who.at.scale.x, who.capsuleMiddle, under.z * who.at.scale.z));
+           who.at.orientation.rotate(Vec3(under.x * who.at.scale.x, who.capsuleMiddle + who.footwork.floor * who.size * who.at.scale.y, under.z * who.at.scale.z));
 }
 
 bool leapt(const PosedCharacter& who, Real from, Real to) {

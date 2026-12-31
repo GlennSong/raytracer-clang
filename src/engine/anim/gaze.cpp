@@ -4,7 +4,7 @@
 #include "../../log.h"
 #include "../script_assets.h"
 #ifdef RT_ENABLE_SCRIPTING
-#include "../scripting/lua_state.h"
+#include "../scripting/lua_fields.h"
 #include "../scripting/script_vm.h"
 #endif
 
@@ -19,50 +19,19 @@ namespace {
 constexpr Real kRadians = DEG_TO_RAD;
 
 #ifdef RT_ENABLE_SCRIPTING
-// The table's field on top of the stack for as long as this lives
-class Field {
-public:
-    Field(lua_State* L, const char* name) : L_(L) {
-        if (lua_istable(L, -1)) lua_getfield(L, -1, name);
-        else lua_pushnil(L);
-    }
-    ~Field() { lua_pop(L_, 1); }
-    Field(const Field&) = delete;
-    Field& operator=(const Field&) = delete;
-
-private:
-    lua_State* L_;
-};
-
-Real number(lua_State* L, const char* name) {
-    const Field f(L, name);
-    return lua_isnumber(L, -1) ? static_cast<Real>(lua_tonumber(L, -1)) : Real(0);
-}
-
-template <class Each>
-void eachOf(lua_State* L, const char* name, Each each) {
-    const Field list(L, name);
-    const lua_Integer n = lua_istable(L, -1) ? static_cast<lua_Integer>(lua_rawlen(L, -1)) : 0;
-    for (lua_Integer i = 1; i <= n; ++i) {
-        lua_rawgeti(L, -1, i);
-        each();
-        lua_pop(L, 1);
-    }
-}
-
 std::vector<GazeRules::Share> shares(lua_State* L, const char* name) {
     std::vector<GazeRules::Share> out;
-    eachOf(L, name, [&] {
+    eachOfLua(L, name, [&] {
         GazeRules::Share s;
-        s.share = number(L, "share");
-        const Field role(L, "role");
+        s.share = luaNumber(L, "share");
+        const LuaField role(L, "role");
         if (lua_type(L, -1) == LUA_TSTRING) s.role = lua_tostring(L, -1);
         if (!s.role.empty()) out.push_back(s);
     });
     return out;
 }
 
-GazeRules::Reach reach(lua_State* L) { return {number(L, "side"), number(L, "up"), number(L, "down")}; }
+GazeRules::Reach reach(lua_State* L) { return {luaNumber(L, "side"), luaNumber(L, "up"), luaNumber(L, "down")}; }
 #endif
 
 // The way a joint faces now: straight ahead, up, and to its side, as they were at rest and have turned with it
@@ -125,36 +94,36 @@ GazeRules parseGazeRules(const std::string& source, std::string* error) {
         return {};
     }
     {
-        const Field look(L, "look");
-        out.keep = number(L, "keep");
-        out.catches = number(L, "catch");
-        out.attention = number(L, "attention");
+        const LuaField look(L, "look");
+        out.keep = luaNumber(L, "keep");
+        out.catches = luaNumber(L, "catch");
+        out.attention = luaNumber(L, "attention");
         out.lids = shares(L, "lids");
         {
-            const Field head(L, "head");
+            const LuaField head(L, "head");
             out.head = shares(L, "joints");
             out.headReach = reach(L);
-            out.leave = number(L, "leave");
-            out.speed = number(L, "speed");
+            out.leave = luaNumber(L, "leave");
+            out.speed = luaNumber(L, "speed");
         }
-        const Field eyes(L, "eyes");
+        const LuaField eyes(L, "eyes");
         out.eyeReach = reach(L);
-        out.nearest = number(L, "nearest");
-        out.jump = number(L, "jump");
-        eachOf(L, "roles", [&] {
+        out.nearest = luaNumber(L, "nearest");
+        out.jump = luaNumber(L, "jump");
+        eachOfLua(L, "roles", [&] {
             if (lua_type(L, -1) == LUA_TSTRING) out.eyes.push_back(lua_tostring(L, -1));
         });
     }
     {
-        const Field blink(L, "blink");
-        out.every = number(L, "every");
-        out.sway = number(L, "sway");
-        out.twice = number(L, "twice");
-        out.again = number(L, "again");
-        out.shutting = number(L, "shutting");
-        out.stays = number(L, "stays");
-        out.opening = number(L, "opening");
-        const Field shut(L, "shut");
+        const LuaField blink(L, "blink");
+        out.every = luaNumber(L, "every");
+        out.sway = luaNumber(L, "sway");
+        out.twice = luaNumber(L, "twice");
+        out.again = luaNumber(L, "again");
+        out.shutting = luaNumber(L, "shutting");
+        out.stays = luaNumber(L, "stays");
+        out.opening = luaNumber(L, "opening");
+        const LuaField shut(L, "shut");
         if (lua_istable(L, -1)) {
             lua_pushnil(L);
             while (lua_next(L, -2)) {

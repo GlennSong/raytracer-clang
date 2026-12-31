@@ -56,7 +56,7 @@ public:
     using BlockedFn = std::function<bool(const Vec3& from, const Vec3& to)>;
     void setMuzzleCheck(BlockedFn blocked) { blocked_ = std::move(blocked); }
     // What physics.push does (GameplayContext::push), bound by the host for the same reason; unset = it pushes nothing.
-    using PushFn = std::function<bool(const Vec3& from, const Vec3& way, double across, double impulse)>;
+    using PushFn = std::function<bool(const Vec3& from, const Vec3& way, double across, double impulse, double speed)>;
     void setPush(PushFn push) { push_ = std::move(push); }
 
     // Give behaviour scripts `require "name"` (script_modules.h): the host says how a name becomes Lua source, as

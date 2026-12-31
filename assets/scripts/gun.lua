@@ -20,11 +20,16 @@ local MAX   = 500    -- bullet cap, like the C++ shooter
 -- BARE HANDS push what is in front of you, at the point you look at, the way you look: a shove with both hands, or a kick.
 --   on       the action that does it
 --   reach    how far it gets, from the eye (m)
+--   below    how far under the eye it starts (m). A kick lands about the hips: as hard, high on the chest, it spun somebody
+--            heels over head
 --   across   how wide a hand or a foot is (m)
 --   impulse  how hard (N s): somebody of 77 kg, if all of them went with it, would leave at impulse / 77 m/s
+--   speed    how fast the hand or the foot goes (m/s). What it hits leaves no faster: an arm gives way, and takes little of a kick
 local PUSHES = {
-    { on = "fire", reach = 1.5, across = 0.2, impulse = 150 },   -- the shove: somebody gives way, and keeps their feet
-    { on = "kick", reach = 1.8, across = 0.15, impulse = 400 },  -- floors them, from any side (at 350 one in eight stood)
+    -- the shove: somebody puts a foot out, and keeps their feet
+    { on = "fire", reach = 1.5, below = 0.1, across = 0.2, impulse = 150, speed = 5 },
+    -- the kick floors them, from any side (at 300 half of them stepped out of it)
+    { on = "kick", reach = 1.8, below = 0.55, across = 0.15, impulse = 350, speed = 12 },
 }
 
 -- A little gun, kit-bashed from primitives. The barrel runs along local +Z (the
@@ -117,8 +122,9 @@ function M:update(e, dt)
     if self.bare and input.pointer_free() then
         for _, push in ipairs(PUSHES) do
             if input.pressed(push.on) then
-                physics.push{ from = camera.eye(), along = camera.forward(), reach = push.reach, across = push.across,
-                              impulse = push.impulse }
+                local eye = camera.eye()
+                physics.push{ from = { eye[1], eye[2] - push.below, eye[3] }, along = camera.forward(), reach = push.reach, across = push.across,
+                              impulse = push.impulse, speed = push.speed }
             end
         end
     end

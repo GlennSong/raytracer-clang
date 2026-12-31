@@ -12,7 +12,75 @@ namespace anim {
 
 namespace {
 
-Vec3 placeOf(const std::vector<Mat4>& bones, int joint) { return BodyPoint{joint, Vec3(0, 0, 0)}.in(bones); }
+// The skin a round net lies on, as modelled
+std::vector<SoftNet::Under> skinUnder(const SoftNet& net, const Skeleton& skeleton, const std::vector<SkinnedMesh>& meshes) {
+    const std::vector<Mat4> bones = skeleton.bindWorld(), skin = skinningMatrices(skeleton, bones);
+    std::vector<char> its(static_cast<size_t>(skeleton.jointCount()), 0);
+    for (const SoftNet::Strand& s : net.strands)
+        for (const int j : s.joints) its[static_cast<size_t>(j)] = 1;
+    // Its patches, two to a square, from the top to the tip. What lies past the first and the last joint is theirs.
+    const std::vector<Vec3> knots = netKnots(net, bones);
+    const size_t strands = net.strands.size(), down = knots.size() / strands, rows = net.strands.front().joints.size();
+    struct Patch {
+        size_t knot[3];
+    };
+    std::vector<Patch> patches;
+    for (size_t s = 0; s < strands; ++s)
+        for (size_t k = 0; k + 1 < down; ++k) {
+            const size_t a = s * down + k, b = (s + 1) % strands * down + k;
+            patches.push_back({{a, a + 1, b + 1}});
+            patches.push_back({{a, b + 1, b}});
+        }
+    // Half the way from one strand to the next: skin further in than that, between her legs, lies on nothing
+    const Real within = (knots[down + 1] - knots[1]).length() / 2;
+    Vec3 low = knots.front(), high = knots.front();   // (nothing outside this is under it)
+    for (const Vec3& k : knots) {
+        low = Vec3(std::min(low.x, k.x), std::min(low.y, k.y), std::min(low.z, k.z));
+        high = Vec3(std::max(high.x, k.x), std::max(high.y, k.y), std::max(high.z, k.z));
+    }
+    std::vector<SoftNet::Under> out;
+    for (const SkinnedMesh& mesh : meshes) {
+        const RenderMesh stood = skinMesh(mesh, skin);
+        for (size_t v = 0; v < stood.vertices.size(); ++v) {
+            const VertexWeights& w = mesh.influences[v];
+            bool body = true;
+            for (int k = 0; k < 4; ++k) body = body && (w.weights[k] <= 0 || its[w.joints[k]] == 0);
+            if (!body) continue;
+            const Vec3 p(stood.vertices[v].position), faces = normalize(Vec3(stood.vertices[v].normal));
+            if (p.x < low.x - within || p.y < low.y - within || p.z < low.z - within || p.x > high.x + within || p.y > high.y + within || p.z > high.z + within) continue;
+            const Patch* over = nullptr;
+            Real nearest = within;
+            for (const Patch& patch : patches) {
+                Real t = 0;
+                if (!rayTriangle(p, faces, knots[patch.knot[0]], knots[patch.knot[1]], knots[patch.knot[2]], t) || t < 0 || t > nearest) continue;
+                nearest = t;
+                over = &patch;
+            }
+            if (over == nullptr) continue;
+            SoftNet::Under under;
+            const Vec3 hit = p + faces * nearest;
+            Real all = 0;
+            for (int c = 0; c < 3; ++c) {
+                const size_t knot = over->knot[c];
+                const Real share = cross(knots[over->knot[(c + 1) % 3]] - hit, knots[over->knot[(c + 2) % 3]] - hit).length();
+                const size_t row = std::min(std::max<size_t>(knot % down, 1) - 1, rows - 1);
+                under.over[c] = {static_cast<int>(knot / down), static_cast<int>(row), share};
+                all += share;
+            }
+            for (SoftNet::Under::Corner& c : under.over) {
+                c.share /= all;
+                under.off += dot(placeOf(bones, net.strands[static_cast<size_t>(c.strand)].joints[static_cast<size_t>(c.row)]) - p, faces) * c.share;
+            }
+            for (int k = 0; k < 4; ++k) {
+                if (w.weights[k] <= 0) continue;
+                const Mat4 toJoint = bones[w.joints[k]].inverse();
+                under.pulls.push_back({static_cast<int>(w.joints[k]), w.weights[k], toJoint.transformPoint(p), toJoint.transformDirection(faces)});
+            }
+            out.push_back(std::move(under));
+        }
+    }
+    return out;
+}
 
 // The skin at rest that goes with `joint` most, in its space
 std::vector<Vec3> skinOf(int joint, const Skeleton& skeleton, const std::vector<SkinnedMesh>& meshes) {
@@ -107,7 +175,66 @@ SoftNet softNet(const SoftRule& rule, const std::vector<int>& joints, const Skel
         strand.top = bones[static_cast<size_t>(j.front())].inverse().transformPoint(first + above);
         strand.tip = bones[static_cast<size_t>(j.back())].inverse().transformPoint(last + below * kPast);
     }
+    net.skin = skinUnder(net, skeleton, meshes);
     return net;
+}
+
+void clearSkin(const SoftNet& net, const Skeleton& skeleton, Pose& pose) {
+    if (net.skin.empty()) return;
+    const std::vector<Mat4> bones = worldJointMatrices(skeleton, pose);
+    const size_t rows = net.strands.front().joints.size();
+    std::vector<Vec3> at;
+    for (const SoftNet::Strand& s : net.strands)
+        for (const int j : s.joints) at.push_back(placeOf(bones, j));
+    std::vector<char> moved(at.size(), 0);
+    struct Now {
+        Vec3 at, faces;
+    };
+    std::vector<Now> skin;
+    for (const SoftNet::Under& u : net.skin) {
+        Now now;
+        for (const SoftNet::Under::Pull& p : u.pulls) {
+            const Mat4& bone = bones[static_cast<size_t>(p.joint)];
+            now.at = now.at + bone.transformPoint(p.at) * p.share;
+            now.faces = now.faces + bone.transformDirection(p.out) * p.share;
+        }
+        now.faces = normalize(now.faces);
+        skin.push_back(now);
+    }
+    constexpr Real kIn = 1e-4;     // (the file's metres: closer than this it is there)
+    constexpr int kSweeps = 8;     // (what lifts one patch lifts those beside it: after these there is little left)
+    std::vector<Vec3> lifts(at.size());
+    std::vector<Real> asked(at.size());
+    for (int sweep = 0; sweep < kSweeps; ++sweep) {
+        // Each joint goes by the mean of what all the skin under its patches asks of it: one after the other, they add up
+        bool any = false;
+        std::fill(lifts.begin(), lifts.end(), Vec3(0, 0, 0));
+        std::fill(asked.begin(), asked.end(), Real(0));
+        for (size_t i = 0; i < skin.size(); ++i) {
+            const SoftNet::Under& u = net.skin[i];
+            Real in = u.off, squares = 0;
+            for (const SoftNet::Under::Corner& c : u.over) {
+                in -= dot(at[static_cast<size_t>(c.strand) * rows + static_cast<size_t>(c.row)] - skin[i].at, skin[i].faces) * c.share;
+                squares += c.share * c.share;
+            }
+            if (in <= kIn) continue;
+            any = true;
+            for (const SoftNet::Under::Corner& c : u.over) {
+                const size_t k = static_cast<size_t>(c.strand) * rows + static_cast<size_t>(c.row);
+                lifts[k] = lifts[k] + skin[i].faces * (in * std::min(c.share / squares, Real(1)) * c.share);
+                asked[k] += c.share;
+                moved[k] = 1;
+            }
+        }
+        if (!any) break;
+        for (size_t k = 0; k < at.size(); ++k)
+            if (asked[k] > 0) at[k] = at[k] + lifts[k] / asked[k];
+    }
+    for (size_t k = 0; k < at.size(); ++k) {
+        if (!moved[k]) continue;
+        const int j = net.strands[k / rows].joints[k % rows], over = skeleton.joint(j).parent;
+        pose.locals[static_cast<size_t>(j)].position = over < 0 ? at[k] : bones[static_cast<size_t>(over)].inverse().transformPoint(at[k]);
+    }
 }
 
 void tighten(const SoftNet& net, const Skeleton& skeleton, Pose& pose) {

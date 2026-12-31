@@ -34,6 +34,9 @@ public:
     // that step did to them is noted, and what they hang from is sent to where it is when the next one, of `dt`, ends.
     void moveLoose(World& world, Real seconds, Real dt);
 
+    // THEIR BALANCE (ADR-0832) after that same step, worked out for everybody who stands
+    void feelBalance(World& world, Real seconds, Real dt);
+
     // What `who` finds under its feet: whatever stands still, but for its own capsule. Empty without physics.
     GroundBelow groundFor(World& world, const PosedCharacter& who) const;
 
@@ -48,6 +51,7 @@ private:
     ControlCommands::Binding bonesCmd_, characterCmd_;   // `bones`, `character`
     Real now_ = 0;             // the characters' clock at the last picture
     bool showBones_ = false;
+    bool showBalance_ = false;
     bool playing_;
     PhysicsSystem* physics_;
     double began_ = -1;        // when the first step or picture was

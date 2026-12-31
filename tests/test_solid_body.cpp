@@ -37,7 +37,7 @@ struct Scene {
     Entity entity;
     int steps = 0;
 
-    explicit Scene(const std::string& clip, bool muscled = false) {
+    explicit Scene(const std::string& clip, bool muscled = false, Real floorThick = 1) {
         const anim::CharacterKit::Body& its = city().bodies.at("adult");
         PosedCharacter made;
         made.skeleton = std::make_shared<const anim::Skeleton>(its.model.skeleton);
@@ -51,7 +51,7 @@ struct Scene {
         made.plays.resize(1);
         made.plays.front().clip = std::make_shared<const anim::Clip>(*city().clip("adult", clip));
         physics.initialize();
-        ground().addBox(Vec3(20, 0.5, 20), Vec3(0, -0.5, 0), Quat(), BodyMotion::Static, 0, 0.9);
+        ground().addBox(Vec3(20, floorThick / 2, 20), Vec3(0, -floorThick / 2, 0), Quat(), BodyMotion::Static, 0, 0.9);
 
         made.capsuleMiddle = 0.9;
         made.capsule = world.create();
@@ -205,13 +205,18 @@ TEST_CASE(a_limp_person_falls_lies_on_the_ground_and_plays_on) {
     const Vec3 stood = scene.who().at.position;
     CHECK(!scene.ground().castRayHit(stood + Vec3(0, 1.5, 2), Vec3(0, 0, -4), hit));
 
-    // Limp no longer: it plays on, and nothing of it is left lying
+    // Limp no longer: it gets up and plays on, others walk into its capsule where it now stands, and nothing of it is left lying
     scene.who().limp = false;
-    scene.step(2);
+    scene.step(12 * 60);
     CHECK(!scene.who().fallen);
-    CHECK(scene.drawn()[0].y > 0.8);
-    CHECK(scene.ground().castRayHit(stood + Vec3(0, 1.5, 2), Vec3(0, 0, -4), hit));
-    if (scene.ground().castRayHit(hips + Vec3(0, 0.6, 0), Vec3(0, -2, 0), hit) && (hips - stood).length() > 0.6) CHECK(!hit.dynamic);
+    const Vec3 up = scene.drawn()[0];
+    CHECK(up.y > 0.8);
+    CHECK(scene.ground().castRayHit(up + Vec3(0, 0.3, 2), Vec3(0, 0, -4), hit));
+    CHECK(!hit.dynamic);
+    for (int i = 0; i < 8; ++i) {
+        const Vec3 beside = up + Quat::fromAxisAngle(Vec3(0, 1, 0), i * PI / 4).rotate(Vec3(0, 0, 0.6));
+        CHECK(!scene.ground().castRayHit(beside, Vec3(0, -2, 0), hit) || !hit.dynamic);
+    }
 }
 
 namespace {
@@ -328,16 +333,226 @@ TEST_CASE(a_push_moves_what_can_move_and_a_person_gives_way_to_it) {
     CHECK(!scene.ground().push(Vec3(-5, 1, -5), Vec3(0, -2, 0), 0.2, 500));   // the ground
 }
 
+// A hand held up in front of a chest took the whole blow, and flew off at 40 m/s
+TEST_CASE(a_push_goes_through_an_arm_to_the_body_behind_it) {
+    Scene scene("stand", true);
+    scene.step(60);
+    const std::vector<Vec3> now = scene.drawn();
+    const size_t hand = static_cast<size_t>(adult().find("hand.L")), hips = static_cast<size_t>(adult().find("hips"));
+    // From the hand's own side, level with it, in towards the hips
+    const Vec3 way = normalize(Vec3(now[hips].x - now[hand].x, 0, now[hips].z - now[hand].z));
+    CHECK(scene.ground().push(now[hand] - way * 0.6, way * 1.5, 0.2, 100));
+    scene.step(1);
+    CHECK((scene.drawn()[hand] - now[hand]).length() / kStep < 10);
+}
+
+// ADR-0829: from every side, the whole body goes with it and comes back, no faster than it went
+TEST_CASE(a_person_who_is_nudged_sways_and_rights_themselves) {
+    for (int side = 0; side < 4; ++side) {
+        Scene recorded("stand"), shoved("stand", true);
+        recorded.step(60);
+        shoved.step(60);
+        const size_t chest = static_cast<size_t>(adult().find("chest")), hips = static_cast<size_t>(adult().find("hips"));
+        CHECK(hips < shoved.drawn().size());
+        const Vec3 way = Quat::fromAxisAngle(Vec3(0, 1, 0), side * PI / 2).rotate(Vec3(0, 0, 1));
+        CHECK(shoved.ground().push(shoved.drawn()[chest] - way, way * 1.5, 0.2, 70));
+        Real sway = 0, furthest = 0, back = 0, out = 0, was = 0;
+        for (int i = 0; i < 180; ++i) {
+            recorded.step(1);
+            shoved.step(1);
+            sway = std::max(sway, dot(shoved.drawn()[hips] - recorded.drawn()[hips], way));
+            const Real off = dot(shoved.drawn()[chest] - recorded.drawn()[chest], way);
+            furthest = std::max(furthest, off);
+            out = std::max(out, off - was);
+            back = std::max(back, was - off);
+            was = off;
+        }
+        CHECK(sway > 0.02);
+        CHECK(furthest > 0.05);
+        CHECK(back < out);
+        CHECK(!shoved.who().limp);
+        CHECK(!shoved.who().footwork.moved());
+        CHECK(apart(recorded.drawn(), shoved.drawn()).most < 0.02);
+    }
+}
+
+// ADR-0830: too hard to lean back from, they put a foot out, stay up, and go on from there just as they were going
+TEST_CASE(a_person_who_is_shoved_steps_and_goes_on_from_there) {
+    for (int side = 0; side < 4; ++side) {
+        Scene recorded("stand"), shoved("stand", true);
+        recorded.step(60);
+        shoved.step(60);
+        const size_t chest = static_cast<size_t>(adult().find("chest"));
+        const Vec3 way = Quat::fromAxisAngle(Vec3(0, 1, 0), side * PI / 2).rotate(Vec3(0, 0, 1));
+        CHECK(shoved.ground().push(shoved.drawn()[chest] - way, way * 1.5, 0.2, 150));   // (gun.lua's shove)
+        bool down = false;
+        for (int i = 0; i < 180; ++i) {
+            recorded.step(1);
+            shoved.step(1);
+            down = down || shoved.who().down.has_value() || shoved.who().limp;
+        }
+        CHECK(!down);
+        const std::vector<Vec3> is = shoved.drawn(), was = recorded.drawn();
+        const Vec3 moved = is.front() - was.front();
+        CHECK(dot(moved, way) > 0.1);
+        CHECK(std::abs(moved.y) < 0.01);
+        for (size_t p = 0; p < is.size(); ++p) CHECK((is[p] - was[p] - moved).length() < 0.02);
+    }
+}
+
+// ADR-0831: knocked over from any side they brace, land, lie, get up where they lay, and go on facing the way they did
+TEST_CASE(a_person_knocked_off_their_feet_gets_up_and_goes_on) {
+    bool front = false, back = false;
+    for (int side = 0; side < 4; ++side) {
+        Scene recorded("stand"), kicked("stand", true);
+        recorded.step(60);
+        kicked.step(60);
+        const size_t chest = static_cast<size_t>(adult().find("chest")), head = static_cast<size_t>(adult().find("head"));
+        const Vec3 way = Quat::fromAxisAngle(Vec3(0, 1, 0), side * PI / 2).rotate(Vec3(0, 0, 1));
+        CHECK(kicked.ground().push(kicked.drawn()[chest] - way, way * 1.5, 0.2, 400));
+        std::vector<Vec3> was = kicked.drawn();
+        Real lowest = 2, fastest = 0;
+        bool rose = false;
+        for (int i = 0; i < 12 * 60; ++i) {
+            recorded.step(1);
+            kicked.step(1);
+            const std::vector<Vec3> is = kicked.drawn();
+            lowest = std::min(lowest, is[head].y);
+            const bool up = kicked.who().down && kicked.who().down->rises >= 0;
+            if (up) (kicked.who().down->back ? back : front) = true;
+            rose = rose || up;
+            // Getting up and stepping back into it, nothing of them jumps
+            for (size_t p = 0; p < is.size() && rose; ++p) fastest = std::max(fastest, (is[p] - was[p]).length() / kStep);
+            was = is;
+        }
+        CHECK(lowest < 0.4);
+        CHECK(rose);
+        CHECK(fastest < 6);
+        CHECK(!kicked.who().down);
+        CHECK(!kicked.who().limp);
+        CHECK(kicked.who().footwork.to.turn == 0);
+        const std::vector<Vec3> is = kicked.drawn(), meant = recorded.drawn();
+        const Vec3 moved = is.front() - meant.front();
+        CHECK(std::abs(moved.y) < 0.01);
+        for (size_t p = 0; p < is.size(); ++p) CHECK((is[p] - meant[p] - moved).length() < 0.02);
+    }
+    CHECK(front);
+    CHECK(back);
+}
+
+TEST_CASE(a_person_who_was_limp_gets_up_from_where_they_lie) {
+    Scene scene("stand");
+    scene.step(60);
+    const Real stood = scene.drawn().front().y;
+    scene.who().limp = true;
+    scene.step(3 * 60);
+    CHECK(scene.drawn().front().y < 0.5);
+    scene.who().limp = false;
+    scene.step(1);
+    CHECK(scene.who().down.has_value());
+    CHECK(scene.drawn().front().y < 0.5);
+    scene.step(12 * 60);
+    CHECK(!scene.who().down);
+    CHECK(!scene.who().fallen);   // (its muscles were off before, and are again)
+    CHECK_APPROX(scene.drawn().front().y, stood, 0.02);
+}
+
+TEST_CASE(a_person_who_falls_out_of_the_world_is_put_back) {
+    Scene scene("stand", true);
+    scene.step(60);
+    const Vec3 stood = scene.drawn().front();
+    scene.who().down = PosedCharacter::Down();
+    scene.who().down->since = scene.who().down->held = scene.steps * kStep;
+    scene.step(1);
+    for (const PhysicsBodyId piece : scene.who().fallen->bodies) scene.ground().teleport(piece, Vec3(100, 0, 0), Quat());
+    scene.step(static_cast<int>((anim::fallRules().lost + 0.5) * 60));
+    CHECK(!scene.who().down);
+    CHECK((scene.drawn().front() - stood).length() < 0.05);
+}
+
+// Glenn, 2026-12-31: "Her arm has gone through the ground and she can't get up"
+TEST_CASE(a_person_struck_as_they_lie_stays_above_the_ground_and_gets_up) {
+    for (const char* struck : {"hand.L", "forearm.L", "forearm.R", "upper_arm.R", "foot.L"}) {
+        // (a floor as thick as a level's: far enough into it, the nearest way out is underneath)
+        Scene scene("stand", true, 0.4);
+        scene.step(60);
+        const size_t chest = static_cast<size_t>(adult().find("chest")), part = static_cast<size_t>(adult().find(struck));
+        CHECK(scene.ground().push(scene.drawn()[chest] - Vec3(0, 0, 1), Vec3(0, 0, 1.5), 0.2, 400));
+        scene.step(110);
+        CHECK(scene.who().down.has_value());
+        // As hard as anything can: no limit to how fast it leaves
+        const Vec3 at = scene.drawn()[part];
+        CHECK(scene.ground().push(at + Vec3(0, 1, 0), Vec3(0, -1.5, 0), 0.05, 350));
+        Real lowest = 1;
+        for (int i = 0; i < 14 * 60; ++i) {
+            scene.step(1);
+            for (const Vec3& p : scene.drawn()) lowest = std::min(lowest, p.y);
+        }
+        CHECK(lowest > -0.05);
+        CHECK(!scene.who().down);
+        CHECK(scene.drawn().front().y > 0.8);
+    }
+}
+
+TEST_CASE(a_push_sends_nothing_off_faster_than_the_hand_goes) {
+    Scene scene("stand", true);
+    const Vec3 far(-5, 0.5, 5);
+    const PhysicsBodyId ball = scene.ground().addBox(Vec3(0.1, 0.1, 0.1), far, Quat(), BodyMotion::Dynamic, 0, 0.5);
+    CHECK(scene.ground().push(far - Vec3(1, 0, 0), Vec3(1.5, 0, 0), 0.1, 350, 12));
+    CHECK_APPROX(scene.ground().getLinearVelocity(ball).x, 12, 0.01);
+    CHECK(scene.ground().push(far - Vec3(1, 0, 0), Vec3(1.5, 0, 0), 0.1, 350, 12));
+    CHECK_APPROX(scene.ground().getLinearVelocity(ball).x, 12, 0.01);   // (it goes as fast already)
+    // An arm gives way: whoever it belongs to keeps their feet, under a blow that floors them at the chest
+    scene.step(60);
+    const size_t arm = static_cast<size_t>(adult().find("forearm.L"));
+    const Vec3 at = scene.drawn()[arm], out = scene.who().at.orientation.rotate(Vec3(0, 0, 1));
+    CHECK(scene.ground().push(at + out, out * -1.1, 0.05, 350, 12));
+    std::vector<Vec3> was = scene.drawn();
+    Real fastest = 0;
+    for (int i = 0; i < 120; ++i) {
+        scene.step(1);
+        const std::vector<Vec3> is = scene.drawn();
+        for (size_t p = 0; p < is.size(); ++p) fastest = std::max(fastest, (is[p] - was[p]).length() / kStep);
+        CHECK(!scene.who().down);
+        was = is;
+    }
+    CHECK(fastest > 1);
+    CHECK(fastest < 20);
+}
+
+// Glenn, 2026-12-31: "if I bump into her by walking into her should she not stumble?"
+TEST_CASE(a_person_who_is_walked_into_steps_out_of_the_way) {
+    for (const Real speed : {1.0, 6.0}) {
+        Scene scene("stand", true);
+        scene.step(60);
+        const Vec3 stood = scene.drawn().front(), way(0, 0, 1);
+        CharacterController walker;
+        walker.characterId = scene.ground().addCharacter(walker.halfHeight, walker.radius, Vec3(stood.x + 0.2, 0.92, stood.z - 1.2), walker.stepHeight, 50);
+        scene.world.add<CharacterController>(scene.world.create(), walker);
+        for (int i = 0; i < 180; ++i) {
+            const Vec3 at = scene.ground().characterPosition(walker.characterId);
+            scene.ground().moveCharacter(walker.characterId, at.z < stood.z - 0.3 ? way * speed : Vec3(0, 0, 0), kStep);
+            scene.step(1);
+            CHECK(!scene.who().down);
+        }
+        // Brushed against, they stay where they are; walked into, they are somewhere else, and stand there
+        CHECK(scene.who().footwork.moved() == (speed > 2));
+        if (speed > 2) CHECK(dot(scene.drawn().front() - stood, way) > 0.15);
+        CHECK_APPROX(scene.drawn().front().y, stood.y, 0.02);
+    }
+}
+
 // Glenn, 2026-12-31: "she fell over but then flopped around further and further until she was flung off the stage"
-TEST_CASE(a_person_knocked_off_their_feet_goes_limp_and_comes_to_rest) {
+TEST_CASE(a_limp_person_who_is_hit_comes_to_rest) {
     Scene scene("stand", true);
     scene.step(60);
     const size_t chest = static_cast<size_t>(adult().find("chest"));
     const Vec3 at = scene.drawn()[chest], out = scene.who().at.orientation.rotate(Vec3(0, 0, 1));
     const PhysicsBodyId block = scene.ground().addBox(Vec3(0.25, 0.25, 0.25), at + out, Quat(), BodyMotion::Dynamic, 0.7, 0.3);
     scene.ground().setLinearVelocity(block, out * -10);
-    scene.step(60);
-    CHECK(scene.who().limp);
+    scene.step(20);
+    scene.who().limp = true;
+    scene.step(40);
     // From here on nothing gives it speed but its own weight
     Vec3 was = scene.drawn().front();
     Real fastest = 0;
@@ -371,6 +586,84 @@ TEST_CASE(a_person_whose_muscles_stop_falls_from_where_they_were) {
     PhysicsWorld::RayHit hit;
     CHECK(scene.ground().castRayHit(now[0] + Vec3(0, 1, 0), Vec3(0, -2, 0), hit, scene.who().fallen->bodies));
     CHECK(!hit.dynamic);
+}
+
+// ADR-0832: the footprint and the dot, by hand
+TEST_CASE(weight_heads_for_where_its_speed_carries_it) {
+    const std::vector<Vec3> square = {Vec3(-0.1, 2, -0.1), Vec3(0.1, 2, -0.1), Vec3(0.1, 2, 0.1), Vec3(-0.1, 2, 0.1), Vec3(0, 2, 0)};
+    const anim::Balance rests = anim::balanceOf(square, 0, Vec3(0.02, 3, 0), Vec3(0, 0, 0), 9.81);
+    CHECK(rests.stands());
+    CHECK(rests.footprint.size() == 4);
+    CHECK_APPROX(rests.floor, 2.0, 1e-9);
+    CHECK_APPROX(rests.heads.x, 0.02, 1e-9);
+    CHECK_APPROX(anim::insideBy(rests.footprint, rests.heads), 0.08, 1e-9);
+    // 1 m up, at 0.88 m/s (what the gun's cube does to her): 28 cm on, and that is 20 cm past the edge
+    const anim::Balance goes = anim::balanceOf(square, 0, Vec3(0.02, 3, 0), Vec3(0.88, 5, 0), 9.81);
+    CHECK_APPROX(goes.heads.x, 0.02 + 0.88 * std::sqrt(1 / 9.81), 1e-9);
+    CHECK_APPROX(goes.heads.y, 0.0, 1e-9);
+    CHECK_APPROX(anim::insideBy(goes.footprint, goes.heads), 0.1 - goes.heads.x, 1e-9);
+    // Lower down, the same speed carries it less far
+    CHECK(anim::balanceOf(square, 0, Vec3(0.02, 2.6, 0), Vec3(0.88, 0, 0), 9.81).heads.x < goes.heads.x - 0.05);
+    // Brought back to halfway out, or left where it is if it is nearer than that
+    CHECK_APPROX(anim::keptWithin(goes.footprint, goes.heads, 0.5).x, 0.05, 1e-9);
+    CHECK_APPROX(anim::keptWithin(goes.footprint, rests.heads, 0.5).x, 0.02, 1e-9);
+    // On a toe there is nothing to be inside of, and in the air nothing at all
+    const anim::Balance toe = anim::balanceOf({Vec3(0, 0, 0)}, 0, Vec3(0.03, 1, 0), Vec3(0, 0, 0), 9.81);
+    CHECK(toe.stands());
+    CHECK_APPROX(anim::insideBy(toe.footprint, toe.heads), -0.03, 1e-9);
+    const anim::Balance air = anim::balanceOf({}, 0.5, Vec3(0, 1.5, 0), Vec3(0, 0, 0), 9.81);
+    CHECK(!air.stands());
+    CHECK_APPROX(air.floor, 0.5, 1e-9);
+}
+
+TEST_CASE(a_person_who_stands_is_balanced_and_a_shove_takes_that_from_them) {
+    for (int side = 0; side < 4; ++side) {
+        Scene scene("stand", true);
+        scene.step(60);
+        scene.characters.feelBalance(scene.world, scene.steps * kStep, kStep);
+        CHECK(scene.who().poise.has_value());
+        if (!scene.who().poise) return;
+        const PosedCharacter::Poise stands = *scene.who().poise;
+        // Two feet, 26 cm across and 20 cm long
+        CHECK(area(stands.is.footprint) > 0.03 && area(stands.is.footprint) < 0.08);
+        CHECK(stands.inside > 0.03);
+        CHECK((stands.dot - stands.leans).length() < 0.005);
+        CHECK(stands.is.weight.y > 0.8 && stands.is.weight.y < 1.1);
+        // The middle of its weight is the middle of what the physics weighs: it is nearly over its own hips
+        const Vec3 hips = scene.drawn()[0];
+        CHECK(Vec3(stands.is.weight.x - hips.x, 0, stands.is.weight.z - hips.z).length() < 0.05);
+
+        const size_t chest = static_cast<size_t>(adult().find("chest"));
+        const Vec3 way = Quat::fromAxisAngle(Vec3(0, 1, 0), side * PI / 2).rotate(Vec3(0, 0, 1));
+        CHECK(scene.ground().push(scene.drawn()[chest] - way, way * 1.5, 0.2, 150));   // (gun.lua's shove)
+        Real least = 1, along = 0;
+        for (int i = 0; i < 10 && scene.who().poise; ++i) {
+            scene.step(1);
+            scene.characters.feelBalance(scene.world, scene.steps * kStep, kStep);
+            if (!scene.who().poise) break;
+            const Vec2 off = scene.who().poise->dot - scene.who().poise->leans;
+            if (scene.who().poise->inside < least) along = (off.x * way.x + off.y * way.z) / off.length();
+            least = std::min(least, scene.who().poise->inside);
+        }
+        CHECK(least < 0);
+        CHECK(along > 0.9);
+    }
+}
+
+TEST_CASE(nobody_who_is_down_or_limp_has_a_balance_and_feeling_it_moves_nobody) {
+    Scene plain("walk", true), felt("walk", true);
+    for (int i = 0; i < 90; ++i) {
+        plain.step(1);
+        felt.step(1);
+        felt.characters.feelBalance(felt.world, felt.steps * kStep, kStep);
+    }
+    const std::vector<Vec3> a = plain.drawn(), b = felt.drawn();
+    for (size_t p = 0; p < a.size(); ++p) CHECK((a[p] - b[p]).length() == 0);
+    CHECK(felt.who().poise.has_value());
+    felt.who().limp = true;
+    felt.step(1);
+    felt.characters.feelBalance(felt.world, felt.steps * kStep, kStep);
+    CHECK(!felt.who().poise.has_value());
 }
 
 TEST_CASE(a_limp_person_is_taken_away_with_the_character) {

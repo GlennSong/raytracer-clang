@@ -13,20 +13,39 @@ namespace {
 
 const Vec3 kUp(0, 1, 0);
 
-Vec3 placeOf(const std::vector<Mat4>& bones, int joint) { return bones[static_cast<size_t>(joint)].transformPoint(Vec3(0, 0, 0)); }
-
 // The way a limb's hinge points now: it turns with the upper half
 Vec3 hingeNow(const LimbRig& rig, const Limb& limb, const std::vector<Quat>& turns) {
     const size_t u = static_cast<size_t>(limb.upper);
     return (turns[u] * rig.rest[u].inverse()).rotate(limb.hinge);
 }
 
-// Turns a joint until it is turned `to`, in the skeleton's space
+}  // namespace
+
+Vec3 placeOf(const std::vector<Mat4>& bones, int joint) { return bones[static_cast<size_t>(joint)].transformPoint(Vec3(0, 0, 0)); }
+
+Quat hingedFrame(const Vec3& x, const Vec3& z) {
+    const Vec3 a = normalize(x);
+    return frameOf(a, cross(normalize(z - a * dot(z, a)), a));
+}
+
 void turnTo(const Skeleton& skeleton, int joint, const Quat& to, Pose& pose) {
     turnJoint(skeleton, joint, to * jointTurns(skeleton, pose)[static_cast<size_t>(joint)].inverse(), pose);
 }
 
-}  // namespace
+void slideJoint(const Skeleton& skeleton, int joint, const Vec3& by, Pose& pose) {
+    const int over = skeleton.joint(joint).parent;
+    const Quat above = over < 0 ? Quat() : jointTurns(skeleton, pose)[static_cast<size_t>(over)];
+    Vec3& at = pose.locals[static_cast<size_t>(joint)].position;
+    at = at + above.inverse().rotate(by);
+}
+
+Real legRoom(const Limb& limb, const std::vector<Mat4>& bones, const Vec3& goal) {
+    constexpr Real kStretched = 0.998; // (of the leg: a knee is never quite straight)
+    const Vec3 hip = placeOf(bones, limb.upper), knee = placeOf(bones, limb.lower), ankle = placeOf(bones, limb.end);
+    const Real reach = std::max(kStretched * ((knee - hip).length() + (ankle - knee).length()), (ankle - hip).length());
+    const Real aside = Vec3(goal.x - hip.x, 0, goal.z - hip.z).lengthSquared();
+    return goal.y + std::sqrt(std::max(reach * reach - aside, Real(0))) - hip.y;
+}
 
 LimbRig limbRig(const RigTable& table, const RoleMap& roles, const Skeleton& skeleton, const std::vector<SkinnedMesh>& meshes) {
     LimbRig rig;
@@ -155,7 +174,6 @@ void standOn(const StanceRules& rules, const LimbRig& rig, const Skeleton& skele
              Stance& stance, Pose& pose) {
     constexpr Real kFlat = 1e-3;       // (metres, and of the slope: floors are not level to the last bit)
     constexpr Real kLongest = 0.4;     // (s: longer than this between two pictures and the time has jumped)
-    constexpr Real kStretched = 0.998; // (of the leg: a knee is never quite straight)
     const Real dt = now - stance.last;
     const bool glides = stance.last >= 0 && dt >= 0 && dt <= kLongest && stance.rise.size() == rig.limbs.size();
     const Real part = glides ? 1 - std::exp(-dt * rules.settle) : Real(1);
@@ -234,18 +252,9 @@ void standOn(const StanceRules& rules, const LimbRig& rig, const Skeleton& skele
     };
     Real shift = 1e9;
     for (const Foot& foot : feet) shift = std::min(shift, counts(foot));
-    for (const Foot& foot : feet) {
-        const Limb& limb = rig.limbs[foot.limb];
-        const Vec3 hip = placeOf(bones, limb.upper), knee = placeOf(bones, limb.lower), ankle = placeOf(bones, limb.end);
-        const Real reach = std::max(kStretched * ((knee - hip).length() + (ankle - knee).length()), (ankle - hip).length());
-        const Real aside = Vec3(foot.ankle.x - hip.x, 0, foot.ankle.z - hip.z).lengthSquared();
-        shift = std::min(shift, foot.ankle.y + std::sqrt(std::max(reach * reach - aside, Real(0))) - hip.y);
-    }
+    for (const Foot& foot : feet) shift = std::min(shift, legRoom(rig.limbs[foot.limb], bones, foot.ankle));
     shift = std::max(shift, -rules.drop * rig.leg);
-    const int over = skeleton.joint(rig.hips).parent;
-    const Quat above = over < 0 ? Quat() : turns[static_cast<size_t>(over)];
-    Vec3& hips = pose.locals[static_cast<size_t>(rig.hips)].position;
-    hips = hips + above.inverse().rotate(kUp * shift);
+    slideJoint(skeleton, rig.hips, kUp * shift, pose);
 
     for (const Foot& foot : feet) {
         const Limb& limb = rig.limbs[foot.limb];
