@@ -55,6 +55,9 @@ public:
     // ray cast (the engine core links no physics); unset = no check.
     using BlockedFn = std::function<bool(const Vec3& from, const Vec3& to)>;
     void setMuzzleCheck(BlockedFn blocked) { blocked_ = std::move(blocked); }
+    // What physics.push does (GameplayContext::push), bound by the host for the same reason; unset = it pushes nothing.
+    using PushFn = std::function<bool(const Vec3& from, const Vec3& way, double across, double impulse)>;
+    void setPush(PushFn push) { push_ = std::move(push); }
 
     // Give behaviour scripts `require "name"` (script_modules.h): the host says how a name becomes Lua source, as
     // it does for recipes, so several prefabs' scripts can share one library (assets/scripts/model_moves.lua).
@@ -111,6 +114,7 @@ private:
     std::vector<ScriptVerb> verbs_;
     std::vector<ScriptSubscription> subscriptions_;
     BlockedFn blocked_;
+    PushFn push_;
     InputMap* input_ = nullptr;
     const CameraState* camera_ = nullptr;
     AssetManager* assets_ = nullptr;

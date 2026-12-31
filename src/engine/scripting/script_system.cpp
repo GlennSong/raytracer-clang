@@ -96,6 +96,7 @@ GameplayContext ScriptSystem::context(World* world, std::vector<SpawnCommand>* s
     g.firstPersonView = firstPersonView_;
     g.handsFree = handsFree_;
     g.pointerFree = pointerFree_;
+    g.push = push_;
     g.commands = commands_;
     if (commands_ != nullptr)
         g.addCommand = [this](const std::string& name, const std::string& usage, const std::string& summary,

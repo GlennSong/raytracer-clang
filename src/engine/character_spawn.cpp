@@ -86,6 +86,7 @@ bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, cons
         who.parts = std::make_shared<const anim::LooseParts>(anim::kitLoose(kit, spec.body));
         who.solid = std::make_shared<const anim::SolidBody>(anim::kitSolid(kit, spec.body, *who.parts));
         who.loose = !spec.recorded;
+        who.muscled = spec.muscles;
         who.at = at;
         who.size = size;
         who.hips = body->second.roles.joint(anim::humanoidRig(), "hips");

@@ -36,6 +36,8 @@
 #include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/SixDOFConstraint.h>
+#include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Skeleton/Skeleton.h>
 #include <Jolt/Physics/PhysicsSettings.h>
@@ -379,6 +381,21 @@ struct PhysicsWorld::Impl {
     };
     std::vector<Character> characters;
     std::vector<JPH::Ref<JPH::Ragdoll>> ragdolls;   // slots kept; a removed one is null
+    struct Muscles {
+        std::vector<float> strong;                  // per part, N m
+        std::vector<float> beyond;                  // per part: how hard all that hangs from its joint is to turn about it (kg m2)
+        float weight = 0;                           // kg, of the whole
+        JPH::BodyID hand;                           // what carries its first part, driven to where that should be...
+        JPH::Ref<JPH::SixDOFConstraint> grip;       // ...and how it pulls; null: nothing does
+    };
+    std::unordered_map<RagdollId, Muscles> muscles; // of those that have any
+    void letGo(Muscles& of) {
+        if (of.grip == nullptr) return;
+        physicsSystem.RemoveConstraint(of.grip);
+        of.grip = nullptr;
+        bodies().RemoveBody(of.hand);
+        bodies().DestroyBody(of.hand);
+    }
     struct Hanging {
         HangingPart part;
         JPH::BodyID holder, weight;
@@ -493,6 +510,8 @@ std::vector<ContactEvent> PhysicsWorld::drainContactEvents() {
 
 void PhysicsWorld::shutdown() {
     if (!impl) return;
+    for (std::pair<const RagdollId, Impl::Muscles>& of : impl->muscles) impl->letGo(of.second);
+    impl->muscles.clear();
     for (JPH::Ref<JPH::Ragdoll>& r : impl->ragdolls)   // out of the system before their bodies are destroyed
         if (r) r->RemoveFromPhysicsSystem();
     impl->ragdolls.clear();
@@ -635,6 +654,22 @@ void PhysicsWorld::setLinearVelocity(PhysicsBodyId id, const Vec3& velocity) {
     impl->bodies().SetLinearVelocity(JPH::BodyID(id), toJolt(velocity));
 }
 
+bool PhysicsWorld::push(const Vec3& from, const Vec3& way, Real across, Real impulse) {
+    const Real reach = way.length();
+    if (!impl || reach <= 0) return false;
+    const Vec3 along = way / reach;
+    std::vector<SweepHit> met;
+    const Vec3 half(across / 2, across / 2, across / 2);
+    sweepBoxAll(half, from, Quat(), along * std::max(reach - across / 2, Real(0)), {}, met);
+    // (whoever pushes stands at `from` in a capsule of their own, and nobody else's is pushed from outside)
+    const std::vector<SweepHit>::const_iterator first = std::find_if(met.begin(), met.end(), [](const SweepHit& h) { return !h.character; });
+    if (first == met.end() || impl->bodies().GetMotionType(JPH::BodyID(first->body)) != JPH::EMotionType::Dynamic) return false;
+    RayHit wall;   // (the sweep knows nothing of what stands still)
+    if (castRayHit(from, first->point - from, wall) && !wall.dynamic) return false;
+    impl->bodies().AddImpulse(JPH::BodyID(first->body), toJolt(along * impulse), toJoltR(first->point));
+    return true;
+}
+
 void PhysicsWorld::setBodyMass(PhysicsBodyId id, Real kg, Real linearDamping, Real angularDamping) {
     if (!impl || id == INVALID_PHYSICS_BODY) return;
     JPH::BodyLockWrite lock(impl->physicsSystem.GetBodyLockInterface(), JPH::BodyID(id));
@@ -684,6 +719,8 @@ Quat PhysicsWorld::bodyOrientation(PhysicsBodyId id) const {
     if (!impl || id == INVALID_PHYSICS_BODY) return Quat();
     return fromJolt(impl->bodies().GetRotation(JPH::BodyID(id)));
 }
+
+Real PhysicsWorld::gravity() const { return impl ? static_cast<Real>(impl->physicsSystem.GetGravity().Length()) : 0; }
 
 void PhysicsWorld::setGravity(const Vec3& gravity) {
     if (impl) impl->physicsSystem.SetGravity(toJolt(gravity));
@@ -945,6 +982,10 @@ bool PhysicsWorld::castRay(const Vec3& origin, const Vec3& dirAndLength,
 }
 
 bool PhysicsWorld::castRayHit(const Vec3& origin, const Vec3& dirAndLength, RayHit& out, PhysicsBodyId ignore) const {
+    return castRayHit(origin, dirAndLength, out, std::vector<PhysicsBodyId>{ignore});
+}
+
+bool PhysicsWorld::castRayHit(const Vec3& origin, const Vec3& dirAndLength, RayHit& out, const std::vector<PhysicsBodyId>& ignore) const {
     if (!impl) return false;
     JPH::RRayCast ray{JPH::RVec3(origin.x, origin.y, origin.z),
                       JPH::Vec3(static_cast<float>(dirAndLength.x), static_cast<float>(dirAndLength.y),
@@ -952,7 +993,9 @@ bool PhysicsWorld::castRayHit(const Vec3& origin, const Vec3& dirAndLength, RayH
     JPH::RayCastResult hit;
     // a filter, not a re-cast from the far side: a convex body is solid to a ray that starts inside it
     // (an invalid id matches no body)
-    const JPH::IgnoreSingleBodyFilter skip{JPH::BodyID(ignore)};
+    JPH::IgnoreMultipleBodiesFilter skip;
+    skip.Reserve(static_cast<JPH::uint>(ignore.size()));
+    for (const PhysicsBodyId id : ignore) skip.IgnoreBody(JPH::BodyID(id));
     if (!impl->physicsSystem.GetNarrowPhaseQuery().CastRay(ray, hit, impl->physicsSystem.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
                                                            impl->physicsSystem.GetDefaultLayerFilter(Layers::MOVING), skip)) return false;
     const JPH::RVec3 p = ray.GetPointOnRay(hit.mFraction);
@@ -1132,6 +1175,7 @@ PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>&
     JPH::Ref<JPH::RagdollSettings> settings = new JPH::RagdollSettings;
     settings->mSkeleton = skeleton;
     settings->mParts.resize(parts.size());
+    const bool strong = std::any_of(parts.begin(), parts.end(), [](const RagdollPart& p) { return p.strong > 0; });
     bool solids = false;   // (their own shapes, not boxes)
     for (std::size_t i = 0; i < parts.size(); ++i) {
         const RagdollPart& p = parts[i];
@@ -1152,6 +1196,9 @@ PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>&
         part.mObjectLayer = Layers::MOVING;
         part.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
         part.mMassPropertiesOverride.mMass = static_cast<float>(p.mass);
+        // Somebody who slides a foot takes their weight off it. Muscles know nothing of that: the floor would hold it back, and
+        // what keeps the body to its place is carryRagdoll
+        if (strong) part.mFriction = 0;
         part.mLinearDamping = 0.1f;
         part.mAngularDamping = 0.6f;   // a limp body, not a spinning top
         if (p.parent >= 0 && !p.hull.empty()) {
@@ -1197,16 +1244,23 @@ PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>&
     // Jolt's Stabilize evens the weights out, to within a fifth of one another, so that they need less solving. Solids keep the
     // weights they are given, and are solved for longer: at the usual 10 and 2 a foot came 9 cm off its shin as it landed.
     if (!solids) settings->Stabilize();
+    // Muscles all pull on one another, and that takes longer still: at 40 a dancer's hands shook, 10 cm from where they should be.
     for (JPH::RagdollSettings::Part& part : settings->mParts) {
-        constexpr JPH::uint kSpeeds = 40, kPlaces = 10;
+        constexpr JPH::uint kSpeeds = 40, kSpeedsStrong = 200, kPlaces = 10;
         if (!solids || part.mToParent == nullptr) continue;
-        part.mToParent->mNumVelocityStepsOverride = kSpeeds;
+        part.mToParent->mNumVelocityStepsOverride = strong ? kSpeedsStrong : kSpeeds;
         part.mToParent->mNumPositionStepsOverride = kPlaces;
     }
     std::vector<JPH::Mat44> made;  // (those that touch as they are made pass through each other)
     for (std::size_t i = 0; i < parts.size() && solids; ++i)
         made.push_back(JPH::Mat44::sRotationTranslation(settings->mParts[i].mRotation, toJolt(parts[i].position - parts[0].position)));
     settings->DisableParentChildCollisions(solids ? made.data() : nullptr);
+    if (strong) {
+        const JPH::Ref<JPH::GroupFilterTable> none = new JPH::GroupFilterTable(static_cast<JPH::uint>(parts.size()));
+        for (JPH::uint a = 0; a < parts.size(); ++a)
+            for (JPH::uint b = a + 1; b < parts.size(); ++b) none->DisableCollision(a, b);
+        for (JPH::RagdollSettings::Part& part : settings->mParts) part.mCollisionGroup.SetGroupFilter(none);
+    }
     settings->CalculateBodyIndexToConstraintIndex();
     settings->CalculateConstraintIndexToBodyIdxPair();
     JPH::Ref<JPH::Ragdoll> ragdoll =
@@ -1221,7 +1275,99 @@ PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>&
         impl->bodies().SetLinearAndAngularVelocity(body, toJolt(velocity + parts[i].velocity) + spin.Cross(out), spin);
     }
     impl->ragdolls.push_back(ragdoll);
-    return static_cast<RagdollId>(impl->ragdolls.size() - 1);
+    const RagdollId id = static_cast<RagdollId>(impl->ragdolls.size() - 1);
+    if (!strong) return id;
+    Impl::Muscles& muscles = impl->muscles[id];
+    muscles.beyond.assign(parts.size(), 0);
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        muscles.strong.push_back(static_cast<float>(parts[i].strong));
+        const float mass = static_cast<float>(parts[i].mass);
+        muscles.weight += mass;
+        // Its weight is a load on every joint above it
+        const JPH::RVec3 middle = impl->bodies().GetCenterOfMassPosition(ragdoll->GetBodyID(static_cast<int>(i)));
+        for (int j = static_cast<int>(i); j >= 0; j = parts[static_cast<std::size_t>(j)].parent)
+            muscles.beyond[static_cast<std::size_t>(j)] += mass * JPH::Vec3(middle - toJoltR(parts[static_cast<std::size_t>(j)].joint)).LengthSq();
+    }
+    return id;
+}
+
+void PhysicsWorld::flexRagdoll(RagdollId id, const std::vector<Quat>& turned, Real quick) {
+    if (!impl || id >= impl->ragdolls.size() || !impl->ragdolls[id]) return;
+    const std::unordered_map<RagdollId, Impl::Muscles>::const_iterator its = impl->muscles.find(id);
+    JPH::Ragdoll& r = *impl->ragdolls[id];
+    if (its == impl->muscles.end() || turned.size() != r.GetBodyCount()) return;
+    const JPH::RagdollSettings& made = *r.GetRagdollSettings();
+    for (std::size_t i = 0; i < turned.size(); ++i) {
+        const int joint = made.GetConstraintIndexForBodyIndex(static_cast<int>(i));
+        if (joint < 0 || r.GetConstraint(joint)->GetSubType() != JPH::EConstraintSubType::SwingTwist) continue;
+        JPH::SwingTwistConstraint& c = static_cast<JPH::SwingTwistConstraint&>(*r.GetConstraint(joint));
+        const float most = its->second.strong[i];
+        if (most <= 0) continue;
+        c.SetSwingMotorState(JPH::EMotorState::Position);
+        c.SetTwistMotorState(JPH::EMotorState::Position);
+        // (Jolt's own "frequency" goes by the two parts at the joint, not by the whole arm that hangs from a shoulder)
+        const float w = static_cast<float>(quick), hold = its->second.beyond[i] * w * w;
+        JPH::MotorSettings pull;
+        pull.mSpringSettings = JPH::SpringSettings(JPH::ESpringMode::StiffnessAndDamping, hold, 2 * hold / w);
+        pull.SetTorqueLimit(most);
+        c.GetSwingMotorSettings() = c.GetTwistMotorSettings() = pull;
+        const std::size_t over = static_cast<std::size_t>(made.mSkeleton->GetJoint(static_cast<int>(i)).mParentJointIndex);
+        const JPH::Quat aim = (toJolt(turned[over]).Conjugated() * toJolt(turned[i])).Normalized();
+        // A movement may go past the joint's range, and then the range goes with it: jammed at its end, the joint would turn the
+        // whole arm another way
+        const JPH::SwingTwistConstraintSettings& range = static_cast<const JPH::SwingTwistConstraintSettings&>(*made.mParts[i].mToParent);
+        JPH::Quat bend = (c.GetConstraintToBody1().Conjugated() * aim * c.GetConstraintToBody2()).Normalized(), swing, twist;
+        if (bend.GetW() < 0) bend = -bend;
+        bend.GetSwingTwist(swing, twist);
+        const auto angle = [](float sine, float cosine) { return 2 * std::atan2(sine, cosine); };
+        constexpr float kSpare = 0.1f;   // (radians, for where the body is late)
+        const auto widen = [](float most, float is) { return std::min(std::max(most, is + kSpare), JPH::JPH_PI); };
+        c.SetNormalHalfConeAngle(widen(range.mNormalHalfConeAngle, std::abs(angle(swing.GetZ(), swing.GetW()))));
+        c.SetPlaneHalfConeAngle(widen(range.mPlaneHalfConeAngle, std::abs(angle(swing.GetY(), swing.GetW()))));
+        c.SetTwistMaxAngle(widen(range.mTwistMaxAngle, angle(twist.GetX(), twist.GetW())));
+        c.SetTwistMinAngle(-widen(-range.mTwistMinAngle, -angle(twist.GetX(), twist.GetW())));
+        c.SetTargetOrientationBS(aim);
+    }
+}
+
+void PhysicsWorld::carryRagdoll(RagdollId id, const Vec3& at, const Quat& turned, Real quick, Real force, Real torque, Real dt) {
+    if (!impl || id >= impl->ragdolls.size() || !impl->ragdolls[id]) return;
+    const std::unordered_map<RagdollId, Impl::Muscles>::iterator its = impl->muscles.find(id);
+    if (its == impl->muscles.end()) return;
+    Impl::Muscles& m = its->second;
+    if (force <= 0 && torque <= 0) {
+        impl->letGo(m);
+        return;
+    }
+    const float w = static_cast<float>(quick);
+    // (a spring sags under what it carries: it is held that much higher)
+    const Vec3 up = fromJolt(-impl->physicsSystem.GetGravity() / (w * w)), to = at + up;
+    if (m.grip == nullptr) {
+        // It takes hold of the part as that is now
+        const JPH::BodyID part = impl->ragdolls[id]->GetBodyID(0);
+        JPH::RVec3 here;
+        JPH::Quat so;
+        impl->bodies().GetPositionAndRotation(part, here, so);
+        JPH::BodyCreationSettings hand(new JPH::EmptyShape(), here, so, JPH::EMotionType::Kinematic, Layers::NOTHING);
+        hand.mAllowSleeping = false;
+        m.hand = impl->bodies().CreateAndAddBody(hand, JPH::EActivation::Activate);
+        if (m.hand.IsInvalid()) return;
+        JPH::SixDOFConstraintSettings grip;   // (free to go anywhere: only its springs pull)
+        grip.mPosition1 = grip.mPosition2 = here;
+        m.grip = static_cast<JPH::SixDOFConstraint*>(impl->bodies().CreateConstraint(&grip, m.hand, part));
+        for (int axis = 0; axis < JPH::SixDOFConstraintSettings::Num; ++axis)
+            m.grip->SetMotorState(static_cast<JPH::SixDOFConstraintSettings::EAxis>(axis), JPH::EMotorState::Position);
+        impl->physicsSystem.AddConstraint(m.grip);
+    }
+    for (int axis = 0; axis < JPH::SixDOFConstraintSettings::Num; ++axis) {
+        const bool turns = axis >= JPH::SixDOFConstraintSettings::NumTranslation;
+        const float hold = (turns ? m.beyond.front() : m.weight) * w * w;
+        JPH::MotorSettings& pull = m.grip->GetMotorSettings(static_cast<JPH::SixDOFConstraintSettings::EAxis>(axis));
+        pull.mSpringSettings = JPH::SpringSettings(JPH::ESpringMode::StiffnessAndDamping, hold, 2 * hold / w);
+        if (turns) pull.SetTorqueLimit(static_cast<float>(torque));
+        else pull.SetForceLimit(static_cast<float>(force));
+    }
+    impl->bodies().MoveKinematic(m.hand, toJoltR(to), toJolt(turned).Normalized(), static_cast<float>(dt));
 }
 
 PhysicsBodyId PhysicsWorld::ragdollBody(RagdollId id, int part) const {
@@ -1233,6 +1379,11 @@ PhysicsBodyId PhysicsWorld::ragdollBody(RagdollId id, int part) const {
 
 void PhysicsWorld::removeRagdoll(RagdollId id) {
     if (!impl || id >= impl->ragdolls.size() || !impl->ragdolls[id]) return;
+    const std::unordered_map<RagdollId, Impl::Muscles>::iterator its = impl->muscles.find(id);
+    if (its != impl->muscles.end()) {
+        impl->letGo(its->second);
+        impl->muscles.erase(its);
+    }
     impl->ragdolls[id]->RemoveFromPhysicsSystem();
     impl->ragdolls[id] = nullptr;
 }

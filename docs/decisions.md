@@ -35164,3 +35164,69 @@ about.) Nobody but `PosedCharacter` has this body; the player and the crowd
 still fall with the older ten-block ragdoll. The ranges and the stiffness are set by hand, not measured.
 
 **Look at this again if** many people fall at once, or a limp body has to be carried or dragged about.
+
+## ADR-0828 — A character can do its movement with its own muscles
+
+**Status: built, 2026-12-30.** Piece 2 of `docs/body-physics-plan.md`.
+
+**The problem.** A character either plays a recording exactly, and then nothing in the world can move it, or it is limp and falls (ADR-0827). To be
+pushed, to sway and to catch itself, it needs something in between: a body in the world that does the movement because its joints pull towards it, and that
+gives way when something pushes harder than it can pull.
+
+**Words used here.** *Muscle*: what turns one joint, here a damped spring that pulls the joint towards how the movement has it. *Strength*: the most
+it pulls with, in newton metres (N m; 10 N m is a kilogram held out at arm's length). *Hold*: the force that carries the hips, explained below.
+
+**Decision.**
+
+1. *Every joint has a strength* in `rigs.lua` (`strong`), about a fit adult's: 250 N m at the hip, 60 at the elbow, 12 at the wrist. One number says how
+   quickly all muscles answer (`rigs.solids.humanoid.muscles.quick`).
+2. *A muscle knows what it carries.* The spring at a shoulder is set by the whole arm that hangs from it, not by the upper arm alone. Otherwise a spring
+   that suits a wrist is far too weak for a hip.
+3. *Muscles aim a little ahead.* A spring always comes late, by a time that is known (0.03 s here), so it pulls towards where the movement will be by
+   then, going on as it goes now.
+4. *A joint's range goes with the movement* where a dancer goes past it, and comes back afterwards.
+5. *Its own pieces pass through each other* while it moves by its muscles. The pieces are a little fuller than the person, and an arm that swings close past the
+   chest was caught on it: a hand was 70 cm out. The recording already keeps the arm off the chest. Limp, they meet again.
+6. *Its feet do not grip.* Somebody who slides a foot takes their weight off it; muscles know nothing of that, and the floor held the foot
+   back by up to 13 cm. What keeps the body in its place is the hold.
+7. *Going limp makes the body anew* without strength, from the pose and the speed it has, so that all of ADR-0827 is as it was.
+8. *Given back, it blends:* how far each joint is from the recording wears away over 0.3 seconds.
+9. *Where a recording starts again elsewhere,* the body is put there: no muscles take anybody across the room in one step.
+
+**What is not real: the hold.** Standing up by muscles alone, balancing on two feet, is a research problem. While a foot is on the ground, a force carries
+the hips to where the movement has them, as the legs would, with at most 5 times the body's weight, and 300 N m to keep them turned. It fades as the lower foot leaves the
+ground, and in the air there is none. So the arms, the back, the head and the legs are moved by muscles; the balance is not.
+
+**Knocked off her feet, she goes limp by herself.** The hold first asked only whether a foot was on the ground, not how far away she was. Glenn shot her with the
+gun: "she fell over but then flopped around further and further until she was flung off the stage" (2026-12-31). Lying 18 m from her place, she was pulled back at five
+times her weight each time a foot touched the floor, let go when it left it, and flew past: 7 m/s, then 17, then 37. Legs reach no further than
+they are long. So once the hips are more than 0.4 of a leg's length from where the movement has them (`reach`), she has lost her footing, and the body goes limp as in
+ADR-0827. She stays down until she is told otherwise; getting up is piece 4. The gun was softened as well, from a 125 kg cube at 50 m/s to a 3.4 kg one at 20 m/s
+(`gun.lua`): a shove instead of a crash. The softer gun would only have hidden the fault.
+
+**Something to push her with.** With bare hands, a left click shoves and a right click kicks whatever is in front of you (`PUSHES` in `gun.lua`: how far, how wide, how
+hard). Scripts have one new verb for it, `physics.push`: something the width of a hand goes forward, and the first thing it meets that can move gets a blow
+there. It has a width because a thin line can pass between two solid pieces: a city person's mesh is so sparse that there are gaps, at the ribs for one. Measured on
+Catherine: a shove of 150 N s (newton seconds: 150 gives a 77 kg person 2 m/s) moves her 10 to 17 cm and she keeps her feet; a kick of 400 floors her from every side, about a metre away.
+
+**The one cost.** All these springs pull on one another, and the physics has to go over them more often to agree: 200 passes a step, where a limp
+body takes 40. At 40 her hands shook and were 10 cm out on average. The whole physics step takes 0.8 ms with two Catherines in it, one of them on her
+muscles and both with their hair and skirt; 0.3 ms with two city people, who have neither.
+
+**Measured** against the recording at the same moment, over the whole dance of 58 seconds. Catherine is 0.4 to 0.7 cm away on average over all her pieces, her hands 1 to 2
+cm. For a tenth of a second at a time it is more: a hand up to 29 cm, at the moments when an elbow is folded flat and the recording itself jumps. She trembles no more
+than the recording does. A city person comes out the same; walking they are 0.3 cm away, running 1.5, because that run lands harder than the legs can hold and
+the hips give by up to 6 cm. Taking over and giving back moves no piece by more than a centimetre or two in a step.
+
+**A mistake of ours it found.** At 53.6 seconds the *recorded* Catherine's left hand jumped 35 cm for two frames. Her elbow folds flat there, and the elbow's limit
+(ADR-0825) read a fold just past flat as bent backwards, and swung the forearm to the wrong end of its range. It now goes to the nearer end.
+
+`character muscles on` and `muscles off`, or the tick box in the Debug window under Characters; `"muscles": true` on a character in a level.
+
+**Not taken.** *Muscles all the time, for everybody:* the dance is then never quite the dance, and it costs time for nothing. Muscles are for when something
+happens (pieces 3 and 4). *Jolt's own way to set a spring by how often it swings:* it goes by the two pieces at the joint alone.
+
+**Not done.** Pushed a little, she does not sway, step or fall: she bends, and the muscles snap the arm or leg straight back. Glenn, trying it: "I would expect that if I hit
+her she would lose her balance and fall and then have to get back up and continue dancing." Those are pieces 3 and 4, and there a limb that was hit has to come back slowly. She sits only on something that is there. The strengths are set by hand.
+
+**Look at this again if** a push has to move her feet (piece 3 has to weaken the hold sideways), or a crowd is to have muscles at once.

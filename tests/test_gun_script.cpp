@@ -116,14 +116,14 @@ TEST_CASE(gun_fires_a_physics_block_along_camera_aim) {
     Entity bullet = findBullet(world, player);
     if (!bullet.valid()) { CHECK(false); return; }
 
-    // It's a dynamic box launched forward at the gun's 50 u/s.
+    // It's a dynamic box launched forward at the gun's 20 m/s.
     RigidBody* rb = world.get<RigidBody>(bullet);
     Velocity* vel = world.get<Velocity>(bullet);
     Collider* col = world.get<Collider>(bullet);
     if (!rb || !vel || !col) { CHECK(false); return; }
     CHECK(rb->motion == BodyMotion::Dynamic);
     CHECK(col->shape == ColliderShape::Box);
-    CHECK_APPROX(vel->linear.z, 50.0, 1e-6);     // +Z aim * speed
+    CHECK_APPROX(vel->linear.z, 20.0, 1e-6);     // +Z aim * speed
     CHECK_APPROX(vel->linear.x, 0.0, 1e-6);
     CHECK_APPROX(vel->linear.y, 0.0, 1e-6);
     // Spawned in front of the eye (z ~ 0.5 ahead), not at the origin.
@@ -244,6 +244,46 @@ TEST_CASE(gun_fires_once_per_press_not_while_held) {
     input.processEvent(click);
     sys.tick(world, 0.016);
     CHECK(countBullets() == 2);
+}
+
+TEST_CASE(bare_hands_shove_and_kick_and_a_drawn_gun_does_neither) {
+    World world;
+    Entity player = makePlayer(world, gunSource());
+    InputMap input;
+    input.bindButton("fire", MouseButton::Left);
+    input.bindButton("kick", MouseButton::Right);
+    bindSlots(input);
+    CameraState cam = forwardCamera();
+    EventBus events;
+    ScriptSystem sys;
+    sys.setServices(&input, &cam, nullptr, &events);
+    std::vector<double> pushes;
+    Vec3 way;
+    sys.setPush([&](const Vec3&, const Vec3& w, double, double impulse) {
+        pushes.push_back(impulse);
+        way = w;
+        return true;
+    });
+    const auto click = [&](MouseButton button, bool draws) {
+        input.beginFrame();
+        if (draws) pressKey(input, KeyCode::Num2);
+        for (const EventType type : {EventType::MouseButtonPressed, EventType::MouseButtonReleased}) {
+            Event e(type);
+            e.button = button;
+            input.processEvent(e);
+            if (type == EventType::MouseButtonPressed) sys.tick(world, 0.016);
+        }
+    };
+    click(MouseButton::Left, false);
+    CHECK(pushes.size() == 1);
+    CHECK(way.z > 1 && way.z < 2);   // the way you look, no further than an arm
+    click(MouseButton::Right, false);
+    CHECK(pushes.size() == 2 && pushes[1] > pushes[0]);
+    CHECK(!findBullet(world, player).valid());
+    click(MouseButton::Left, true);
+    click(MouseButton::Right, false);
+    CHECK(pushes.size() == 2);
+    CHECK(findBullet(world, player).valid());
 }
 
 TEST_CASE(gun_fire_emits_a_shot_sound_cue) {

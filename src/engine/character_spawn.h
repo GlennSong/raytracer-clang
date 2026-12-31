@@ -30,6 +30,7 @@ struct CharacterSpec {
     };
     std::map<std::string, Hold> holds;   // what a hand is on while it plays, by its role ("hand.L"; ADR-0825)
     bool recorded = false;        // its loose parts go as its clip has them, and physics leaves them alone (ADR-0826)
+    bool muscles = false;         // it moves by its own strength, as a body in the world (ADR-0828)
     bool solid = true;
 };
 

@@ -289,6 +289,19 @@ int l_spawn_model(lua_State* L) {
     return 0;
 }
 
+// --- physics.* ---
+
+int l_physics_push(lua_State* L) {
+    GameplayContext* g = gameplayCtx(L);
+    if (g == nullptr) return luaL_error(L, "physics unavailable outside a gameplay tick");
+    luaL_checktype(L, 1, LUA_TTABLE);
+    const Vec3 from = fieldVec3(L, 1, "from"), along = fieldVec3(L, 1, "along");
+    const double reach = optField(L, 1, "reach", 0.0), across = optField(L, 1, "across", 0.1), impulse = optField(L, 1, "impulse", 0.0);
+    const bool aims = along.lengthSquared() > 0 && reach > 0;
+    lua_pushboolean(L, aims && g->push && g->push(from, normalize(along) * reach, across, impulse));
+    return 1;
+}
+
 // --- sound.* (cues on the EventBus; AudioSystem plays them, ADR-0069/0071) ---
 
 int l_sound_play(lua_State* L) {
@@ -477,6 +490,13 @@ void openGameplayLibrary(ScriptVM& vm) {
     };
     luaL_newlib(L, kSpawnFns);
     lua_setglobal(L, "spawn");
+
+    static const luaL_Reg kPhysicsFns[] = {
+        {"push", l_physics_push},
+        {nullptr, nullptr},
+    };
+    luaL_newlib(L, kPhysicsFns);
+    lua_setglobal(L, "physics");
 
     static const luaL_Reg kControlFns[] = {
         {"command", l_control_command},

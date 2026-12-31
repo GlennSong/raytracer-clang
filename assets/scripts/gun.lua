@@ -11,9 +11,21 @@
 
 local M = {}
 
-local SPEED = 50.0   -- launch speed (world units/sec)
-local SIZE  = 0.5    -- bullet cube edge
+-- A shove, not a crash: the cube weighs what its size makes it (as water, 3.4 kg), and somebody of 77 kg keeps their feet.
+-- (0.5 m at 50 m/s was 125 kg at 180 km/h, and threw a person off the level.)
+local SPEED = 20.0   -- launch speed (m/s)
+local SIZE  = 0.15   -- bullet cube edge (m)
 local MAX   = 500    -- bullet cap, like the C++ shooter
+
+-- BARE HANDS push what is in front of you, at the point you look at, the way you look: a shove with both hands, or a kick.
+--   on       the action that does it
+--   reach    how far it gets, from the eye (m)
+--   across   how wide a hand or a foot is (m)
+--   impulse  how hard (N s): somebody of 77 kg, if all of them went with it, would leave at impulse / 77 m/s
+local PUSHES = {
+    { on = "fire", reach = 1.5, across = 0.2, impulse = 150 },   -- the shove: somebody gives way, and keeps their feet
+    { on = "kick", reach = 1.8, across = 0.15, impulse = 400 },  -- floors them, from any side (at 350 one in eight stood)
+}
 
 -- A little gun, kit-bashed from primitives. The barrel runs along local +Z (the
 -- "forward" the follow script aims down the camera direction).
@@ -74,6 +86,7 @@ return G
 function M:start(e)
     self.fired = 0
     self.equipped = false        -- start with bare hands; press 2 to draw the gun, 1 to put it away
+    self.bare = true             -- nothing in them at all: neither the gun nor a map, a chute, a grapple
     spawn.model{
         mesh      = build_gun(),
         position  = { 0.0, -100000.0, 0.0 },   -- spawn holstered (slot 1 = bare hands)
@@ -96,8 +109,20 @@ function M:update(e, dt)
            input.pressed("slot_7") or input.pressed("slot_8") then
             self.equipped = false   -- the chute, the suit, the grapple
         end
+        for slot = 1, 8 do
+            if input.pressed("slot_" .. slot) then self.bare = slot == 1 end
+        end
     end
-    if not (self.equipped and fp and camera.hands_free()) then return end   -- bare hands / third person / climbing
+    if not (fp and camera.hands_free()) then return end   -- third person / climbing
+    if self.bare and input.pointer_free() then
+        for _, push in ipairs(PUSHES) do
+            if input.pressed(push.on) then
+                physics.push{ from = camera.eye(), along = camera.forward(), reach = push.reach, across = push.across,
+                              impulse = push.impulse }
+            end
+        end
+    end
+    if not self.equipped then return end
     if self.fired >= MAX then return end
     if not input.pressed("fire") or not input.pointer_free() then return end   -- a click on a UI panel is not a shot
 

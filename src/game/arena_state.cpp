@@ -193,6 +193,9 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
         Vec3 hit;
         return d.lengthSquared() > 1e-8 && physSys.physicsWorld().castRay(from, d * 1.05, hit);
     });
+    scripts.setPush([&physSys](const Vec3& from, const Vec3& way, double across, double impulse) {
+        return physSys.physicsWorld().push(from, way, across, impulse);
+    });
     // A behaviour may `require` a library beside it (a prefab's script: model_moves.lua). Found as a recipe's
     // modules are, and watched once read, so an edit to the library reloads a watched level too.
     scripts.setModuleSource([this, find = makeModuleSource(std::filesystem::path(levelFile).parent_path().string())](
@@ -453,6 +456,7 @@ void ArenaState::onEnter(FrameContext& ctx) {
     // mid-iteration (World::each contract, ADR-0006).
     ctx.actions.bindButton("fire", MouseButton::Left);
     ctx.actions.bindButton("fire", GamepadAxis::RightTrigger);   // RT: LB / RB cycle the tools
+    ctx.actions.bindButton("kick", MouseButton::Right);   // with bare hands, where "fire" shoves (gun.lua)
     ctx.actions.bindButton("slot_1", KeyCode::Num1);   // bare hands (start here)
     ctx.actions.bindButton("slot_2", KeyCode::Num2);   // draw the gun
     {

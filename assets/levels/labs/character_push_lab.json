@@ -57,6 +57,21 @@
     },
     {
       "character": {
+        "clip": "gabriela",
+        "kit": "catherine",
+        "muscles": true
+      },
+      "id": 6,
+      "name": "Catherine by her own muscles",
+      "position": [
+        -3.2,
+        0.0,
+        0.0
+      ],
+      "shape": "character"
+    },
+    {
+      "character": {
         "clip": "catherine/gabriela",
         "kit": "lowpoly"
       },

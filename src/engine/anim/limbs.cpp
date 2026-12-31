@@ -106,7 +106,10 @@ void limitFolds(const LimbRig& rig, const Skeleton& skeleton, Pose& pose, const 
     const std::vector<Quat> turns = jointTurns(skeleton, pose);
     for (const Limb& limb : rig.limbs) {   // (none hangs from another)
         if (marked(asleep, limb.lower)) continue;
-        const Real fold = limbFold(rig, limb, bones, turns), kept = std::clamp(fold, limb.least, limb.most);
+        Real fold = limbFold(rig, limb, bones, turns);
+        // (folded past its own upper half reads as bent far backwards: it goes back to whichever end of its range is nearer)
+        if (fold < (limb.least + limb.most) / 2 - PI) fold += TAU;
+        const Real kept = std::clamp(fold, limb.least, limb.most);
         if (std::abs(kept - fold) > kOver) turnJoint(skeleton, limb.lower, Quat::fromAxisAngle(hingeNow(rig, limb, turns), kept - fold), pose);
     }
 }

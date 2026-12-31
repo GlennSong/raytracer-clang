@@ -101,6 +101,9 @@ public:
     int bodyCount() const;
 
     void setLinearVelocity(PhysicsBodyId id, const Vec3& velocity);
+    // A hand `across` metres wide goes from `from` along `way`, and gives the first thing it meets a blow of `impulse` (N s) that
+    // way, where it meets it. True if that was something that can move; a wall, or what is driven, is in the way.
+    bool push(const Vec3& from, const Vec3& way, Real across, Real impulse);
     // A dynamic body's weight (its inertia scaled to match) and its air drag (< 0: left as it is). A part knocked off a
     // car is a box of the shape's density -- a door weighed what a slab of water would (ADR-0353).
     void setBodyMass(PhysicsBodyId id, Real kg, Real linearDamping = -1, Real angularDamping = -1);
@@ -124,6 +127,7 @@ public:
     Quat bodyOrientation(PhysicsBodyId id) const;
 
     void setGravity(const Vec3& gravity);
+    Real gravity() const;   // how strong it is (m/s2)
 
     // --- Character controller (CharacterVirtual) -----------------------------
     // A capsule controller that walks the world by collide-and-slide and steps up
@@ -191,6 +195,7 @@ public:
     // `ignore`: a body the ray passes through (the player's own car, for `aim?`)
     bool castRayHit(const Vec3& origin, const Vec3& dirAndLength, RayHit& hit,
                     PhysicsBodyId ignore = INVALID_PHYSICS_BODY) const;
+    bool castRayHit(const Vec3& origin, const Vec3& dirAndLength, RayHit& hit, const std::vector<PhysicsBodyId>& ignore) const;
     Vec3 characterVelocity(CharacterId id) const;
     // WHAT A BOX SWEPT ALONG A LINE MEETS FIRST (ADR-0451: what is in a driver's way). The box (half extents
     // `halfExtent`, turned by `orientation`, its middle at `from`) moved by `motion`, against everything that MOVES --
@@ -250,6 +255,8 @@ public:
         Quat own, middle;
         Real ahead = 0, aside = 0, round = 0;
         Real stiff = 0;             // N m it takes to turn it
+        Real strong = 0;            // N m its muscles pull with at most (flexRagdoll); 0: it has none. A body with muscles
+                                    // does not meet itself: the movement it does keeps its parts apart
         Vec3 velocity, spin;        // how it moves as it is made, besides the whole's (m/s, radians/s)
     };
     RagdollId addRagdoll(const std::vector<RagdollPart>& parts, const Vec3& velocity);
@@ -260,6 +267,13 @@ public:
     bool ragdollPart(RagdollId id, int part, Vec3& position, Quat& orientation) const;
     // The fastest any of its parts moves (m/s): how settled it is.
     Real ragdollSpeed(RagdollId id) const;
+    // ITS MUSCLES (ADR-0828), for one whose parts are `strong`. Every joint pulls towards having its parts turned as `turned`
+    // (world, one a part), as a spring that swings `quick` radians a second and is damped so that it does not swing past, with
+    // no more than its strength. A spring comes 2 / quick seconds late.
+    void flexRagdoll(RagdollId id, const std::vector<Quat>& turned, Real quick);
+    // ...and its first part is carried to `at`, turned so, by the end of the next step, with at most that much force (N) and
+    // torque (N m) from outside. 0 of both: nothing carries it.
+    void carryRagdoll(RagdollId id, const Vec3& at, const Quat& turned, Real quick, Real force, Real torque, Real dt);
 
     // --- A hanging part (ADR-0826) ------------------------------------------
     // Something small that swings from a thing that moves: a zip's pull, an earring. It is a weight on a joint, and what it

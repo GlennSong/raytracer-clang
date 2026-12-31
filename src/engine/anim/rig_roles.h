@@ -57,8 +57,18 @@ struct RigTable {
         Vec3 middle;                          // which way it points in the middle of its range; 0: as modelled
         Real ahead = 0, aside = 0, round = 0; // how far it goes from there, either way
         Real stiff = 0;                       // what it takes to move it when the body is limp (N m)
+        Real strong = 0;                      // the most its muscles pull with (N m)
         bool bare = false;                    // hair and skirts do not meet it
     };
+    // ...and how it moves by its own strength (ADR-0828)
+    struct Muscles {
+        Real quick = 0;                       // times a second a muscle would swing, as the spring it is
+        Real legs = 0;                        // how hard the legs hold the hips up, in times the body's weight
+        Real upright = 0;                     // ...and turned the way they should be (N m)
+        Real reach = 0;                       // how far off the hips can be and the legs still hold them, in leg lengths
+        Real back = 0;                        // from where the muscles had it to the movement itself (s)
+    };
+    Muscles muscles;
     std::vector<Piece> pieces;                // parent-first
     Real build = 0;                           // the body's weight for each square metre of its height squared (kg)
 

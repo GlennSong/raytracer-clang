@@ -177,6 +177,9 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
     if (lua_istable(L, -1)) lua_getfield(L, -1, kind.c_str());
     if (lua_istable(L, -1)) {
         out.build = number("build");
+        lua_getfield(L, -1, "muscles");
+        if (lua_istable(L, -1)) out.muscles = {number("quick"), number("legs"), number("upright"), number("reach"), number("back")};
+        lua_pop(L, 1);
         lua_getfield(L, -1, "pieces");
         const lua_Integer n = lua_istable(L, -1) ? static_cast<lua_Integer>(lua_rawlen(L, -1)) : 0;
         for (lua_Integer i = 1; i <= n; i++) {
@@ -199,6 +202,7 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
                 piece.aside = number("aside");
                 piece.round = number("round");
                 piece.stiff = number("stiff");
+                piece.strong = number("strong");
                 if (!piece.joint.empty()) out.pieces.push_back(std::move(piece));
             }
             lua_pop(L, 1);

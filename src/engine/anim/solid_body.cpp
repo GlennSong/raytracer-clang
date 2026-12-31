@@ -61,6 +61,7 @@ SolidBody solidBody(const RigTable& table, const RoleMap& roles, const Skeleton&
 
     SolidBody out;
     out.weight = table.build * tall * tall;
+    out.muscles = table.muscles;
     std::vector<int> made(rules, -1);   // which piece came of each rule
     for (size_t r = 0; r < rules; ++r) {
         const RigTable::Piece& rule = table.pieces[r];
@@ -85,6 +86,7 @@ SolidBody solidBody(const RigTable& table, const RoleMap& roles, const Skeleton&
         piece.share = rule.weight;
         piece.bare = rule.bare;
         piece.stiff = rule.stiff;
+        piece.strong = rule.strong;
         piece.ahead = rule.ahead * DEG_TO_RAD;
         piece.aside = rule.aside * DEG_TO_RAD;
         piece.round = rule.round * DEG_TO_RAD;

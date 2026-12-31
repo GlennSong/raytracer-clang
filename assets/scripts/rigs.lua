@@ -239,17 +239,26 @@ rigs.limbs = {
 --            sideways, forward and back, and up and down. How far an elbow or a knee folds is in rigs.limbs, not here.
 --   round    how far it turns about its own length, either way (degrees)
 --   stiff    what it takes to move the joint when the body is limp (N m)
+--   strong   the most its muscles pull with (N m)
 --   bare     hair and skirts do not meet it. The head: hair is held to it, and lies on it as styled.
 -- The shares are a person's as measured (Winter's table, see CREDITS.md), the trunk's divided by hand among its pieces. The
--- ranges are a supple person's, by hand.
+-- ranges are a supple person's, by hand. So are the strengths: a fit adult's at that joint, roughly.
+--
+-- MUSCLES (ADR-0828): how the body does a movement by its own strength.
+--   quick    how readily it answers: a muscle is a spring that would swing this many times a second
+--   legs     how hard the legs hold up the hips while a foot is on the ground, in times the body's own weight
+--   upright  ...and how hard they keep them turned the way the movement has them (N m)
+--   reach    how far the hips can be from where the movement has them, in lengths of its leg, and the legs still hold them.
+--            Further, and it has lost its footing: it goes limp
+--   back     how long it takes from where its muscles had it back to the movement itself (s)
 do
   local pieces = {
     { joint = "hips", weight = 0.142 },
-    { joint = "spine", weight = 0.12, ahead = 25, aside = 18, round = 15, stiff = 15 },
-    { joint = "chest", weight = 0.105, ahead = 20, aside = 18, round = 15, stiff = 15 },
-    { joint = "upper_chest", weight = 0.11, ahead = 20, aside = 18, round = 15, stiff = 15 },
-    { joint = "neck", weight = 0.012, ahead = 35, aside = 25, round = 35, stiff = 3 },
-    { joint = "head", weight = 0.069, ahead = 35, aside = 30, round = 40, stiff = 3, bare = true },
+    { joint = "spine", weight = 0.12, ahead = 25, aside = 18, round = 15, stiff = 15, strong = 300 },
+    { joint = "chest", weight = 0.105, ahead = 20, aside = 18, round = 15, stiff = 15, strong = 250 },
+    { joint = "upper_chest", weight = 0.11, ahead = 20, aside = 18, round = 15, stiff = 15, strong = 200 },
+    { joint = "neck", weight = 0.012, ahead = 35, aside = 25, round = 35, stiff = 3, strong = 40 },
+    { joint = "head", weight = 0.069, ahead = 35, aside = 30, round = 40, stiff = 3, strong = 30, bare = true },
   }
   for _, s in ipairs { "L", "R" } do
     local out = s == "L" and 1 or -1
@@ -258,15 +267,18 @@ do
       if piece.middle then piece.middle[1] = out * piece.middle[1] end
       pieces[#pieces + 1] = piece
     end
-    add { joint = "shoulder", weight = 0.01, ahead = 30, aside = 35, round = 30, stiff = 5 }
-    add { joint = "upper_arm", weight = 0.028, middle = { 0.75, -0.2, 0.6 }, ahead = 105, aside = 105, round = 95, stiff = 2 }
-    add { joint = "forearm", weight = 0.016, aside = 8, round = 95, stiff = 1 }
-    add { joint = "hand", weight = 0.006, ahead = 40, aside = 80, round = 30, stiff = 0.3 }
-    add { joint = "thigh", weight = 0.1, middle = { 0.12, -0.7, 0.7 }, ahead = 80, aside = 45, round = 50, stiff = 6 }
-    add { joint = "shin", weight = 0.0465, aside = 10, round = 35, stiff = 4 }
-    add { joint = "foot", weight = 0.0145, ahead = 40, aside = 25, round = 25, stiff = 1.5 }
+    add { joint = "shoulder", weight = 0.01, ahead = 30, aside = 35, round = 30, stiff = 5, strong = 120 }
+    add { joint = "upper_arm", weight = 0.028, middle = { 0.75, -0.2, 0.6 }, ahead = 105, aside = 105, round = 95, stiff = 2, strong = 90 }
+    add { joint = "forearm", weight = 0.016, aside = 8, round = 95, stiff = 1, strong = 60 }
+    add { joint = "hand", weight = 0.006, ahead = 40, aside = 80, round = 30, stiff = 0.3, strong = 12 }
+    add { joint = "thigh", weight = 0.1, middle = { 0.12, -0.7, 0.7 }, ahead = 80, aside = 45, round = 50, stiff = 6, strong = 250 }
+    add { joint = "shin", weight = 0.0465, aside = 10, round = 35, stiff = 4, strong = 200 }
+    add { joint = "foot", weight = 0.0145, ahead = 40, aside = 25, round = 25, stiff = 1.5, strong = 120 }
   end
-  rigs.solids = { humanoid = { build = 21, pieces = pieces } }
+  rigs.solids = { humanoid = {
+    build = 21, pieces = pieces,
+    muscles = { quick = 10, legs = 5, upright = 300, reach = 0.4, back = 0.3 },
+  } }
 end
 
 -- Put a kind's joints on a model. `places` gives each joint the recipe has: { pos = {x,y,z} [, turn = {x,y,z}]

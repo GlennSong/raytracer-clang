@@ -29,11 +29,13 @@ struct SolidPiece {
     Quat own;                         // in its joint's space
     Quat middle;                      // in its parent's joint's space
     Real ahead = 0, aside = 0, round = 0;   // radians, either way: about z, about y, about x
-    Real stiff = 0;                   // N m
+    Real stiff = 0;                   // what it takes to move it when the body is limp (N m)
+    Real strong = 0;                  // the most its muscles pull with (N m; ADR-0828)
 };
 
 struct SolidBody {
     std::vector<SolidPiece> pieces;
+    RigTable::Muscles muscles;
     Real weight = 0;                  // kg at the file's size; it goes with the square of the size
     int find(const std::string& role) const;   // -1: none
 };

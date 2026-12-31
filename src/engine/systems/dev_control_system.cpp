@@ -77,6 +77,7 @@ void DevControlSystem::onStart(FrameContext& ctx) {
               << "  C=place camera here, V/B=cycle viewports, X=editor view\n"
               << "  On foot: Space=jump, Ctrl=crouch (hold), V first/third person,\n"
               << "           R respawn, T teleport, 1/2 gun away/out, 3 map, 4 flashlight\n"
+              << "           bare hands: left click shoves, right click kicks\n"
               << "  Car: G in/out, W/S gas/reverse, A/D steer, Space=BRAKE,\n"
               << "       Ctrl=handbrake, H=horn, T=flip upright, L=lights\n"
               << "  (` debug overlay -> Controls lists every live binding;\n"

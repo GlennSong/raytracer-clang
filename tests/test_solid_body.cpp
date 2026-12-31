@@ -37,7 +37,7 @@ struct Scene {
     Entity entity;
     int steps = 0;
 
-    explicit Scene(const std::string& clip) {
+    explicit Scene(const std::string& clip, bool muscled = false) {
         const anim::CharacterKit::Body& its = city().bodies.at("adult");
         PosedCharacter made;
         made.skeleton = std::make_shared<const anim::Skeleton>(its.model.skeleton);
@@ -47,6 +47,7 @@ struct Scene {
         made.at.position = Vec3(3, 0, -2);
         made.at.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), 0.7);
         made.hips = its.roles.joint(anim::humanoidRig(), "hips");
+        made.muscled = muscled;
         made.plays.resize(1);
         made.plays.front().clip = std::make_shared<const anim::Clip>(*city().clip("adult", clip));
         physics.initialize();
@@ -211,6 +212,165 @@ TEST_CASE(a_limp_person_falls_lies_on_the_ground_and_plays_on) {
     CHECK(scene.drawn()[0].y > 0.8);
     CHECK(scene.ground().castRayHit(stood + Vec3(0, 1.5, 2), Vec3(0, 0, -4), hit));
     if (scene.ground().castRayHit(hips + Vec3(0, 0.6, 0), Vec3(0, -2, 0), hit) && (hips - stood).length() > 0.6) CHECK(!hit.dynamic);
+}
+
+namespace {
+
+// How far each piece is drawn from the other scene's: on average, and the furthest
+struct Apart {
+    Real mean = 0, most = 0;
+};
+Apart apart(const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
+    Apart out;
+    for (size_t p = 0; p < a.size(); ++p) {
+        const Real d = (a[p] - b[p]).length();
+        out.mean += d / static_cast<Real>(a.size());
+        out.most = std::max(out.most, d);
+    }
+    return out;
+}
+
+}  // namespace
+
+// ADR-0828
+TEST_CASE(muscles_walk_a_person_as_recorded) {
+    // (the run lands harder than legs can hold: it gives a little)
+    struct Case {
+        const char* clip;
+        Real mean, most, leap;
+    };
+    for (const Case& of : {Case{"walk", 0.01, 0.03, 0.02}, Case{"run", 0.08, 0.2, 0.05}}) {
+        Scene recorded(of.clip), strong(of.clip);
+        recorded.step(40);
+        strong.step(40);
+        CHECK(apart(recorded.drawn(), strong.drawn()).most <= 0);
+        strong.who().muscled = true;
+        std::vector<Vec3> was = strong.drawn(), meant = recorded.drawn();
+        Apart worst;
+        const auto follow = [&](int steps) {
+            Real leap = 0;   // how much further a piece goes in one step than the recording's does
+            for (int i = 0; i < steps; ++i) {
+                recorded.step(1);
+                strong.step(1);
+                const std::vector<Vec3> now = strong.drawn(), means = recorded.drawn();
+                for (size_t p = 0; p < now.size(); ++p) leap = std::max(leap, ((now[p] - was[p]) - (means[p] - meant[p])).length());
+                const Apart is = apart(now, means);
+                worst = {std::max(worst.mean, is.mean), std::max(worst.most, is.most)};
+                was = now;
+                meant = means;
+            }
+            return leap;
+        };
+        CHECK(follow(4 * 60) < of.leap);
+        CHECK(strong.who().fallen.has_value());
+        CHECK(worst.mean < of.mean);
+        CHECK(worst.most < of.most);
+        // Given back: no leap, and all of it as recorded a moment later
+        strong.who().muscled = false;
+        CHECK(follow(60) < of.leap);
+        CHECK(!strong.who().fallen);
+        CHECK(apart(recorded.drawn(), strong.drawn()).most < 1e-9);
+    }
+}
+
+TEST_CASE(a_person_who_starts_on_their_muscles_is_not_in_their_own_way) {
+    Scene recorded("walk"), strong("walk", true);
+    recorded.step(60);
+    strong.step(60);
+    CHECK(strong.who().fallen.has_value());
+    CHECK(apart(recorded.drawn(), strong.drawn()).most < 0.03);
+    // only its pieces are met there, not the capsule round it
+    PhysicsWorld::RayHit hit;
+    const Vec3 stood = strong.who().at.position;
+    CHECK(!strong.ground().castRayHit(stood + Vec3(0, 1, 2), Vec3(0, 0, -4), hit, strong.who().fallen->bodies));
+}
+
+TEST_CASE(muscles_give_way_to_a_blow_and_come_back) {
+    Scene recorded("stand"), strong("stand");
+    strong.who().muscled = true;
+    recorded.step(60);
+    strong.step(60);
+    const size_t hand = static_cast<size_t>(adult().find("forearm.R"));
+    const Vec3 at = strong.drawn()[hand], out = strong.who().at.orientation.rotate(Vec3(0, 0, 1));
+    const PhysicsBodyId block = strong.ground().addBox(Vec3(0.1, 0.1, 0.1), at + out * 0.6, Quat(), BodyMotion::Dynamic, 0, 0.5);
+    strong.ground().setLinearVelocity(block, out * -8);
+    Real furthest = 0;
+    for (int i = 0; i < 30; ++i) {
+        recorded.step(1);
+        strong.step(1);
+        furthest = std::max(furthest, (strong.drawn()[hand] - recorded.drawn()[hand]).length());
+    }
+    CHECK(furthest > 0.03);
+    recorded.step(90);
+    strong.step(90);
+    CHECK(apart(recorded.drawn(), strong.drawn()).mean < 0.03);
+}
+
+TEST_CASE(a_push_moves_what_can_move_and_a_person_gives_way_to_it) {
+    Scene scene("stand", true);
+    scene.step(60);
+    const size_t chest = static_cast<size_t>(adult().find("chest"));
+    const Vec3 before = scene.drawn()[chest], out = scene.who().at.orientation.rotate(Vec3(0, 0, 1));
+    const Vec3 hand = before + out;
+    CHECK(!scene.ground().push(hand, out * -0.5, 0.2, 150));   // out of reach
+    // A wall between: no
+    const PhysicsBodyId wall = scene.ground().addBox(Vec3(2, 2, 0.05), before + out * 0.5, scene.who().at.orientation, BodyMotion::Static);
+    CHECK(!scene.ground().push(hand, out * -1.5, 0.2, 150));
+    scene.ground().removeBody(wall);
+    CHECK(scene.ground().push(hand, out * -1.5, 0.2, 150));
+    Real most = 0;
+    for (int i = 0; i < 30; ++i) {
+        scene.step(1);
+        most = std::max(most, (scene.drawn()[chest] - before).length());
+    }
+    CHECK(most > 0.03);
+    CHECK(!scene.who().limp);
+    CHECK(!scene.ground().push(Vec3(-5, 1, -5), Vec3(0, -2, 0), 0.2, 500));   // the ground
+}
+
+// Glenn, 2026-12-31: "she fell over but then flopped around further and further until she was flung off the stage"
+TEST_CASE(a_person_knocked_off_their_feet_goes_limp_and_comes_to_rest) {
+    Scene scene("stand", true);
+    scene.step(60);
+    const size_t chest = static_cast<size_t>(adult().find("chest"));
+    const Vec3 at = scene.drawn()[chest], out = scene.who().at.orientation.rotate(Vec3(0, 0, 1));
+    const PhysicsBodyId block = scene.ground().addBox(Vec3(0.25, 0.25, 0.25), at + out, Quat(), BodyMotion::Dynamic, 0.7, 0.3);
+    scene.ground().setLinearVelocity(block, out * -10);
+    scene.step(60);
+    CHECK(scene.who().limp);
+    // From here on nothing gives it speed but its own weight
+    Vec3 was = scene.drawn().front();
+    Real fastest = 0;
+    for (int i = 0; i < 7 * 60; ++i) {
+        scene.step(1);
+        const Vec3 is = scene.drawn().front(), went = is - was;
+        fastest = i < 6 * 60 ? 0 : std::max(fastest, went.length() / kStep);
+        CHECK(Vec3(went.x, 0, went.z).length() / kStep < 10);
+        was = is;
+    }
+    CHECK(fastest < 0.1);
+    CHECK(was.y < 0.5);
+}
+
+TEST_CASE(a_person_whose_muscles_stop_falls_from_where_they_were) {
+    Scene scene("walk");
+    scene.who().muscled = true;
+    scene.step(60);
+    const std::vector<Vec3> earlier = scene.drawn();
+    scene.step(1);
+    std::vector<Vec3> last = scene.drawn();
+    scene.who().limp = true;
+    scene.step(1);
+    std::vector<Vec3> now = scene.drawn();
+    for (size_t p = 0; p < now.size(); ++p) CHECK((now[p] - last[p] - (last[p] - earlier[p])).length() < 0.02);
+    scene.step(5 * 60);
+    now = scene.drawn();
+    CHECK(now[static_cast<size_t>(adult().find("head"))].y < 0.7);
+    CHECK(now[0].y < 0.5);
+    // One body, not two: straight down through its hips there is nothing under it but the floor
+    PhysicsWorld::RayHit hit;
+    CHECK(scene.ground().castRayHit(now[0] + Vec3(0, 1, 0), Vec3(0, -2, 0), hit, scene.who().fallen->bodies));
+    CHECK(!hit.dynamic);
 }
 
 TEST_CASE(a_limp_person_is_taken_away_with_the_character) {

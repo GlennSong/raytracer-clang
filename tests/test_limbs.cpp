@@ -135,7 +135,7 @@ TEST_CASE(a_limb_brought_to_a_point_gets_there) {
 
 TEST_CASE(elbows_and_knees_do_not_bend_backwards) {
     const Person& who = adult();
-    for (const Real wrong : {-1.0, 3.1}) {
+    for (const Real wrong : {-1.0, 3.1, 3.4}) {
         anim::Pose pose = at(who, "stand", 0);
         for (const anim::Limb& limb : who.rig().limbs) {
             const std::vector<Quat> turns = anim::jointTurns(who.bones, pose);
@@ -145,6 +145,10 @@ TEST_CASE(elbows_and_knees_do_not_bend_backwards) {
         CHECK(!inLimits(who, pose));
         anim::limitFolds(who.rig(), who.bones, pose);
         CHECK(inLimits(who, pose));
+        // Folded too far, even past its own upper half, it stays folded; bent backwards, it is as good as straight
+        const std::vector<Mat4> bones = anim::worldJointMatrices(who.bones, pose);
+        const std::vector<Quat> turns = anim::jointTurns(who.bones, pose);
+        for (const anim::Limb& limb : who.rig().limbs) CHECK((anim::limbFold(who.rig(), limb, bones, turns) > 2) == (wrong > 0));
     }
     // what the clips do is left as it is
     for (const std::pair<const std::string, anim::CharacterKit::ClipSource>& row : who.kit.clips)

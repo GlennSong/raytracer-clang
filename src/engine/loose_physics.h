@@ -12,8 +12,9 @@ namespace engine {
 class PhysicsWorld;
 
 // WHAT PHYSICS MOVES OF ONE CHARACTER: its loose parts (what hangs from it, its nets; ADR-0826), and the solid pieces of its body
-// (ADR-0827). While it moves as it plays, those are driven, and only its nets meet them. Once it is limp they are a body in the
-// world, joined at the joints, and all the rest goes with them. Made at the first step, and gone with letGo.
+// (ADR-0827). While it moves as it plays, those are driven, and only its nets meet them. Once it is limp, or moves by its own
+// muscles (ADR-0828), they are a body in the world, joined at the joints, and all the rest goes with them. Made at the first
+// step, and gone with letGo.
 class LoosePhysics {
 public:
     // Whether there is anything of `who` for the physics to move
@@ -26,6 +27,9 @@ public:
 
 private:
     void fall(PhysicsWorld& physics, PosedCharacter& who, Real now, Real dt);
+    void pull(PhysicsWorld& physics, PosedCharacter& who, Real then, Real dt, bool taken);
+    bool lostFooting(const PosedCharacter& who) const;
+    void giveBack(PhysicsWorld& physics, PosedCharacter& who, Real now);
     void noteBody(PhysicsWorld& physics, PosedCharacter& who, Real now);
     void make(PhysicsWorld& physics, const PosedCharacter& who, const Holding& held);
     void note(PhysicsWorld& physics, PosedCharacter& who, const Holding& held);
@@ -35,7 +39,9 @@ private:
     bool made_ = false;
     std::vector<uint32_t> hanging_, nets_;   // PhysicsWorld's ids, per LooseParts::hanging and ::nets
     std::vector<uint32_t> driven_;    // ...per SolidBody::pieces, while they are driven; none when there is no net to meet them
-    std::optional<uint32_t> body_;    // ...of the limp body, its parts in the order of SolidBody::pieces
+    std::optional<uint32_t> body_;    // ...of the body the physics has, its parts in the order of SolidBody::pieces
+    bool wasLimp_ = false;            // ...which had no muscles at the last step
+    std::vector<BonePlace> sought_;   // ...and where they last pulled towards
     Holding sent_;                    // where all of it was last sent...
     Real at_ = -1;                    // ...for this moment
     bool placed_ = true;              // ...and whether it was put there
