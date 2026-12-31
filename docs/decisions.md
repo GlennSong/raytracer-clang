@@ -35112,3 +35112,55 @@ the back of the hem change places. In photographs of 40 to 47 seconds, all that 
 
 **Look at this again if** several such characters are close at once (each costs the 0.24 ms), or a skirt that is wide and loose is wanted: the
 settings were only tried on a tight one.
+
+## ADR-0827 — A character's body is one set of solid pieces, with weight, and can go limp
+
+**Status: built, 2026-12-30.** Piece 1 of `docs/body-physics-plan.md`.
+
+**The problem.** Nothing in the world could move Catherine. Others met one upright capsule (a rounded post) round her, and inside it were the
+fifteen solid pieces her hair and skirt lie on, which nobody else could touch and which weighed nothing. To be pushed, to stumble and to fall,
+she needs a body: every part of her solid, each with its weight, joined by joints that bend as far as a person's do.
+
+**Words used here.** *Jolt*: the physics library behind everything that collides in this engine. *Ragdoll*: Jolt's word for a set of solid
+pieces joined at their joints, which falls like a body does. *Limp*: posed by that ragdoll and by nothing else. *Range*: how far a joint goes,
+either way from its middle.
+
+**Decision.**
+
+1. *One set of pieces does every job.* `rigs.solids` in `rigs.lua` lists them for any person: hips, belly, ribs, neck, head, shoulders, arms,
+   hands, legs, feet. Each has its share of the weight, its joint's range and how stiff that joint is. The same pieces hold off her hair and
+   skirt while she dances, and are her body when she falls. The list of solids ADR-0826 kept for itself is gone.
+2. *A piece's shape is the character's own skin,* wrapped in the closest closed shape round it, as in ADR-0826. A person whose skeleton lacks a
+   piece (city people have no upper chest) has its weight on the piece it would hang from.
+3. *Weight goes by height:* 21 kg for each square metre of height squared. Catherine comes to 76.7 kg, a city adult to about 68.
+4. *She falls from the pose she is in, going as she was going.* Each piece starts where it is drawn, at the speed the movement gave it.
+5. *A joint that is already past its range keeps that much more, on that side only.* A dance bends some joints further than the table says.
+   Without this the ragdoll would snap them back in one step.
+6. *Bones never stretch in the picture.* The drawn body takes its turns from the physics and keeps its own lengths, held at the hips.
+7. *While she is limp,* her capsule stops nobody and her pieces do. Her skirt and hair are still tied to her, and now lie on the ground too.
+
+`character limp on` and `limp off` do it, or the "Limp" tick box in the Debug window under Characters. Limp off puts her straight back into the
+movement: getting up is piece 4 of the plan.
+
+**Her boots and her thighs.** Glenn saw the tops of her boots cut into her legs as she lay. The boots come up over the knee, and up there they went
+with the shin by 13 to 20 parts in a hundred, while the stocking a few millimetres under them went with the thigh alone. The dance never folds a
+knee far enough to show it; a fall does. `tools/export_character.py` now takes `--over OUTER INNER`: where one material lies on another, it goes with
+the bones as the one beneath does. Nothing else in her file changed, her Blender files are as they were, and no more stocking shows with the knee folded than
+with it straight (it was twice as much). What shows is the slit up the side of each boot, which is how she was made.
+
+**Not taken.** Jolt's own way of keeping a ragdoll together, which evens out the weights until neighbours are within a fifth of each other: a
+hand would weigh nearly what a forearm does. The weights stay true, and Jolt works on the joints for longer instead (40 and 10 passes a step,
+usually 10 and 2). With the usual number, a foot came 9 cm off its shin on landing.
+
+**Measured,** six falls out of the dance and two for a city person. She lies still after 0.9 to 2.2 seconds, the city person after 1.5 to 2.9. On
+landing, a joint comes apart by 2.8 cm at most and goes 12 degrees past its range at most, for a moment; neither is drawn as a stretch.
+At rest the body is up to 2.4 cm into the floor, which is the 2 cm Jolt lets anything overlap and a little more; one thumb went 4.5 cm in.
+A step costs about 0.45 ms of processor time for Catherine limp with her hair and skirt, and about 0.1 for a city person.
+Her skirt while dancing does exactly what it did under ADR-0826, and her hair stays as close to the recording (0.8 cm on average), though its
+fastest flick is now 9.2 metres a second where it was 6.9.
+
+**Not done.** Nothing pushes her yet while she stands: that is pieces 2 and 3. (Limp, she is pushed like anything else: the gun's blocks shove her
+about.) Nobody but `PosedCharacter` has this body; the player and the crowd
+still fall with the older ten-block ragdoll. The ranges and the stiffness are set by hand, not measured.
+
+**Look at this again if** many people fall at once, or a limp body has to be carried or dragged about.

@@ -280,6 +280,7 @@ add_library(engine_core STATIC
     src/engine/anim/limbs.cpp            # elbows and knees in their limits, feet on the ground, hands on things (ADR-0825)
     src/engine/anim/landing.cpp          # where a borrowed movement's hands and feet land (ADR-0825)
     src/engine/anim/loose.cpp            # the parts of a character that physics swings (ADR-0826)
+    src/engine/anim/solid_body.cpp       # ...and its body as the solid pieces they lie on, and that fall (ADR-0827)
     src/engine/anim/rig_roles.cpp
     src/engine/anim/character_kit.cpp
     src/engine/anim/kit_play.cpp         # what a kit person plays: strides, idles, fades (crowd and player)
@@ -1393,6 +1394,7 @@ if(RT_ENABLE_PHYSICS)
         tests/test_prefab_physics.cpp   # a stamped crane's boom stops a falling box (#191 step 7)
         tests/test_character_capsule.cpp    # a dancing character's capsule goes where the hips go (ADR-0821)
         tests/test_loose.cpp            # what hangs from a character swings, and is met by nothing (ADR-0826)
+        tests/test_solid_body.cpp       # a person as solid pieces, who falls when they go limp (ADR-0827)
         tests/test_prefab_motion_physics.cpp  # a crane's boom, swung, sweeps a box off a post (#191 step 8)
         tests/test_fleet_springs.cpp    # every fleet car put down on its own springs (spawnHeight)
         tests/test_near_tier.cpp        # the city's cars round the player: lane cars with boxes, taken and given back (ADR-0716)

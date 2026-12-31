@@ -79,6 +79,7 @@ Real recordedBlinks(const PosedCharacter& who, int lid, Real now) {
 bool still(const PosedCharacter& who, Real now) {
     if (who.shownAt < 0 || who.jumped) return false;
     if (now == who.shownAt) return true;   // (while editing, or paused)
+    if (who.fallen) return false;
     if (who.live && (who.gazeRig != nullptr || !who.swings.empty())) return false;
     return std::all_of(who.plays.begin(), who.plays.end(), [&](const anim::Playing& p) {   // (holding its last pose)
         return p.weight(now) == p.weight(who.shownAt) && p.clip->loopTime(p.into(now)) == p.clip->loopTime(p.into(who.shownAt));
@@ -117,6 +118,32 @@ anim::Pose bodyAt(const PosedCharacter& who, Real now, Settled& settled) {
             anim::shutLids(*who.gazeRig, skeleton, anim::blinkAt(rules, now, who.seed) * (1 - own), pose, asleep);
         }
     }
+    return pose;
+}
+
+// The body that has fallen, with its pieces at `places`. The first piece takes it there; of the others only how they are turned
+// counts, so no bone is longer or shorter than it was.
+anim::Pose fallenPose(const PosedCharacter& who, const std::vector<BonePlace>& places) {
+    const anim::Skeleton& skeleton = *who.skeleton;
+    anim::Pose pose = who.fallen->pose;
+    const Mat4 toSelf = stands(who).inverse();
+    const Quat upright = who.at.orientation.inverse();
+    std::vector<int> pieceOf(pose.locals.size(), -1);
+    for (size_t p = 0; p < who.solid->pieces.size(); ++p) pieceOf[static_cast<size_t>(who.solid->pieces[p].joint)] = static_cast<int>(p);
+    std::vector<BonePlace> joints(pose.locals.size());
+    for (size_t j = 0; j < joints.size(); ++j) {
+        const int parent = skeleton.joint(static_cast<int>(j)).parent, piece = pieceOf[j];
+        const BonePlace over = parent < 0 ? BonePlace{} : joints[static_cast<size_t>(parent)];
+        Transform& local = pose.locals[j];
+        if (piece >= 0) {
+            const BonePlace& there = places[static_cast<size_t>(piece)];
+            const Quat back = over.turned.inverse();
+            local.orientation = (back * upright * there.turned).normalized();
+            if (piece == 0) local.position = back.rotate(toSelf.transformPoint(there.at) - over.at);
+        }
+        joints[j] = {over.at + over.turned.rotate(local.position), (over.turned * local.orientation).normalized()};
+    }
+    if (who.limbs != nullptr) anim::carrySkirt(*who.limbs, skeleton, who.fallen->pose, pose);
     return pose;
 }
 
@@ -217,8 +244,18 @@ bool setAsleep(PosedCharacter& who, const std::string& set, bool asleep) {
 const std::vector<Mat4>& poseAt(PosedCharacter& who, Real now) {
     const anim::Skeleton& skeleton = *who.skeleton;
     anim::dropCovered(who.plays, now);
-    anim::Pose pose = bodyAt(who, now, who.shown);
-    // 5. What physics moves of it, last: where that hangs is where all the rest has ended up
+    anim::Pose pose;
+    if (who.fallen) {
+        std::vector<BonePlace> places;
+        for (size_t p = 0; p < who.fallen->after.size(); ++p) {
+            const BonePlace &a = who.fallen->before[p], &b = who.fallen->after[p];
+            places.push_back({a.at + (b.at - a.at) * who.between, Quat::slerp(a.turned, b.turned, who.between)});
+        }
+        pose = fallenPose(who, places);
+    } else {
+        pose = bodyAt(who, now, who.shown);
+    }
+    // 5. Its loose parts, last: where they hang is where all the rest has ended up
     if (who.live && who.loose && !who.swings.empty()) {
         holdNets(who, pose);
         drift(who, who.between, true, pose);
@@ -229,14 +266,19 @@ const std::vector<Mat4>& poseAt(PosedCharacter& who, Real now) {
 
 Holding holdingAt(PosedCharacter& who, Real now) {
     Holding out;
-    if (who.parts == nullptr) return out;
     const anim::Skeleton& skeleton = *who.skeleton;
-    const anim::LooseParts& parts = *who.parts;
     const Mat4 toWorld = stands(who);
-    anim::Pose pose = bodyAt(who, now, who.stepped);
-    holdNets(who, pose);
+    anim::Pose pose = who.fallen ? fallenPose(who, now > who.fallen->at ? who.fallen->next : who.fallen->after) : bodyAt(who, now, who.stepped);
+    if (who.parts != nullptr) holdNets(who, pose);
     std::vector<Mat4> bones = anim::worldJointMatrices(skeleton, pose);
     std::vector<Quat> turns = anim::jointTurns(skeleton, pose);
+    const auto placeOf = [&](int joint) {
+        return BonePlace{toWorld.transformPoint(anim::BodyPoint{joint, Vec3(0, 0, 0)}.in(bones)), who.at.orientation * turns[static_cast<size_t>(joint)]};
+    };
+    if (who.solid != nullptr)
+        for (const anim::SolidPiece& piece : who.solid->pieces) out.solids.push_back(placeOf(piece.joint));
+    if (who.parts == nullptr) return out;
+    const anim::LooseParts& parts = *who.parts;
     const std::vector<Quat> made = anim::jointTurns(skeleton, anim::Pose::bind(skeleton));
     for (const anim::SoftNet& net : parts.nets) {
         Holding::Net held;
@@ -247,17 +289,22 @@ Holding holdingAt(PosedCharacter& who, Real now) {
         held.turned = fixed < 0 ? who.at.orientation : who.at.orientation * turns[static_cast<size_t>(fixed)] * made[static_cast<size_t>(fixed)].inverse();
         out.nets.push_back(std::move(held));
     }
-    const auto placeOf = [&](int joint) {
-        return Holding::Place{toWorld.transformPoint(anim::BodyPoint{joint, Vec3(0, 0, 0)}.in(bones)), who.at.orientation * turns[static_cast<size_t>(joint)]};
-    };
-    for (const anim::Solid& solid : parts.solids) out.solids.push_back(placeOf(solid.joint));
-
     for (const anim::HangingBone& part : parts.hanging) pose.locals[static_cast<size_t>(part.joint)] = skeleton.joint(part.joint).bindLocal;
     if (!who.swings.empty()) drift(who, 1, false, pose);
     bones = anim::worldJointMatrices(skeleton, pose);
     turns = anim::jointTurns(skeleton, pose);
     for (const anim::HangingBone& part : parts.hanging) out.hinges.push_back(placeOf(part.joint));
     return out;
+}
+
+void beginFall(PosedCharacter& who, Real now, const std::vector<BonePlace>& there, const std::vector<BonePlace>& next) {
+    Settled settled = who.stepped;
+    PosedCharacter::Fallen fallen;
+    fallen.pose = bodyAt(who, now, settled);
+    fallen.before = fallen.after = there;
+    fallen.next = next;
+    fallen.at = now;
+    who.fallen = std::move(fallen);
 }
 
 std::vector<PosedCharacter::Drift> driftsOf(const PosedCharacter& who, size_t net, const Holding::Net& held, const std::vector<Vec3>& now) {

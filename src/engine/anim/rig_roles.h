@@ -50,8 +50,17 @@ struct RigTable {
     };
     std::vector<LimbRule> limbs;
     StanceRules stance;
-    // `rigs.solids`: the joints whose skin is a solid piece of the body, for what lies on it (loose.h)
-    std::vector<std::string> solids;
+    // `rigs.solids`: the body as solid pieces, each hanging from another (solid_body.h). Degrees.
+    struct Piece {
+        std::string joint;                    // the role it moves with
+        Real weight = 0;                      // its share of the body's
+        Vec3 middle;                          // which way it points in the middle of its range; 0: as modelled
+        Real ahead = 0, aside = 0, round = 0; // how far it goes from there, either way
+        Real stiff = 0;                       // what it takes to move it when the body is limp (N m)
+        bool bare = false;                    // hair and skirts do not meet it
+    };
+    std::vector<Piece> pieces;                // parent-first
+    Real build = 0;                           // the body's weight for each square metre of its height squared (kg)
 
     bool valid() const { return !roles.empty(); }
     int roleIndex(const std::string& role) const;

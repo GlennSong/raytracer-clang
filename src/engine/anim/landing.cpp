@@ -20,7 +20,7 @@ constexpr int kAlong = 14, kRound = 24;   // places on a roll of skin: along its
 BodyShape bodyShape(const RigTable& table, const RoleMap& roles, const Skeleton& skeleton, const std::vector<SkinnedMesh>& meshes) {
     BodyShape out;
     out.limbs = limbRig(table, roles, skeleton, meshes);
-    const std::vector<Mat4> bones = skeleton.bindWorld(), skin = skinningMatrices(skeleton, bones);
+    const std::vector<Mat4> bones = skeleton.bindWorld();
 
     // Whose skin a bone's is: its own role's, or that of the one it hangs from (a skirt's bones, a finger's)
     std::vector<int> roleOf(static_cast<size_t>(skeleton.jointCount()), -1);
@@ -34,12 +34,9 @@ BodyShape bodyShape(const RigTable& table, const RoleMap& roles, const Skeleton&
         int role;
     };
     std::vector<Point> points;
-    for (const SkinnedMesh& mesh : meshes) {
-        const RenderMesh stood = skinMesh(mesh, skin);
-        for (size_t v = 0; v < stood.vertices.size(); ++v) {
-            const int role = roleOf[static_cast<size_t>(heaviest(mesh.influences[v]))];
-            if (role >= 0) points.push_back({stood.vertices[v].position, role});
-        }
+    for (const SkinPoint& p : restSkin(skeleton, meshes)) {
+        const int role = roleOf[static_cast<size_t>(p.joint)];
+        if (role >= 0) points.push_back({p.at, role});
     }
     for (const RigTable::Roll& roll : table.skin) {
         const size_t first = out.skin.size();

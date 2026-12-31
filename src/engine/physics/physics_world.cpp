@@ -67,14 +67,16 @@ namespace {
 // Two object layers (and a 1:1 broadphase mapping) is the standard minimal
 // setup: static vs moving, so the broadphase never rebuilds the static tree.
 // The others are a character's loose parts, apart from the rest of the world: what
-// hangs meets NOTHING; what is SOFT meets a LIMB, and a limb nothing else.
+// hangs meets NOTHING; what is SOFT meets a LIMB, and a limb nothing else. What is
+// soft of somebody who has fallen lies in the world (SOFT_OUT, letSoftMeet).
 namespace Layers {
 static constexpr JPH::ObjectLayer NON_MOVING = 0;
 static constexpr JPH::ObjectLayer MOVING = 1;
 static constexpr JPH::ObjectLayer NOTHING = 2;
 static constexpr JPH::ObjectLayer SOFT = 3;
 static constexpr JPH::ObjectLayer LIMB = 4;
-static constexpr JPH::ObjectLayer NUM_LAYERS = 5;
+static constexpr JPH::ObjectLayer SOFT_OUT = 5;
+static constexpr JPH::ObjectLayer NUM_LAYERS = 6;
 }
 
 namespace BroadPhaseLayers {
@@ -92,6 +94,8 @@ public:
             case Layers::MOVING: return b == Layers::NON_MOVING || b == Layers::MOVING;
             case Layers::SOFT: return b == Layers::LIMB;
             case Layers::LIMB: return b == Layers::SOFT;
+            // (asked by the soft part alone: SoftContacts has the last word)
+            case Layers::SOFT_OUT: return b == Layers::NON_MOVING || b == Layers::MOVING;
             default: return false;
         }
     }
@@ -102,7 +106,7 @@ public:
     BPLayerInterfaceImpl() {
         mapping[Layers::NON_MOVING] = BroadPhaseLayers::NON_MOVING;
         mapping[Layers::MOVING] = BroadPhaseLayers::MOVING;
-        for (const JPH::ObjectLayer apart : {Layers::NOTHING, Layers::SOFT, Layers::LIMB}) mapping[apart] = BroadPhaseLayers::APART;
+        for (const JPH::ObjectLayer apart : {Layers::NOTHING, Layers::SOFT, Layers::LIMB, Layers::SOFT_OUT}) mapping[apart] = BroadPhaseLayers::APART;
     }
     JPH::uint GetNumBroadPhaseLayers() const override {
         return BroadPhaseLayers::NUM_LAYERS;
@@ -128,6 +132,7 @@ public:
             case Layers::MOVING: return bp != BroadPhaseLayers::APART;
             case Layers::SOFT:
             case Layers::LIMB: return bp == BroadPhaseLayers::APART;
+            case Layers::SOFT_OUT: return bp != BroadPhaseLayers::APART;
             default: return false;
         }
     }
@@ -385,15 +390,19 @@ struct PhysicsWorld::Impl {
         JPH::BodyID body;                           // its points, then for each that springs the place it springs to
         std::vector<Vec3> held;                     // where its points were last held
         std::vector<int> places;                    // the points that spring, in the order of their places
+        bool world = false;                         // it meets all that stands still (letSoftMeet)
     };
     std::vector<Soft> soft;                         // slots kept; a removed one has no body
-    // Which limbs a soft part meets: its body carries its slot
+    // What a soft part meets: its body carries its slot
     struct SoftContacts final : JPH::SoftBodyContactListener {
         const std::vector<Soft>& soft;
         explicit SoftContacts(const std::vector<Soft>& all) : soft(all) {}
-        JPH::SoftBodyValidateResult OnSoftBodyContactValidate(const JPH::Body& of, const JPH::Body& limb, JPH::SoftBodyContactSettings&) override {
-            const std::vector<PhysicsBodyId>& meets = soft[static_cast<size_t>(of.GetUserData())].part.meets;
-            const bool does = meets.empty() || std::find(meets.begin(), meets.end(), limb.GetID().GetIndexAndSequenceNumber()) != meets.end();
+        JPH::SoftBodyValidateResult OnSoftBodyContactValidate(const JPH::Body& of, const JPH::Body& limb, JPH::SoftBodyContactSettings& how) override {
+            const Soft& its = soft[static_cast<size_t>(of.GetUserData())];
+            const std::vector<PhysicsBodyId>& meets = its.part.meets;
+            how.mInvMassScale2 = how.mInvInertiaScale2 = 0;   // (its points weigh a kilogram each, for the solver's sake)
+            const bool does = its.world && limb.IsStatic() ? !limb.IsSensor()
+                              : (meets.empty() && !its.world) || std::find(meets.begin(), meets.end(), limb.GetID().GetIndexAndSequenceNumber()) != meets.end();
             return does ? JPH::SoftBodyValidateResult::AcceptContact : JPH::SoftBodyValidateResult::RejectContact;
         }
     } softContacts{soft};
@@ -659,6 +668,11 @@ void PhysicsWorld::teleport(PhysicsBodyId id, const Vec3& position,
     impl->bodies().SetLinearAndAngularVelocity(JPH::BodyID(id),
                                                JPH::Vec3::sZero(),
                                                JPH::Vec3::sZero());
+}
+
+void PhysicsWorld::setBodyMet(PhysicsBodyId id, bool met) {
+    if (!impl || id == INVALID_PHYSICS_BODY || impl->bodies().GetMotionType(JPH::BodyID(id)) == JPH::EMotionType::Static) return;
+    impl->bodies().SetObjectLayer(JPH::BodyID(id), met ? Layers::MOVING : Layers::NOTHING);
 }
 
 Vec3 PhysicsWorld::bodyPosition(PhysicsBodyId id) const {
@@ -1096,6 +1110,20 @@ void PhysicsWorld::setCharacterPosition(CharacterId id, const Vec3& position) {
     }
 }
 
+namespace {
+// The closed shape stretched round some points, its corners rounded off by `rounded` (m). Null, and logged, when they make none.
+JPH::ShapeRefC solidRound(const std::vector<Vec3>& points, float rounded) {
+    JPH::Array<JPH::Vec3> corners;
+    for (const Vec3& p : points) corners.push_back(toJolt(p));
+    JPH::ConvexHullShapeSettings hull(corners, rounded);
+    hull.mHullTolerance = 0.003f;   // (m: skin has far more points than its shape needs)
+    const JPH::ShapeSettings::ShapeResult shape = hull.Create();
+    if (shape.IsValid()) return shape.Get();
+    LOG_WARN << "[physics] " << points.size() << " points make no solid: " << shape.GetError().c_str();
+    return nullptr;
+}
+}  // namespace
+
 // --- Ragdoll -----------------------------------------------------------------
 
 PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>& parts, const Vec3& velocity) {
@@ -1104,12 +1132,20 @@ PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>&
     JPH::Ref<JPH::RagdollSettings> settings = new JPH::RagdollSettings;
     settings->mSkeleton = skeleton;
     settings->mParts.resize(parts.size());
+    bool solids = false;   // (their own shapes, not boxes)
     for (std::size_t i = 0; i < parts.size(); ++i) {
         const RagdollPart& p = parts[i];
         skeleton->AddJoint("part" + std::to_string(i), p.parent);
         JPH::RagdollSettings::Part& part = settings->mParts[i];
-        const JPH::Vec3 he = toJolt(p.halfExtent);
-        part.SetShape(new JPH::BoxShape(he, std::min(0.03f, 0.5f * he.ReduceMin())));
+        if (p.hull.empty()) {
+            const JPH::Vec3 he = toJolt(p.halfExtent);
+            part.SetShape(new JPH::BoxShape(he, std::min(0.03f, 0.5f * he.ReduceMin())));
+        } else {
+            const JPH::ShapeRefC solid = solidRound(p.hull, 0.01f);
+            if (solid == nullptr) return INVALID_RAGDOLL;
+            part.SetShape(solid);
+            solids = true;
+        }
         part.mPosition = toJoltR(p.position);
         part.mRotation = toJolt(p.orientation).Normalized();
         part.mMotionType = JPH::EMotionType::Dynamic;
@@ -1118,7 +1154,23 @@ PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>&
         part.mMassPropertiesOverride.mMass = static_cast<float>(p.mass);
         part.mLinearDamping = 0.1f;
         part.mAngularDamping = 0.6f;   // a limp body, not a spinning top
-        if (p.parent >= 0 && p.hinge) {
+        if (p.parent >= 0 && !p.hull.empty()) {
+            JPH::Ref<JPH::SwingTwistConstraintSettings> c = new JPH::SwingTwistConstraintSettings;
+            c->mSpace = JPH::EConstraintSpace::WorldSpace;
+            c->mPosition1 = c->mPosition2 = toJoltR(p.joint);
+            const JPH::Quat middle = toJolt(p.middle).Normalized(), own = toJolt(p.own).Normalized();
+            c->mTwistAxis1 = middle.RotateAxisX();
+            c->mPlaneAxis1 = middle.RotateAxisZ();
+            c->mTwistAxis2 = own.RotateAxisX();
+            c->mPlaneAxis2 = own.RotateAxisZ();
+            c->mSwingType = JPH::ESwingType::Pyramid;
+            c->mNormalHalfConeAngle = static_cast<float>(p.ahead);
+            c->mPlaneHalfConeAngle = static_cast<float>(p.aside);
+            c->mTwistMinAngle = static_cast<float>(-p.round);
+            c->mTwistMaxAngle = static_cast<float>(p.round);
+            c->mMaxFrictionTorque = static_cast<float>(p.stiff);
+            part.mToParent = c;
+        } else if (p.parent >= 0 && p.hinge) {
             JPH::Ref<JPH::HingeConstraintSettings> c = new JPH::HingeConstraintSettings;
             c->mSpace = JPH::EConstraintSpace::WorldSpace;
             c->mPoint1 = c->mPoint2 = toJoltR(p.joint);
@@ -1142,8 +1194,19 @@ PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>&
             part.mToParent = c;
         }
     }
-    settings->Stabilize();
-    settings->DisableParentChildCollisions();
+    // Jolt's Stabilize evens the weights out, to within a fifth of one another, so that they need less solving. Solids keep the
+    // weights they are given, and are solved for longer: at the usual 10 and 2 a foot came 9 cm off its shin as it landed.
+    if (!solids) settings->Stabilize();
+    for (JPH::RagdollSettings::Part& part : settings->mParts) {
+        constexpr JPH::uint kSpeeds = 40, kPlaces = 10;
+        if (!solids || part.mToParent == nullptr) continue;
+        part.mToParent->mNumVelocityStepsOverride = kSpeeds;
+        part.mToParent->mNumPositionStepsOverride = kPlaces;
+    }
+    std::vector<JPH::Mat44> made;  // (those that touch as they are made pass through each other)
+    for (std::size_t i = 0; i < parts.size() && solids; ++i)
+        made.push_back(JPH::Mat44::sRotationTranslation(settings->mParts[i].mRotation, toJolt(parts[i].position - parts[0].position)));
+    settings->DisableParentChildCollisions(solids ? made.data() : nullptr);
     settings->CalculateBodyIndexToConstraintIndex();
     settings->CalculateConstraintIndexToBodyIdxPair();
     JPH::Ref<JPH::Ragdoll> ragdoll =
@@ -1151,8 +1214,21 @@ PhysicsWorld::RagdollId PhysicsWorld::addRagdoll(const std::vector<RagdollPart>&
     if (!ragdoll) return INVALID_RAGDOLL;
     ragdoll->AddToPhysicsSystem(JPH::EActivation::Activate);
     ragdoll->SetLinearVelocity(toJolt(velocity));
+    for (std::size_t i = 0; i < parts.size() && solids; ++i) {
+        // (it is given where its origin goes; a body's velocity is its middle's)
+        const JPH::BodyID body = ragdoll->GetBodyID(static_cast<int>(i));
+        const JPH::Vec3 spin = toJolt(parts[i].spin), out(impl->bodies().GetCenterOfMassPosition(body) - toJoltR(parts[i].position));
+        impl->bodies().SetLinearAndAngularVelocity(body, toJolt(velocity + parts[i].velocity) + spin.Cross(out), spin);
+    }
     impl->ragdolls.push_back(ragdoll);
     return static_cast<RagdollId>(impl->ragdolls.size() - 1);
+}
+
+PhysicsBodyId PhysicsWorld::ragdollBody(RagdollId id, int part) const {
+    if (!impl || id >= impl->ragdolls.size() || !impl->ragdolls[id]) return INVALID_PHYSICS_BODY;
+    const JPH::Ragdoll& r = *impl->ragdolls[id];
+    if (part < 0 || static_cast<std::size_t>(part) >= r.GetBodyCount()) return INVALID_PHYSICS_BODY;
+    return r.GetBodyID(part).GetIndexAndSequenceNumber();
 }
 
 void PhysicsWorld::removeRagdoll(RagdollId id) {
@@ -1394,7 +1470,7 @@ void PhysicsWorld::moveSoft(SoftId id, const std::vector<Vec3>& held, const Quat
             JPH::SoftBodyVertex& v = motion.GetVertex(static_cast<JPH::uint>(p));
             const JPH::Vec3 goes = toJolt((held[i] - s.held[i]) / dt);
             // Further than it strays, a limb holds it there, and it is on the wrong side of that: it starts again from its place
-            const Real strays = s.part.points[i].strays;
+            const Real strays = s.world ? 0 : s.part.points[i].strays;
             const JPH::Vec3 place(stands.Inversed() * toJoltR(s.held[i]));
             if (strays > 0 && (v.mPosition - place).Length() > static_cast<float>(strays + s.part.thick)) {
                 v.mPosition = place;
@@ -1411,6 +1487,16 @@ void PhysicsWorld::placeSoft(SoftId id, const std::vector<Vec3>& held) {
     impl->hold(impl->soft[id], held, true);
 }
 
+void PhysicsWorld::letSoftMeet(SoftId id, const std::vector<PhysicsBodyId>& meets, bool world) {
+    if (!impl || id >= impl->soft.size() || impl->soft[id].body.IsInvalid()) return;
+    Impl::Soft& s = impl->soft[id];
+    s.part.meets = meets;
+    s.world = world;
+    impl->bodies().SetObjectLayer(s.body, world ? Layers::SOFT_OUT : Layers::SOFT);
+    JPH::BodyLockWrite lock(impl->physicsSystem.GetBodyLockInterface(), s.body);
+    if (lock.Succeeded()) static_cast<JPH::SoftBodyMotionProperties*>(lock.GetBody().GetMotionProperties())->SetEnableSkinConstraints(!world);
+}
+
 bool PhysicsWorld::softPoints(SoftId id, std::vector<Vec3>& at) const {
     if (!impl || id >= impl->soft.size() || impl->soft[id].body.IsInvalid()) return false;
     const Impl::Soft& s = impl->soft[id];
@@ -1425,16 +1511,9 @@ bool PhysicsWorld::softPoints(SoftId id, std::vector<Vec3>& at) const {
 
 PhysicsBodyId PhysicsWorld::addLimb(const std::vector<Vec3>& points, const Vec3& position, const Quat& orientation) {
     if (!impl) return INVALID_PHYSICS_BODY;
-    JPH::Array<JPH::Vec3> corners;
-    for (const Vec3& p : points) corners.push_back(toJolt(p));
-    JPH::ConvexHullShapeSettings hull(corners, 0);   // (its corners not rounded off: a net's own thickness is what keeps it away)
-    hull.mHullTolerance = 0.003f;                    // (m: skin has far more points than its shape needs)
-    const JPH::ShapeSettings::ShapeResult shape = hull.Create();
-    if (shape.HasError()) {
-        LOG_WARN << "[physics] a limb of " << points.size() << " points makes no solid: " << shape.GetError().c_str();
-        return INVALID_PHYSICS_BODY;
-    }
-    JPH::BodyCreationSettings limb(shape.Get(), toJoltR(position), toJolt(orientation).Normalized(), JPH::EMotionType::Kinematic, Layers::LIMB);
+    const JPH::ShapeRefC shape = solidRound(points, 0);   // (its corners not rounded off: a net's own thickness keeps it away)
+    if (shape == nullptr) return INVALID_PHYSICS_BODY;
+    JPH::BodyCreationSettings limb(shape, toJoltR(position), toJolt(orientation).Normalized(), JPH::EMotionType::Kinematic, Layers::LIMB);
     limb.mAllowSleeping = false;
     const JPH::BodyID id = impl->bodies().CreateAndAddBody(limb, JPH::EActivation::Activate);
     return id.IsInvalid() ? INVALID_PHYSICS_BODY : id.GetIndexAndSequenceNumber();

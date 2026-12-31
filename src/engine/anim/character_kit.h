@@ -5,6 +5,7 @@
 #include "loose.h"
 #include "rig_roles.h"
 #include "skin_import.h"
+#include "solid_body.h"
 
 #include <cstdint>
 #include <map>
@@ -94,8 +95,9 @@ CharacterKit loadCharacterKitFrom(const std::string& dir);
 
 // One of its bodies' arms, legs and skirt, and the places on its skin (ADR-0825)
 BodyShape kitShape(const CharacterKit& kit, const std::string& body);
-// ...and what physics moves of it (ADR-0826)
+// ...what is loose of it (ADR-0826), and the body without that, as solid pieces (ADR-0827)
 LooseParts kitLoose(const CharacterKit& kit, const std::string& body);
+SolidBody kitSolid(const CharacterKit& kit, const std::string& body, const LooseParts& loose);
 
 // ANOTHER KIT'S MOVEMENT, FITTED TO ONE OF THIS KIT'S BODIES (ADR-0824): "catherine/gabriela" is the clip `gabriela` of the
 // kit `catherine`. From that kit's body of the same type, or its first. What it says nothing of (fingers, a skirt) stays

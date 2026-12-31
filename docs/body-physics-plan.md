@@ -1,6 +1,6 @@
 # A body with weight, and walking her around: the plan for steps 6 and 7
 
-**Status: approved by Glenn, 2026-12-30 ("I'm okay with the plan so far"). Piece 1 is under way.** It details steps 6 and 7 of `docs/animation-framework-plan.md`,
+**Status: approved by Glenn, 2026-12-30 ("I'm okay with the plan so far"). Piece 1 is built (ADR-0827).** It details steps 6 and 7 of `docs/animation-framework-plan.md`,
 which asked for a plan of its own here. Branch `claude/character-sandbox`.
 
 ## Why

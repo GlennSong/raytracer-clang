@@ -14,16 +14,12 @@ namespace {
 
 Vec3 placeOf(const std::vector<Mat4>& bones, int joint) { return BodyPoint{joint, Vec3(0, 0, 0)}.in(bones); }
 
-// The skin at rest that goes with `joint` most, in its space, but for what the joints marked in `without` move at all
-std::vector<Vec3> skinOf(int joint, const Skeleton& skeleton, const std::vector<SkinnedMesh>& meshes, const std::vector<char>& without = {}) {
+// The skin at rest that goes with `joint` most, in its space
+std::vector<Vec3> skinOf(int joint, const Skeleton& skeleton, const std::vector<SkinnedMesh>& meshes) {
     const std::vector<Mat4> bones = skeleton.bindWorld(), skin = skinningMatrices(skeleton, bones);
     const Mat4 toJoint = bones[static_cast<size_t>(joint)].inverse();
     std::vector<Vec3> points;
-    const auto ours = [&](const VertexWeights& w) {
-        for (int k = 0; k < 4 && !without.empty(); ++k)
-            if (w.weights[k] > 0 && without[static_cast<size_t>(w.joints[k])]) return false;
-        return heaviest(w) == joint;
-    };
+    const auto ours = [&](const VertexWeights& w) { return heaviest(w) == joint; };
     for (const SkinnedMesh& mesh : meshes) {
         if (std::none_of(mesh.influences.begin(), mesh.influences.end(), ours)) continue;
         const RenderMesh stood = skinMesh(mesh, skin);
@@ -208,21 +204,12 @@ std::vector<Quat> netTurns(const SoftNet& net, const std::vector<Vec3>& held, co
     return out;
 }
 
-std::vector<Solid> bodySolids(const RigTable& table, const RoleMap& roles, const Skeleton& skeleton, const std::vector<SkinnedMesh>& meshes,
-                              const std::vector<SoftNet>& nets) {
-    std::vector<char> cloth(static_cast<size_t>(skeleton.jointCount()), 0);   // the nets' joints
+std::vector<char> LooseParts::joints(const Skeleton& skeleton) const {
+    std::vector<char> out(static_cast<size_t>(skeleton.jointCount()), 0);
+    for (const HangingBone& bone : hanging) out[static_cast<size_t>(bone.joint)] = 1;
     for (const SoftNet& net : nets)
         for (const SoftNet::Strand& strand : net.strands)
-            for (const int j : strand.joints) cloth[static_cast<size_t>(j)] = 1;
-    std::vector<Solid> out;
-    for (const std::string& role : table.solids) {
-        Solid solid;
-        solid.role = role;
-        solid.joint = roles.joint(table, role);
-        if (solid.joint < 0) continue;
-        solid.skin = skinOf(solid.joint, skeleton, meshes, cloth);
-        if (!solid.skin.empty()) out.push_back(std::move(solid));
-    }
+            for (const int j : strand.joints) out[static_cast<size_t>(j)] = 1;
     return out;
 }
 

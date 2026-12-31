@@ -37,6 +37,14 @@ struct SkinnedMesh {
 RenderMesh skinMesh(const SkinnedMesh& mesh,
                     const std::vector<Mat4>& skinningMatrices);
 
+// THE SKIN AT REST: every point of it in the skeleton's space, with the joint it goes with most. Without what the joints
+// marked in `without` move at all (one a joint; empty: none).
+struct SkinPoint {
+    Vec3 at;
+    int joint = -1;
+};
+std::vector<SkinPoint> restSkin(const Skeleton& skeleton, const std::vector<SkinnedMesh>& meshes, const std::vector<char>& without = {});
+
 // SKINNED ON THE GPU (ADR-0691): the bind mesh with each vertex's influences packed into its texcoord, for a vertex
 // shader to pose by a joint palette (shaders/vulkan/mesh.vert skinOf): x its four joints, 5 bits each (joints under
 // kPackedSkinJoints), y its three heaviest weights, 8 bits each (the fourth is what makes them one). Both whole numbers

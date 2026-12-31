@@ -214,6 +214,27 @@ TEST_CASE(a_soft_part_caught_on_the_wrong_side_of_a_limb_comes_back) {
     world.shutdown();
 }
 
+TEST_CASE(a_soft_part_lies_on_the_floor_once_it_may_and_goes_through_it_until_then) {
+    PhysicsWorld world;
+    world.initialize();
+    world.addBox(Vec3(5, 0.5, 5), Vec3(0, -0.5, 0), Quat(), BodyMotion::Static);
+    PhysicsWorld::SoftPart part = lock();
+    for (size_t i = 1; i < part.points.size(); ++i) part.points[i].strays = 0.02;
+    const PhysicsWorld::SoftId apart = world.addSoft(part, lockAt(Vec3(0, 0.2, 0))), out = world.addSoft(part, lockAt(Vec3(0, 0.2, 1)));
+    world.letSoftMeet(out, {INVALID_PHYSICS_BODY}, true);
+    // both are brought down until where they are held is 3 cm under the floor, further than they stray
+    for (int i = 1; i <= 180; ++i) {
+        const Real y = 0.2 - 0.23 * std::min(i, 90) / 90;
+        world.moveSoft(apart, lockAt(Vec3(0, y, 0)), Quat(), kStep);
+        world.moveSoft(out, lockAt(Vec3(0, y, 1)), Quat(), kStep);
+        world.update(kStep, 1);
+        if (i > 120) CHECK(pointsOf(world, out)[3].y > 0);
+    }
+    CHECK_APPROX(pointsOf(world, apart)[3].y, -0.03, 0.005);
+    CHECK_APPROX(pointsOf(world, out)[0].y, -0.03, 1e-4);   // (its root goes with what it hangs from, whatever is there)
+    world.shutdown();
+}
+
 TEST_CASE(a_tight_skirt_spans_the_gap_between_two_legs) {
     // Two rows of twelve round the hips
     constexpr int kRound = 12;

@@ -33,7 +33,6 @@ LimbRig limbRig(const RigTable& table, const RoleMap& roles, const Skeleton& ske
     rig.hips = roles.joint(table, "hips");
     rig.rest = jointTurns(skeleton, Pose::bind(skeleton));
     const std::vector<Mat4> bones = skeleton.bindWorld();
-    const std::vector<Mat4> skin = skinningMatrices(skeleton, bones);
 
     for (const RigTable::LimbRule& rule : table.limbs) {
         Limb limb;
@@ -52,10 +51,7 @@ LimbRig limbRig(const RigTable& table, const RoleMap& roles, const Skeleton& ske
     }
 
     // The skin of each hand and foot. A bone past them (a finger, the end of the toes) counts as the one it hangs from.
-    struct Skin {
-        Vec3 at;
-        int joint;
-    };
+    using Skin = SkinPoint;
     std::vector<std::vector<Skin>> ends(rig.limbs.size());
     std::vector<int> whose(static_cast<size_t>(skeleton.jointCount()), -1);
     for (int j = 0; j < skeleton.jointCount(); ++j) {
@@ -64,13 +60,8 @@ LimbRig limbRig(const RigTable& table, const RoleMap& roles, const Skeleton& ske
         for (size_t l = 0; l < rig.limbs.size(); ++l)
             if (rig.limbs[l].end == j) whose[static_cast<size_t>(j)] = static_cast<int>(l);
     }
-    for (const SkinnedMesh& mesh : meshes) {
-        const RenderMesh stood = skinMesh(mesh, skin);
-        for (size_t v = 0; v < stood.vertices.size(); ++v) {
-            const int joint = heaviest(mesh.influences[v]), limb = whose[static_cast<size_t>(joint)];
-            if (limb >= 0) ends[static_cast<size_t>(limb)].push_back({stood.vertices[v].position, joint});
-        }
-    }
+    for (const Skin& s : restSkin(skeleton, meshes))
+        if (whose[static_cast<size_t>(s.joint)] >= 0) ends[static_cast<size_t>(whose[static_cast<size_t>(s.joint)])].push_back(s);
     for (size_t l = 0; l < rig.limbs.size(); ++l) {
         Limb& limb = rig.limbs[l];
         const auto fixed = [&](const Vec3& at, int joint) { return BodyPoint{joint, bones[static_cast<size_t>(joint)].inverse().transformPoint(at)}; };

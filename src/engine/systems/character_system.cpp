@@ -34,13 +34,12 @@ void CharacterSystem::moveLoose(World& world, Real seconds, Real dt) {
     // Those whose character has gone, or goes as recorded
     for (size_t i = loose_.size(); i-- > 0;) {
         PosedCharacter* who = world.get<PosedCharacter>(loose_[i].first);
-        if (who != nullptr && who->loose) continue;
-        if (who != nullptr) who->swings.clear();
-        loose_[i].second.letGo(physics);
+        if (who != nullptr && LoosePhysics::wants(*who)) continue;
+        loose_[i].second.letGo(physics, who);
         loose_.erase(loose_.begin() + static_cast<std::ptrdiff_t>(i));
     }
     world.each<PosedCharacter>([&](Entity e, PosedCharacter& who) {
-        if (who.parts == nullptr || who.parts->empty() || !who.loose) return;
+        if (!LoosePhysics::wants(who)) return;
         auto its = std::find_if(loose_.begin(), loose_.end(), [&](const std::pair<Entity, LoosePhysics>& l) { return l.first == e; });
         if (its == loose_.end()) its = loose_.insert(its, {e, LoosePhysics()});
         who.live = true;
@@ -54,9 +53,16 @@ void CharacterSystem::moveCapsules(World& world, Real seconds, Real dt) {
     world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
         const RigidBody* body = who.capsule.valid() ? world.get<RigidBody>(who.capsule) : nullptr;
         if (body == nullptr || body->motion != BodyMotion::Kinematic || body->bodyId == INVALID_PHYSICS_BODY) return;
+        // Limp, its own pieces are what others meet
+        if (who.limp) {
+            if (who.capsuleAt >= 0) physics_->physicsWorld().setBodyMet(body->bodyId, false);
+            who.capsuleAt = -1;
+            return;
+        }
+        if (who.capsuleAt < 0) physics_->physicsWorld().setBodyMet(body->bodyId, true);
         const Vec3 place = capsulePlace(who, seconds);
         // (a clip that jumps back to its start takes the capsule with it: driven there, it would hit all in between)
-        if (who.capsuleAt >= 0 && leapt(who, who.capsuleAt, seconds)) physics_->physicsWorld().teleport(body->bodyId, place, who.at.orientation);
+        if (who.capsuleAt < 0 || leapt(who, who.capsuleAt, seconds)) physics_->physicsWorld().teleport(body->bodyId, place, who.at.orientation);
         else physics_->physicsWorld().moveKinematic(body->bodyId, place, who.at.orientation, dt);
         who.capsuleAt = seconds;
     });
@@ -111,14 +117,14 @@ std::string CharacterSystem::characterCommand(World& world, const ControlCommand
         const std::vector<std::string> sets(cmd.args.begin() + 2, cmd.args.end());
         world.each<PosedCharacter>([&](Entity, PosedCharacter& who) { found |= playMovement(who, cmd.args[1], sets, now_, playing_); });
         if (!found) return "err character: nobody here has the movement '" + cmd.args[1] + "' for those sets";
-    } else if ((what == "feet" || what == "hands" || what == "loose") && cmd.args.size() == 2 && (cmd.args[1] == "on" || cmd.args[1] == "off")) {
+    } else if ((what == "feet" || what == "hands" || what == "loose" || what == "limp") && cmd.args.size() == 2 && (cmd.args[1] == "on" || cmd.args[1] == "off")) {
         world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
-            (what == "feet" ? who.feelsGround : what == "hands" ? who.holdsOn : who.loose) = cmd.args[1] == "on";
+            (what == "feet" ? who.feelsGround : what == "hands" ? who.holdsOn : what == "loose" ? who.loose : who.limp) = cmd.args[1] == "on";
         });
     } else if (what == "stop" && cmd.args.size() == 1) {
         world.each<PosedCharacter>([&](Entity, PosedCharacter& who) { stopLayers(who, now_, playing_); });
     } else if (!cmd.args.empty()) {
-        return "err usage: character [look camera | look clip | play <movement> [<set> ...] | stop | feet on | feet off | hands on | hands off | loose on | loose off]";
+        return "err usage: character [look camera | look clip | play <movement> [<set> ...] | stop | feet on | feet off | hands on | hands off | loose on | loose off | limp on | limp off]";
     }
     std::string out = "ok";
     world.each<PosedCharacter>([&](Entity, PosedCharacter& who) {
@@ -126,6 +132,12 @@ std::string CharacterSystem::characterCommand(World& world, const ControlCommand
         if (who.watchesCamera) out += who.shown.gaze.sees ? " (and sees it)" : " (out of reach)";
         out += ", plays " + std::to_string(who.plays.size()) + " at once, can play";
         for (const std::pair<const std::string, Movement>& m : *who.movements) out += " " + m.first;
+        if (who.fallen) {
+            char hips[64];
+            const Vec3& at = who.fallen->after.front().at;
+            std::snprintf(hips, sizeof hips, "%.2f %.2f %.2f", static_cast<double>(at.x), static_cast<double>(at.y), static_cast<double>(at.z));
+            out += std::string(", is limp, its hips at ") + hips;
+        }
         out += ";";
     });
     return out;
@@ -169,6 +181,7 @@ void CharacterSystem::drawPanel(FrameContext& ctx) {
             if (playing_) ImGui::Checkbox("Feet on the ground", &who.feelsGround);
             if (playing_ && !who.holds.empty()) ImGui::Checkbox("Holds on", &who.holdsOn);
             if (playing_ && who.parts != nullptr && !who.parts->empty()) ImGui::Checkbox("Loose parts swing (off: as recorded)", &who.loose);
+            if (playing_ && who.solid != nullptr) ImGui::Checkbox("Limp", &who.limp);
             // Each movement: for the whole body, or for the face alone over what the body does
             const bool face = who.sets != nullptr && who.sets->find("face") >= 0;
             for (const std::pair<const std::string, Movement>& m : *who.movements) {

@@ -80,8 +80,8 @@
  {
   "name": "character",
   "owner": "engine",
-  "summary": "What the characters do (ADR-0823): look at the camera or where their clip has them look, fade into a movement of theirs, or play it with some of their bone sets only, over the rest; stop ends those layers. Their feet go by the ground under them and their hands hold what the level gives them, or not (ADR-0825). Their loose parts, such as a zip's pull, are swung by physics, or go as their clip was recorded (ADR-0826). Answers what each one looks at and can play.",
-  "usage": "character [look camera | look clip | play <movement> [<set> ...] | stop | feet on | feet off | hands on | hands off | loose on | loose off]"
+  "summary": "What the characters do (ADR-0823): look at the camera or where their clip has them look, fade into a movement of theirs, or play it with some of their bone sets only, over the rest; stop ends those layers. Their feet go by the ground under them and their hands hold what the level gives them, or not (ADR-0825). Their loose parts, such as a zip's pull, are swung by physics, or go as their clip was recorded (ADR-0826). Limp, they fall where they are, until they are not and play on (ADR-0827). Answers what each one looks at and can play.",
+  "usage": "character [look camera | look clip | play <movement> [<set> ...] | stop | feet on | feet off | hands on | hands off | loose on | loose off | limp on | limp off]"
  },
  {
   "name": "citymap",

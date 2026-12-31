@@ -46,7 +46,8 @@ struct SoftRule {
     Real sinks = -1;                  // rows only, of a tight skirt: each row is held taut, straight over the gap between two
                                       // legs (tighten), and no knot gets further inwards from there (m). Below 0: it is loose
     Real damping = 4;                 // how much of its movement past the body's is lost (per second)
-    std::vector<std::string> on;      // which of the body's solids it lies on and is pushed by (roles); empty: all of them
+    std::vector<std::string> on;      // which of the body's solid pieces it lies on and is pushed by (roles); empty: all but
+                                      // the bare ones (solid_body.h)
     Real thick = 0.01;                // how far the middle of the net stays off those
     Real along = 0;                   // how much the ties down a strand give (PhysicsWorld::SoftPart::Tie::give)...
     Real across = 0, bend = -1;       // ...those to its neighbours in the row, and those that keep a strand straight; below
@@ -79,22 +80,12 @@ std::vector<Vec3> netKnots(const SoftNet& net, const std::vector<Mat4>& bones);
 // How each of its joints is turned from where the net is held, strand by strand, with its knots at `now` in place of `held`
 std::vector<Quat> netTurns(const SoftNet& net, const std::vector<Vec3>& held, const std::vector<Vec3>& now);
 
-// THE SOLID PIECES OF A BODY (`rigs.solids`): what its soft parts lie on and are pushed by. Each is the skin that goes with one
-// joint, which moves with it. A skirt is not what is under it: what a net moves at all is left out.
-struct Solid {
-    std::string role;
-    int joint = -1;
-    std::vector<Vec3> skin;           // in the joint's space, the file's metres
-};
-std::vector<Solid> bodySolids(const RigTable& table, const RoleMap& roles, const Skeleton& skeleton, const std::vector<SkinnedMesh>& meshes,
-                              const std::vector<SoftNet>& nets);
-
-// All that physics moves of one character
+// All that is loose of one character
 struct LooseParts {
     std::vector<HangingBone> hanging;
     std::vector<SoftNet> nets;
-    std::vector<Solid> solids;        // what the nets lie on; empty when there are none
     bool empty() const { return hanging.empty() && nets.empty(); }
+    std::vector<char> joints(const Skeleton& skeleton) const;   // per joint: 1, it is one of theirs
 };
 
 }  // namespace anim

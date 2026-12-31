@@ -172,10 +172,38 @@ RigTable parseRigTable(const std::string& source, const std::string& kind, std::
             out.stance = {number("ankle"), number("drop"), number("step"), number("lifted"), number("settle"), number("hold")};
     }
     lua_settop(L, base + 1);
-    // solids[kind] = { role, ... }
+    // solids[kind] = { build =, pieces = { { joint = role, weight =, middle = { x, y, z }, ahead =, ... }, ... } }
     lua_getfield(L, -1, "solids");
     if (lua_istable(L, -1)) lua_getfield(L, -1, kind.c_str());
-    if (lua_istable(L, -1)) out.solids = names();
+    if (lua_istable(L, -1)) {
+        out.build = number("build");
+        lua_getfield(L, -1, "pieces");
+        const lua_Integer n = lua_istable(L, -1) ? static_cast<lua_Integer>(lua_rawlen(L, -1)) : 0;
+        for (lua_Integer i = 1; i <= n; i++) {
+            lua_rawgeti(L, -1, i);
+            if (lua_istable(L, -1)) {
+                RigTable::Piece piece;
+                piece.joint = text("joint");
+                lua_getfield(L, -1, "middle");
+                for (int k = 0; k < 3 && lua_istable(L, -1); ++k) {
+                    lua_rawgeti(L, -1, k + 1);
+                    (k == 0 ? piece.middle.x : k == 1 ? piece.middle.y : piece.middle.z) = static_cast<Real>(lua_tonumber(L, -1));
+                    lua_pop(L, 1);
+                }
+                lua_pop(L, 1);
+                lua_getfield(L, -1, "bare");
+                piece.bare = lua_toboolean(L, -1);
+                lua_pop(L, 1);
+                piece.weight = number("weight");
+                piece.ahead = number("ahead");
+                piece.aside = number("aside");
+                piece.round = number("round");
+                piece.stiff = number("stiff");
+                if (!piece.joint.empty()) out.pieces.push_back(std::move(piece));
+            }
+            lua_pop(L, 1);
+        }
+    }
     lua_settop(L, base);
     if (out.roles.empty() && error) *error = "rigs.kinds." + kind + " lists no joints";
 #else

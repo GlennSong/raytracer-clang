@@ -229,14 +229,45 @@ rigs.limbs = {
   },
 }
 
--- THE BODY AS SOLID PIECES (ADR-0826, src/engine/anim/loose.h): what hair and skirts lie on and are pushed by. The skin that
--- goes with each of these joints is one piece, and moves with it. No head: hair is held to it, and lies on it as styled.
-rigs.solids = {
-  humanoid = {
-    "neck", "upper_chest", "shoulder.L", "shoulder.R", "upper_arm.L", "upper_arm.R", "forearm.L", "forearm.R",
-    "hand.L", "hand.R", "hips", "thigh.L", "thigh.R", "shin.L", "shin.R",
-  },
-}
+-- THE BODY AS SOLID PIECES (ADR-0826, ADR-0827, src/engine/anim/solid_body.h): what hair and skirts lie on, and what falls when
+-- the character does. A piece is the skin that goes with `joint`, and with what hangs from that (fingers, a jaw) up to the next
+-- piece. It hangs from the nearest piece above it; where the body lacks the joint, its weight goes to that piece.
+--   weight   its share of the whole body's. The whole weighs `build` kilograms for each square metre of the height squared.
+--   middle   which way it points in the middle of its range, in the body as modelled (+x its left, +y up, +z ahead); not
+--            given: as it was modelled.
+--   ahead, aside   how far it swings from there, either way (degrees): forward and back, and sideways; for an arm held out
+--            sideways, forward and back, and up and down. How far an elbow or a knee folds is in rigs.limbs, not here.
+--   round    how far it turns about its own length, either way (degrees)
+--   stiff    what it takes to move the joint when the body is limp (N m)
+--   bare     hair and skirts do not meet it. The head: hair is held to it, and lies on it as styled.
+-- The shares are a person's as measured (Winter's table, see CREDITS.md), the trunk's divided by hand among its pieces. The
+-- ranges are a supple person's, by hand.
+do
+  local pieces = {
+    { joint = "hips", weight = 0.142 },
+    { joint = "spine", weight = 0.12, ahead = 25, aside = 18, round = 15, stiff = 15 },
+    { joint = "chest", weight = 0.105, ahead = 20, aside = 18, round = 15, stiff = 15 },
+    { joint = "upper_chest", weight = 0.11, ahead = 20, aside = 18, round = 15, stiff = 15 },
+    { joint = "neck", weight = 0.012, ahead = 35, aside = 25, round = 35, stiff = 3 },
+    { joint = "head", weight = 0.069, ahead = 35, aside = 30, round = 40, stiff = 3, bare = true },
+  }
+  for _, s in ipairs { "L", "R" } do
+    local out = s == "L" and 1 or -1
+    local function add(piece)
+      piece.joint = piece.joint .. "." .. s
+      if piece.middle then piece.middle[1] = out * piece.middle[1] end
+      pieces[#pieces + 1] = piece
+    end
+    add { joint = "shoulder", weight = 0.01, ahead = 30, aside = 35, round = 30, stiff = 5 }
+    add { joint = "upper_arm", weight = 0.028, middle = { 0.75, -0.2, 0.6 }, ahead = 105, aside = 105, round = 95, stiff = 2 }
+    add { joint = "forearm", weight = 0.016, aside = 8, round = 95, stiff = 1 }
+    add { joint = "hand", weight = 0.006, ahead = 40, aside = 80, round = 30, stiff = 0.3 }
+    add { joint = "thigh", weight = 0.1, middle = { 0.12, -0.7, 0.7 }, ahead = 80, aside = 45, round = 50, stiff = 6 }
+    add { joint = "shin", weight = 0.0465, aside = 10, round = 35, stiff = 4 }
+    add { joint = "foot", weight = 0.0145, ahead = 40, aside = 25, round = 25, stiff = 1.5 }
+  end
+  rigs.solids = { humanoid = { build = 21, pieces = pieces } }
+end
 
 -- Put a kind's joints on a model. `places` gives each joint the recipe has: { pos = {x,y,z} [, turn = {x,y,z}]
 -- [, min =, max =] }, in its parent joint's space (a joint whose parent is another joint may be left out of

@@ -7,10 +7,12 @@ It is only read, never saved. Nothing here knows which character it is; the path
     SRC=...   # for Catherine, what tools/standard_character.py writes: her phone file on the shared bones
 
     # the character, standing as at the action's first frame (a clip called "stand"): about 10 s
-    $BLENDER -b $SRC -P tools/export_character.py -- character assets/characters/catherine/catherine.glb "Phone hair"
+    $BLENDER -b $SRC -P tools/export_character.py -- character assets/characters/catherine/catherine.glb "Phone hair" \
+        --over "Phone leather" "Phone stockings"
 
     # (the names after the file are materials painted with strands: which way they run is read off the picture and
-    #  written beside each vertex as _STRAND, so the engine can stretch a highlight across them)
+    #  written beside each vertex as _STRAND, so the engine can stretch a highlight across them. --over: where the first
+    #  material lies on the second it moves with it, or her boots cut into her thighs when her knees fold)
 
     # a dance alone, no mesh or pictures (every frame of every bone): a minute or more, so only when the dance changes
     $BLENDER -b $SRC -P tools/export_character.py -- dance assets/characters/catherine/gabriela-1.glb
@@ -25,6 +27,8 @@ import time
 
 import bpy
 import numpy as np
+from mathutils.bvhtree import BVHTree
+from mathutils.interpolate import poly_3d_calc
 
 
 def fail(why):
@@ -140,9 +144,51 @@ def write_strands(mesh, names):
     print("strands: %d vertices of %s" % (len(who), ", ".join(names)))
 
 
+def wear_together(body, outer, inner):
+    """Where the material `outer` lies on `inner` (a boot on a stocking), the outer goes with the bones as the inner does.
+
+    Two layers a few millimetres apart that follow a joint in different shares pass through each other when it folds.
+    All of the inner's shares within LIES of it, its own again beyond LEAVES (metres), and in between some of each.
+    """
+    LIES, LEAVES = 0.015, 0.045
+    mesh = body.data
+    index = [mesh.materials.find(name) for name in (outer, inner)]
+    if min(index) < 0:
+        fail("the mesh has no material '%s'" % (outer, inner)[index.index(-1)])
+    mesh.calc_loop_triangles()
+    under = [tuple(t.vertices) for t in mesh.loop_triangles if t.material_index == index[1]]
+    over = sorted({v for p in mesh.polygons if p.material_index == index[0] for v in p.vertices} - {v for t in under for v in t})
+    at = [body.matrix_world @ v.co for v in mesh.vertices]
+    tree = BVHTree.FromPolygons(at, under)
+    shares = [{g.group: g.weight for g in v.groups} for v in mesh.vertices]
+    changed = 0
+    for v in over:
+        near, _, which, far = tree.find_nearest(at[v], LEAVES)
+        if near is None:
+            continue
+        part = min(1.0, (LEAVES - far) / (LEAVES - LIES))
+        part = part * part * (3 - 2 * part)
+        corners = under[which]
+        theirs = {}
+        for corner, much in zip(corners, poly_3d_calc([at[c] for c in corners], near)):
+            for group, weight in shares[corner].items():
+                theirs[group] = theirs.get(group, 0.0) + much * weight
+        for group in set(theirs) | set(shares[v]):
+            body.vertex_groups[group].add([v], (1 - part) * shares[v].get(group, 0.0) + part * theirs.get(group, 0.0), "REPLACE")
+        changed += 1
+    print("worn together: %d vertices of %s go with %s" % (changed, outer, inner))
+
+
 args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-if len(args) < 2 or args[0] not in ("character", "dance") or (args[0] == "dance" and len(args) > 2):
-    fail("wanted: -- character OUT.glb [MATERIAL WITH STRANDS ...] | dance OUT.glb")
+over_under = []
+while "--over" in args:
+    k = args.index("--over")
+    if len(args) < k + 3:
+        fail("wanted two materials after --over: the outer and the inner")
+    over_under.append((args[k + 1], args[k + 2]))
+    del args[k:k + 3]
+if len(args) < 2 or args[0] not in ("character", "dance") or (args[0] == "dance" and (len(args) > 2 or over_under)):
+    fail("wanted: -- character OUT.glb [MATERIAL WITH STRANDS ...] [--over OUTER INNER] | dance OUT.glb")
 what, out, stranded = args[0], os.path.abspath(os.path.expanduser(args[1])), args[2:]
 
 # the mesh that wears a skeleton, and that skeleton
@@ -176,6 +222,10 @@ if stranded:
     if len(worn) != 1:
         fail("strands are read from one mesh, found %d" % len(worn))
     write_strands(worn[0][0].data, stranded)
+for outer, inner in over_under:
+    if len(worn) != 1:
+        fail("layers are read from one mesh, found %d" % len(worn))
+    wear_together(worn[0][0], outer, inner)
 # (export_extras: the skeleton's own notes go along. One is `skeleton_standard`, which version of the shared bones it has:
 # the engine plays a dance only on the version it was made for)
 bpy.ops.export_scene.gltf(

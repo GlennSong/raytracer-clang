@@ -118,6 +118,8 @@ public:
     // MoveKinematic across such a jump is a one-frame hypersonic sweep that
     // batters everything it passes through.
     void teleport(PhysicsBodyId id, const Vec3& position, const Quat& orientation);
+    // False: nothing meets a moving body any more, and no ray finds it, until it is true again
+    void setBodyMet(PhysicsBodyId id, bool met);
     Vec3 bodyPosition(PhysicsBodyId id) const;
     Quat bodyOrientation(PhysicsBodyId id) const;
 
@@ -240,9 +242,20 @@ public:
         Vec3 hingeAxis{1, 0, 0};
         Real hingeMinDeg = 0, hingeMaxDeg = 0;
         Real hingeFriction = 0;   // N m it takes to turn it (a joint's own stiffness: a limp knee still holds a little)
+        // A SOLID of its own shape instead of a box (ADR-0827): the closed shape round these points, in its own space, whose
+        // origin is at `position`. Its joint goes `ahead`, `aside` and `round`, either way (radians), from where two frames
+        // are one: x the way the part points, z what it goes ahead about (world, as it is made: `own` turns with the part,
+        // `middle` with its parent). Parts that touch as they are made pass through each other.
+        std::vector<Vec3> hull;
+        Quat own, middle;
+        Real ahead = 0, aside = 0, round = 0;
+        Real stiff = 0;             // N m it takes to turn it
+        Vec3 velocity, spin;        // how it moves as it is made, besides the whole's (m/s, radians/s)
     };
     RagdollId addRagdoll(const std::vector<RagdollPart>& parts, const Vec3& velocity);
     void removeRagdoll(RagdollId id);
+    // A part as a body of the world
+    PhysicsBodyId ragdollBody(RagdollId id, int part) const;
     // A part's pose now (false for a removed ragdoll or a bad index).
     bool ragdollPart(RagdollId id, int part, Vec3& position, Quat& orientation) const;
     // The fastest any of its parts moves (m/s): how settled it is.
@@ -272,7 +285,8 @@ public:
 
     // --- A soft part (ADR-0826) ----------------------------------------------
     // A net of points tied to one another: a lock of hair, a skirt. Each point has a place where it is HELD, which its owner
-    // moves: a point is either always there, or springs back towards it. The points meet only limbs (addLimb).
+    // moves: a point is either always there, or springs back towards it. The points meet only limbs (addLimb), until
+    // letSoftMeet says otherwise, and push nothing.
     using SoftId = uint32_t;
     static constexpr SoftId INVALID_SOFT = 0xFFFFFFFFu;
     struct SoftPart {
@@ -302,6 +316,9 @@ public:
     void moveSoft(SoftId id, const std::vector<Vec3>& held, const Quat& turned, Real dt);
     // Put there at a stroke, still
     void placeSoft(SoftId id, const std::vector<Vec3>& held);
+    // What it meets from now on, in place of SoftPart::meets. `world`: all that stands still too, such as the floor under
+    // somebody who lies on it; `strays` and `sinks` hold no longer, since a point may be held inside that.
+    void letSoftMeet(SoftId id, const std::vector<PhysicsBodyId>& meets, bool world);
     // Where its points are now. False for a removed one.
     bool softPoints(SoftId id, std::vector<Vec3>& at) const;
     // A solid piece of somebody, the closed shape stretched round `points` (its own space), driven by moveKinematic: only soft

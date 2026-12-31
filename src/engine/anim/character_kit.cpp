@@ -473,8 +473,15 @@ LooseParts kitLoose(const CharacterKit& kit, const std::string& body) {
         const SoftNet net = softNet(soft.second, joints(soft.first), its.model.skeleton, its.model.meshes);
         if (!net.strands.empty()) out.nets.push_back(net);
     }
-    if (!out.nets.empty()) out.solids = bodySolids(humanoidRig(), its.roles, its.model.skeleton, its.model.meshes, out.nets);
     return out;
+}
+
+SolidBody kitSolid(const CharacterKit& kit, const std::string& body, const LooseParts& loose) {
+    const CharacterKit::Body& its = kit.bodies.at(body);
+    const Skeleton& skeleton = its.model.skeleton;
+    const std::vector<SkinnedMesh> meshes = kitPersonMeshes(kit, dealKitPerson(kit, body, 0));
+    return solidBody(humanoidRig(), its.roles, skeleton, meshes, limbRig(humanoidRig(), its.roles, skeleton, meshes), standingHeight(kit, body),
+                     loose.joints(skeleton));
 }
 
 bool isBorrowed(const std::string& clip) { return clip.find('/') != std::string::npos; }

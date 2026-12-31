@@ -84,6 +84,7 @@ bool spawnCharacter(World& world, Renderer& renderer, AssetManager& assets, cons
             else LOG_WARN << "[characters] '" << spec.kit << "' has no '" << hold.first << "' to hold anything with";
         }
         who.parts = std::make_shared<const anim::LooseParts>(anim::kitLoose(kit, spec.body));
+        who.solid = std::make_shared<const anim::SolidBody>(anim::kitSolid(kit, spec.body, *who.parts));
         who.loose = !spec.recorded;
         who.at = at;
         who.size = size;

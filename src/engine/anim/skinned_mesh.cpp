@@ -43,6 +43,22 @@ RenderMesh skinMesh(const SkinnedMesh& mesh,
     return out;
 }
 
+std::vector<SkinPoint> restSkin(const Skeleton& skeleton, const std::vector<SkinnedMesh>& meshes, const std::vector<char>& without) {
+    const std::vector<Mat4> skin = skinningMatrices(skeleton, skeleton.bindWorld());
+    const auto kept = [&](const VertexWeights& w) {
+        for (int k = 0; k < 4; ++k)
+            if (w.weights[k] > 0 && marked(without, static_cast<int>(w.joints[k]))) return false;
+        return true;
+    };
+    std::vector<SkinPoint> out;
+    for (const SkinnedMesh& mesh : meshes) {
+        const RenderMesh stood = skinMesh(mesh, skin);
+        for (std::size_t v = 0; v < stood.vertices.size(); ++v)
+            if (kept(mesh.influences[v])) out.push_back({stood.vertices[v].position, heaviest(mesh.influences[v])});
+    }
+    return out;
+}
+
 RenderMesh packSkinInfluences(const SkinnedMesh& mesh) {
     RenderMesh out = mesh.bind;
     for (std::size_t i = 0; i < out.vertices.size(); ++i) {
