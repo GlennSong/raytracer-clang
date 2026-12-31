@@ -862,8 +862,10 @@ static MaterialUniforms materialUniformsOf(const RenderMaterial& m) {
     return u;
 }
 
+// FLAG_FRONT_ONLY is this and no more: its back is never drawn, so no shader need cut it.
 static MTLCullMode cullModeOf(const RenderMaterial& mat) {
-    return (mat.flags & RenderMaterial::FLAG_TWO_SIDED) ? MTLCullModeNone : MTLCullModeBack;
+    const bool bothSides = (mat.flags & (RenderMaterial::FLAG_TWO_SIDED | RenderMaterial::FLAG_FRONT_ONLY)) == RenderMaterial::FLAG_TWO_SIDED;
+    return bothSides ? MTLCullModeNone : MTLCullModeBack;
 }
 
 // Threadgroup count covering `threads` (ceiling division). All compute
@@ -6446,12 +6448,11 @@ uint32_t MetalRenderer::Impl::layOutOpaque(bool prepass, bool cutPass) {
     const bool oneView = !surface || surface->xrViewCount() <= 1;   // (a headset's second eye sees past the first's edge)
     const Mat4 clipFromWorld = fromSimd(cameraUniforms.viewProjection);
     for (DrawCall& dc : opaqueDrawCalls) {
-        // Never grass: a lawn's blades would occlude the ground they stand on. Nor what is drawn from the front alone:
-        // it is cut by its bumped normal, which only the lit pass works out. All the rest at any distance: past the ambient
+        // Never grass: a lawn's blades would occlude the ground they stand on. All the rest at any distance: past the ambient
         // occlusion's reach it is for the lit pass alone, which then shades a pixel once and not what stands behind (ADR-0804).
+        // A facade's glass too, as on Vulkan: left out, all that stood behind it was lit, then painted over (ADR-0819).
         const GPUMesh* mesh = meshes.get(dc.meshHandle);
-        dc.inPrepass = prepass && mesh &&
-                       !(dc.material.flags & (RenderMaterial::FLAG_GRASS | RenderMaterial::FLAG_FRONT_ONLY));
+        dc.inPrepass = prepass && mesh && !(dc.material.flags & RenderMaterial::FLAG_GRASS);
     }
     for (TerrainDrawCall& node : terrainDrawCalls) node.inPrepass = prepass && meshes.get(node.meshHandle);
     // nearest first inside each batch, the prepass's batches before the rest

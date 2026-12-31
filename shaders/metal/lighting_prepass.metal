@@ -4,8 +4,7 @@
 // Follows shaders/vulkan/mesh.vert and the DEPTH_PREPASS part of mesh.frag at cc84070.
 
 // THE CUTS, for every pass that draws depth alone: the same ones the lit pass makes, by the same functions. A pixel cut
-// in one and not the other is a hole. (FLAG_FRONT_ONLY is cut by the lit pass's own bumped normal, which is not worked
-// out here: the renderer leaves those draws out of the prepass.)
+// in one and not the other is a hole.
 bool cutAway(uint flags, uint textureFlags, float3 worldPosition, float3 worldNormal, float3 worldTangent,
              float2 texcoord, float3 origin, float2 groundXZ, float2 pixel, constant DrawUniforms& draw,
              constant CameraUniforms& camera, texture2d<float> albedoMap, texture2d<float> normalMap, sampler s) {

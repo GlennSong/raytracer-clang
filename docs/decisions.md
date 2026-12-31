@@ -34920,3 +34920,20 @@ faces: 6.9 -> 1.8 ms. With the rays off, so that the probes alone answer, the gl
 
 **Not done.** Trees are now the most of a face (200,000 triangles) and still go by distance. The ground is only what the camera saw when the face was drawn,
 so what was behind the camera is missing from it, as before.
+
+## ADR-0819 — A facade's glass goes in the depth prepass on Metal, as on Vulkan
+
+**Context.** Drawn from the roofs in `ci_town`, buildings took 16 of the 20 ms the scene pass spent on pixels. Most of that was their windows. An
+opaque pane (`FLAG_FRONT_ONLY`) was left out of Metal's prepass, because the lit stage cut its back by its bumped normal and the prepass does
+not work that out. So what stood behind a pane was lit and then painted over, panes behind panes too, and all of them by the long lit stage.
+
+**Decision.** `FLAG_FRONT_ONLY` is a cull mode on Metal and nothing more (`cullModeOf`: the back is culled, whatever `FLAG_TWO_SIDED` says). No
+shader cuts it, so the panes go in the prepass and are then lit once, by the short stage (ADR-0817). Vulkan always had them in its prepass,
+where the cut is made in both passes; it is unchanged.
+
+**What it gives** (M3, the same upscaler time): the scene's pixels from the roofs 20.7 -> 7.8 ms by day and 26 -> 12 at night; the frame there 50 -> 32 to 35.
+In front of a glass tower 9.0 -> 6.6, in a street about 1 to 2. The prepass takes no longer that could be told. Day and night draw the same picture.
+The ambient occlusion and the motion of a pane's pixels are now the pane's own, not those of what is behind it.
+
+**Not done: saved shadows for still things.** Measured first: all the sun's maps are 2.5 to 3 ms in a street and 1.4 from the roofs. At best half of that
+could be saved.

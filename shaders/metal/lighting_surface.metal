@@ -435,8 +435,7 @@ GBufferOut shadeSurface(SurfaceGeometry geom, SurfaceMaterial mat,
         rough = clamp(sqrt(sqrt(a * a + spread)), rough, 1.0);
     }
     float3 viewDir = normalize(camera.cameraPosition - geom.worldPosition);
-    // FLAG_FRONT_ONLY (128): the back of this surface does not exist.
-    if ((mat.flags & MaterialFlag_FrontOnly) && dot(normal, viewDir) < 0.0) discard_fragment();
+    // (FLAG_FRONT_ONLY, whose back does not exist, is not cut here as on Vulkan: the renderer culls its back, cullModeOf)
     if (!Plain && capture) {
         *capture = {float4(albedo, mtl), float4(normal * 0.5 + 0.5, rough),
                     float4(emit * lightData.skyPhysical3.y, length(toEye) * ((mat.flags & MaterialFlag_Indoor) ? -1.0 : 1.0))};

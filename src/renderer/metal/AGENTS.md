@@ -49,7 +49,7 @@ the whole graph in one command buffer:
    and `shadowCutPipeline` (the only one with a fragment stage) for leaf cards. Then, while it rains or the ground is
    wet, the **rain map** (`rainMap`, 2048² of its own): what stands round the camera seen straight down, by the same two
    caster loops. Drawn only when due (`rainHere`, from `setLights`); `askRainCover` and `lightTheFarRain` read it.
-3. **Depth prepass** (`drawPrepass`) — every opaque batch but grass, and the terrain, at any distance (ADR-0804): depth, `viewNormalTexture` and
+3. **Depth prepass** (`drawPrepass`) — every opaque batch but grass, and the terrain, at any distance (ADR-0804; a facade's panes too, whose backs are culled and not cut: ADR-0819): depth, `viewNormalTexture` and
    `motionTexture` (RG16Float, how far each pixel moved since last frame). Then **ambient occlusion**
    (`drawAmbientOcclusion`: GTAO → blur → temporal), which the lit pass reads at texture 18.
 4. **Main color pass** — single encoder, MRT into `sceneColorTexture`
