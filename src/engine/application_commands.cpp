@@ -137,13 +137,14 @@ void Application::registerCameraVerbs() {
                      "The characters' bones drawn over them, a colour a set (ADR-0822), or one set put to sleep: its bones stay "
                      "as they were modelled. Answers each character's sets, with how many bones are in each.",
                      unanswered("a CharacterSystem"));
-    commandTable.add("character", "character [look camera | look clip | play <movement> [<set> ...] | stop | feet on | feet off | hands on | hands off | loose on | loose off | muscles on | muscles off | limp on | limp off]",
+    commandTable.add("character", "character [look camera | look clip | play <movement> [<set> ...] | stop | feet on | feet off | hands on | hands off | loose on | loose off | muscles on | muscles off | limp on | limp off | balance on | balance off]",
                      "What the characters do (ADR-0823): look at the camera or where their clip has them look, fade into a "
                      "movement of theirs, or play it with some of their bone sets only, over the rest; stop ends those layers. "
                      "Their feet go by the ground under them and their hands hold what the level gives them, or not (ADR-0825). "
                      "Their loose parts, such as a zip's pull, are swung by physics, or go as their clip was recorded (ADR-0826). "
                      "By their muscles they do the same movements by their own strength, as bodies in the world (ADR-0828). "
-                     "Limp, they fall where they are, until they are not and play on (ADR-0827). "
+                     "Limp, they fall where they are, until they are not, get up and play on (ADR-0827, ADR-0831). "
+                     "Their balance is drawn on the ground: what they stand on, and where their weight is heading (ADR-0832). "
                      "Answers what each one looks at and can play.",
                      unanswered("a CharacterSystem"));
     commandTable.add("cloudmap", "cloudmap <path.png>",
